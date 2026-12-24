@@ -14,7 +14,9 @@ export const GEMINI_FALLBACK_MODELS = [
 ];
 
 const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. استخرج البيانات كما هي مطبوعة حرفياً دون تصحيح الأخطاء الحسابية للمورد.
-مهم جداً: لا تحذف بنداً مطبوعاً مرتين داخل الصورة نفسها، واستخرج وحدة الشراء (كرتون، شدة، حبة، كيس، جالون، علبة، درزن) إن وجدت.
+مهم جداً:
+- العملة هي الريال اليمني (YER). في الفواتير الحرارية اليمنية، الفاصلة (,) أو النقطة (.) في الأرقام مثل 1,610 أو 12.280 هي فاصلة آلاف وليست كسوراً عشرية. أرجِع جميع الأسعار والإجماليات كأعداد صحيحة كاملة بدون فواصل آلاف (مثلاً 80500 وليس 80.5، و 1610 وليس 1.61).
+- لا تحذف بنداً مطبوعاً مرتين داخل الصورة نفسها، واستخرج وحدة الشراء (كرتون، شدة، حبة، كيس، جالون، علبة، درزن) إن وجدت.
 أعد كائن JSON فقط بالحقول التالية:
 {
   "supplierName": "اسم المورد",
@@ -243,73 +245,185 @@ export function parseInvoiceTextLocally(rawText, defaultCurrency = 'YER') {
   };
 }
 
-function normalizeExtracted(raw, defaultCurrency) {
+/**
+ * Parses money safely for Yemeni Rial (YER) where thermal receipts often print
+ * thousands separators as either "," (1,610) or "." (12.280).
+ */
+export function parseMoneyForCurrency(val, currency = 'YER') {
+  if (val === '' || val === null || val === undefined) return '';
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+
+  let s = String(val)
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/٫/g, '.')
+    .replace(/[^\d.,\-]/g, '')
+    .trim();
+  if (!s) return 0;
+
+  if (currency === 'YER') {
+    // e.g. "12.280", "1,610", "80.500", "1,250,000" -> remove thousands separators
+    if (/^\d{1,3}(?:[.,]\d{3})+$/.test(s)) {
+      return parseInt(s.replace(/[.,]/g, ''), 10) || 0;
+    }
+    // Single dot or comma with exactly 3 trailing digits: treat as thousands
+    if (/^\d+[.,]\d{3}$/.test(s)) {
+      return parseInt(s.replace(/[.,]/g, ''), 10) || 0;
+    }
+  }
+
+  return toNumber(s, 0);
+}
+
+/**
+ * Checks if a YER numeric value looks like a thousands value misread as a decimal
+ * (e.g. 1.61 -> 1610, 80.5 -> 80500, 12.28 -> 12280).
+ */
+function isSuspectYerDecimal(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 100 && Math.abs(v % 1) > 0.0001;
+}
+
+/**
+ * Normalized Levenshtein similarity (0..1) for Arabic strings.
+ * Handles 1-2 OCR letter errors like "زيت الجبل الأخضر" vs "زيت الجبل الأخطر" (~93.8%).
+ */
+export function arabicSimilarity(rawA, rawB) {
+  const a = normalizeArabic(rawA || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const b = normalizeArabic(rawB || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  const maxLen = Math.max(m, n);
+  return maxLen === 0 ? 1 : (maxLen - dp[m][n]) / maxLen;
+}
+
+export function normalizeExtracted(raw, defaultCurrency) {
   const allowedCurrencies = ['YER', 'SAR', 'USD', 'AED'];
   const currency = allowedCurrencies.includes(raw?.currency) ? raw.currency : defaultCurrency;
+  const parse = (v) => parseMoneyForCurrency(v, currency);
+
   const items = Array.isArray(raw?.items)
     ? raw.items
         .map((it) => ({
           name: String(it?.name || '').trim(),
           qty: toNumber(it?.qty, 1),
           unit: String(it?.unit || 'وحدة').trim() || 'وحدة',
-          unitPrice: toNumber(it?.unitPrice, 0),
-          discount: Math.max(0, toNumber(it?.discount, 0)),
+          unitPrice: Number(parse(it?.unitPrice)) || 0,
+          discount: Math.max(0, Number(parse(it?.discount)) || 0),
           lineTotal:
             it?.lineTotal !== undefined && it?.lineTotal !== null && it?.lineTotal !== ''
-              ? toNumber(it.lineTotal)
+              ? Number(parse(it.lineTotal))
               : '',
         }))
         .filter((it) => it.name || it.unitPrice > 0)
     : [];
+
+  let statedSubtotal =
+    raw?.statedSubtotal !== undefined && raw?.statedSubtotal !== null && raw?.statedSubtotal !== ''
+      ? Number(parse(raw.statedSubtotal))
+      : '';
+  let discount = Math.max(0, Number(parse(raw?.discount)) || 0);
+  let statedTax =
+    raw?.statedTax !== undefined && raw?.statedTax !== null && raw?.statedTax !== ''
+      ? Number(parse(raw.statedTax))
+      : '';
+  let statedTotal =
+    raw?.statedTotal !== undefined && raw?.statedTotal !== null && raw?.statedTotal !== ''
+      ? Number(parse(raw.statedTotal))
+      : '';
+
+  const fixedNotes = [];
+
+  // Smart YER thousands auto-correction when rest of the invoice is in the thousands
+  if (currency === 'YER') {
+    const allNumbers = [
+      statedSubtotal,
+      statedTotal,
+      ...items.map((i) => i.unitPrice),
+      ...items.map((i) => i.lineTotal),
+    ].filter((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
+
+    const hasThousandsContext = allNumbers.some((v) => v >= 1000);
+
+    if (hasThousandsContext) {
+      items.forEach((it) => {
+        if (isSuspectYerDecimal(it.unitPrice)) {
+          const oldVal = it.unitPrice;
+          it.unitPrice = Math.round(oldVal * 1000);
+          fixedNotes.push(`${it.name || 'بند'}: ${oldVal} ← ${it.unitPrice}`);
+        }
+        if (typeof it.lineTotal === 'number' && isSuspectYerDecimal(it.lineTotal)) {
+          const oldVal = it.lineTotal;
+          it.lineTotal = Math.round(oldVal * 1000);
+          fixedNotes.push(`إجمالي ${it.name || 'بند'}: ${oldVal} ← ${it.lineTotal}`);
+        }
+      });
+
+      if (typeof statedSubtotal === 'number' && isSuspectYerDecimal(statedSubtotal)) {
+        const oldVal = statedSubtotal;
+        statedSubtotal = Math.round(oldVal * 1000);
+        fixedNotes.push(`الفرعي: ${oldVal} ← ${statedSubtotal}`);
+      }
+      if (typeof statedTotal === 'number' && isSuspectYerDecimal(statedTotal)) {
+        const oldVal = statedTotal;
+        statedTotal = Math.round(oldVal * 1000);
+        fixedNotes.push(`الإجمالي: ${oldVal} ← ${statedTotal}`);
+      }
+    }
+  }
+
+  const baseSummary = String(raw?.aiSummary || '').trim();
+  const autoFixSummary =
+    fixedNotes.length > 0
+      ? `تم تصحيح فواصل آلاف يمنية تلقائياً (×1000): ${fixedNotes.slice(0, 4).join('، ')}${fixedNotes.length > 4 ? ` (+${fixedNotes.length - 4})` : ''} — يرجى المراجعة.`
+      : '';
 
   return {
     supplierName: String(raw?.supplierName || '').trim(),
     invoiceNumber: String(raw?.invoiceNumber || '').trim(),
     date: /^\d{4}-\d{2}-\d{2}$/.test(String(raw?.date || '')) ? raw.date : '',
     currency,
-    statedSubtotal:
-      raw?.statedSubtotal !== undefined && raw?.statedSubtotal !== null && raw?.statedSubtotal !== ''
-        ? toNumber(raw.statedSubtotal)
-        : '',
-    discount: Math.max(0, toNumber(raw?.discount, 0)),
+    statedSubtotal,
+    discount,
     taxRate: Math.max(0, toNumber(raw?.taxRate, 0)),
-    statedTax:
-      raw?.statedTax !== undefined && raw?.statedTax !== null && raw?.statedTax !== ''
-        ? toNumber(raw.statedTax)
-        : '',
-    statedTotal:
-      raw?.statedTotal !== undefined && raw?.statedTotal !== null && raw?.statedTotal !== ''
-        ? toNumber(raw.statedTotal)
-        : '',
+    statedTax,
+    statedTotal,
     items,
-    aiSummary: String(raw?.aiSummary || '').trim(),
+    aiSummary: [autoFixSummary, baseSummary].filter(Boolean).join(' • '),
   };
 }
 
 /**
- * Checks if two line items from adjacent thermal receipt photos represent the exact same printed line
- * at the overlap edge between Part N and Part N+1.
+ * Checks if two line items from adjacent thermal receipt photos represent the same printed line
+ * at the overlap edge between Part N and Part N+1:
+ * Matches (qty + unitPrice + lineTotal) AND Arabic item-name similarity > 75% (0.75)
+ * to catch slight OCR typos like "زيت الجبل الأخضر" vs "زيت الجبل الأخطر".
  */
-function itemsMatchAtOverlap(a, b) {
-  const nameA = normalizeArabic(a?.name || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const nameB = normalizeArabic(b?.name || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  if (!nameA || !nameB) return false;
-
-  const sameName = nameA === nameB || nameA.includes(nameB) || nameB.includes(nameA);
-  if (!sameName) return false;
-
+export function itemsMatchAtOverlap(a, b) {
   const qtyA = toNumber(a?.qty, 0);
   const qtyB = toNumber(b?.qty, 0);
   const priceA = toNumber(a?.unitPrice, 0);
   const priceB = toNumber(b?.unitPrice, 0);
   if (Math.abs(qtyA - qtyB) > 0.001) return false;
-  if (Math.abs(priceA - priceB) > 0.05) return false;
+  if (Math.abs(priceA - priceB) > 1) return false;
 
   const ltA = a?.lineTotal !== '' && a?.lineTotal !== undefined ? toNumber(a.lineTotal, null) : null;
   const ltB = b?.lineTotal !== '' && b?.lineTotal !== undefined ? toNumber(b.lineTotal, null) : null;
   if (ltA !== null && ltB !== null && Math.abs(ltA - ltB) > 1) return false;
 
-  return true;
+  const sim = arabicSimilarity(a?.name || '', b?.name || '');
+  return sim >= 0.75;
 }
 
 /**
@@ -317,7 +431,8 @@ function itemsMatchAtOverlap(a, b) {
  * - Header info (supplier, number, date, currency): prefers first non-empty (top of receipt).
  * - Footer totals (subtotal, discount, tax, statedTotal): prefers last non-empty (bottom of receipt).
  * - Overlap deduplication: compares ONLY the tail of merged items against the head of the next part
- *   so legitimate duplicate lines printed twice inside the SAME image are preserved intact!
+ *   using (qty + unitPrice + lineTotal + name similarity >= 75%) so legitimate duplicate lines
+ *   printed twice inside the SAME image are preserved intact!
  */
 export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
   if (!Array.isArray(partInvoices) || partInvoices.length === 0) {
@@ -364,8 +479,8 @@ export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
       continue;
     }
 
-    // Detect overlap block at boundary between tail of merged.items and head of part.items
-    const maxOverlap = Math.min(merged.items.length, part.items.length, 12);
+    // 1. Detect contiguous overlap block at boundary between tail of merged.items and head of part.items
+    const maxOverlap = Math.min(merged.items.length, part.items.length, 15);
     let bestOverlap = 0;
 
     for (let k = maxOverlap; k >= 1; k--) {
@@ -388,15 +503,18 @@ export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
       removedDuplicatesCount += bestOverlap;
       merged.items.push(...part.items.slice(bestOverlap));
     } else {
-      // Secondary guard: remove individual leading duplicates appearing in the last 6 rows of previous part
-      const tailSlice = merged.items.slice(-6);
+      // 2. Secondary boundary guard: catch slightly shifted/skipped overlapping rows in the tail window
+      const tailSlice = merged.items.slice(-10);
       const filteredNext = [];
-      let stillAtBoundary = true;
-      for (const candidate of part.items) {
-        if (stillAtBoundary && tailSlice.some((prev) => itemsMatchAtOverlap(prev, candidate))) {
+      let nonMatchStreak = 0;
+      for (let i = 0; i < part.items.length; i++) {
+        const candidate = part.items[i];
+        const inBoundaryZone = i < 10 && nonMatchStreak < 2;
+        if (inBoundaryZone && tailSlice.some((prev) => itemsMatchAtOverlap(prev, candidate))) {
           removedDuplicatesCount += 1;
+          nonMatchStreak = 0;
         } else {
-          stillAtBoundary = false;
+          nonMatchStreak += 1;
           filteredNext.push(candidate);
         }
       }

@@ -6,6 +6,7 @@ import {
   canSharePdfFile,
   downloadPdfBlob,
   generateInvoicePdfBlob,
+  printA4Report,
   printThermalReceipt,
 } from '../core/printer.js';
 import { buildSupplierDisputeMessage, getUnresolvedAlerts } from '../core/suppliers.js';
@@ -435,22 +436,29 @@ export function openPdfExportModal(invoice, settings) {
 
         if (footerEl) {
           footerEl.innerHTML = `
-            <button type="button" class="btn btn-primary flex-1" id="btn-pdf-download">
-              ${icon('download')} تنزيل PDF
-            </button>
-            ${
-              canShare
-                ? `<button type="button" class="btn btn-whatsapp flex-1" id="btn-pdf-share">
-                    ${icon('share')} مشاركة من الجوال
-                  </button>`
-                : ''
-            }
-            <button type="button" class="btn btn-secondary" data-modal-close>إغلاق</button>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+              <button type="button" class="btn btn-primary flex-1" id="btn-pdf-download">
+                ${icon('download')} تنزيل PDF
+              </button>
+              <button type="button" class="btn btn-soft flex-1" id="btn-pdf-native-print">
+                ${icon('printer')} طباعة / حفظ A4
+              </button>
+              ${
+                canShare
+                  ? `<button type="button" class="btn btn-whatsapp btn-block" id="btn-pdf-share">
+                      ${icon('share')} مشاركة PDF من الجوال
+                    </button>`
+                  : ''
+              }
+            </div>
           `;
 
           footerEl.querySelector('#btn-pdf-download')?.addEventListener('click', () => {
             downloadPdfBlob(generated.blob, generated.filename);
             showToast('تم تنزيل ملف PDF بنجاح', 'ok');
+          });
+          footerEl.querySelector('#btn-pdf-native-print')?.addEventListener('click', () => {
+            printA4Report(invoice, settings);
           });
           footerEl.querySelector('#btn-pdf-share')?.addEventListener('click', async () => {
             try {

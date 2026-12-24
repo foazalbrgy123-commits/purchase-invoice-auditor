@@ -1,7 +1,9 @@
-// Thermal Receipt Printing (80mm / 58mm) & Professional A4 RTL Arabic PDF Export Engine
+// Thermal Receipt Printing (80mm / 58mm) & Crisp A4 RTL Arabic PDF Export Engine
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { escapeHtml, formatDateArabic, formatMoneyPlain } from './utils.js';
+
+const ARABIC_PRINT_FONT = "'Cairo','IBM Plex Sans Arabic',Tahoma,'Segoe UI',Arial,sans-serif";
 
 function getStatusInfo(invoice) {
   const a = invoice.audit || {};
@@ -55,6 +57,7 @@ function getSafeFilePart(str, fallback = 'invoice') {
 
 /**
  * Generates high-contrast monochrome HTML tailored for 80mm or 58mm thermal receipt printers.
+ * Uses table-layout: fixed + colgroup so quantities never wrap or drop outside their row.
  */
 export function buildThermalReceiptHtml(invoice, settings = {}, widthMm = '80') {
   const w = String(widthMm) === '58' ? '58' : '80';
@@ -110,7 +113,7 @@ export function buildThermalReceiptHtml(invoice, settings = {}, widthMm = '80') 
   });
 
   return `
-    <div class="thermal-receipt thermal-${w}" dir="rtl">
+    <div class="thermal-receipt thermal-${w}" dir="rtl" style="font-family:${ARABIC_PRINT_FONT};letter-spacing:0;">
       <div class="th-header">
         <div class="th-brand">تموينات التعاون - تدقيق مشتريات</div>
         <div class="th-sub">سند تدقيق فاتورة مشتريات (${w}mm)</div>
@@ -127,7 +130,13 @@ export function buildThermalReceiptHtml(invoice, settings = {}, widthMm = '80') 
 
       <div class="th-sep"></div>
 
-      <table class="th-table">
+      <table class="th-table" style="table-layout:fixed;width:100%;">
+        <colgroup>
+          <col style="width:43%;" />
+          <col style="width:14%;" />
+          <col style="width:20%;" />
+          <col style="width:23%;" />
+        </colgroup>
         <thead>
           <tr>
             <th class="th-col-name">الصنف</th>
@@ -224,15 +233,47 @@ export function printThermalReceipt(invoice, settings = {}, widthMm = '80') {
   window.addEventListener('afterprint', cleanup);
   setTimeout(() => {
     window.print();
-    setTimeout(cleanup, 1200);
+    setTimeout(cleanup, 1500);
   }, 80);
 }
 
 /**
- * Generates professional A4 RTL Arabic HTML report styled with the app's emerald, orange, and crimson colors.
- * Used for rasterizing crisp Arabic PDFs via html2canvas + jsPDF.
+ * Triggers native vector HTML A4 RTL Arabic printing (Save as PDF with perfect connected Arabic shaping).
  */
-export function buildA4ReportHtml(invoice, settings = {}) {
+export function printA4Report(invoice, settings = {}) {
+  const stage = getOrCreatePrintStage();
+  stage.innerHTML = buildA4ReportHtml(invoice, settings, { forPrint: true });
+
+  setDynamicPageRule(`
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 8mm;
+      }
+    }
+  `);
+
+  document.body.dataset.printMode = 'a4';
+
+  const cleanup = () => {
+    delete document.body.dataset.printMode;
+    stage.innerHTML = '';
+    setDynamicPageRule('');
+    window.removeEventListener('afterprint', cleanup);
+  };
+
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(() => {
+    window.print();
+    setTimeout(cleanup, 1500);
+  }, 120);
+}
+
+/**
+ * Generates crisp A4 RTL Arabic HTML report styled with Cairo font, letter-spacing: 0 (preserves connected Arabic ligatures!),
+ * and table-layout: fixed + strict colgroup widths so الكمية never wraps or drops outside its row.
+ */
+export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } = {}) {
   const cur = invoice.currency || settings.defaultCurrency || 'YER';
   const a = invoice.audit || {};
   const st = getStatusInfo(invoice);
@@ -258,32 +299,35 @@ export function buildA4ReportHtml(invoice, settings = {}) {
               : expected;
           const isSpike = lr.priceChangePct !== null && lr.priceChangePct >= (settings.priceSpikeThreshold || 10);
           const rowBg = lr.hasError ? '#fff1f2' : isSpike || lr.hasWarn ? '#fffbeb' : idx % 2 === 1 ? '#f8faf8' : '#ffffff';
+          const qtyText = `${Number(it.qty) || 0}`;
+          const unitText = String(it.unit || '').trim();
 
           return `
-            <tr style="background:${rowBg};">
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:center;color:#6b7280;">${idx + 1}</td>
-              <td style="padding:10px 10px;border-bottom:1px solid #e5e7eb;">
-                <div style="font-weight:700;color:#111915;">${escapeHtml(it.name || `بند ${idx + 1}`)}</div>
+            <tr style="background:${rowBg};page-break-inside:avoid;">
+              <td style="padding:9px 4px;border-bottom:1px solid #e5e7eb;text-align:center;color:#6b7280;vertical-align:middle;white-space:nowrap;">${idx + 1}</td>
+              <td style="padding:9px 8px;border-bottom:1px solid #e5e7eb;text-align:right;vertical-align:middle;overflow-wrap:anywhere;letter-spacing:0;">
+                <div style="font-weight:700;color:#111915;letter-spacing:0;">${escapeHtml(it.name || `بند ${idx + 1}`)}</div>
                 ${
                   isSpike
-                    ? `<div style="font-size:11px;color:${lr.priceChangePct >= 20 ? '#be123c' : '#c2410c'};margin-top:2px;">ارتفاع سعر: السابق ${escapeHtml(formatMoneyPlain(lr.lastPrice, cur))} ← الجديد ${escapeHtml(formatMoneyPlain(it.unitPrice, cur))} (+${lr.priceChangePct}%)</div>`
+                    ? `<div style="font-size:10.5px;color:${lr.priceChangePct >= 20 ? '#be123c' : '#c2410c'};margin-top:2px;letter-spacing:0;">ارتفاع سعر: السابق ${escapeHtml(formatMoneyPlain(lr.lastPrice, cur))} ← الجديد ${escapeHtml(formatMoneyPlain(it.unitPrice, cur))} (+${lr.priceChangePct}%)</div>`
                     : ''
                 }
               </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:center;white-space:nowrap;">${Number(it.qty) || 0} ${escapeHtml(it.unit || '')}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:left;direction:ltr;white-space:nowrap;">${escapeHtml(formatMoneyPlain(it.unitPrice, cur))}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:left;direction:ltr;white-space:nowrap;">${escapeHtml(formatMoneyPlain(expected, cur))}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:left;direction:ltr;font-weight:700;color:${lr.hasError ? '#be123c' : '#111915'};white-space:nowrap;">${escapeHtml(formatMoneyPlain(stated, cur))}</td>
+              <td style="padding:9px 4px;border-bottom:1px solid #e5e7eb;text-align:center;vertical-align:middle;white-space:nowrap;font-weight:700;letter-spacing:0;">${escapeHtml(qtyText)}</td>
+              <td style="padding:9px 4px;border-bottom:1px solid #e5e7eb;text-align:center;vertical-align:middle;white-space:nowrap;color:#374151;letter-spacing:0;">${escapeHtml(unitText || '—')}</td>
+              <td style="padding:9px 6px;border-bottom:1px solid #e5e7eb;text-align:center;vertical-align:middle;direction:ltr;white-space:nowrap;letter-spacing:0;">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</td>
+              <td style="padding:9px 6px;border-bottom:1px solid #e5e7eb;text-align:center;vertical-align:middle;direction:ltr;white-space:nowrap;letter-spacing:0;">${escapeHtml(formatMoneyPlain(expected, cur).replace(/\s+\S+$/, ''))}</td>
+              <td style="padding:9px 6px;border-bottom:1px solid #e5e7eb;text-align:center;vertical-align:middle;direction:ltr;font-weight:700;color:${lr.hasError ? '#be123c' : '#111915'};white-space:nowrap;letter-spacing:0;">${escapeHtml(formatMoneyPlain(stated, cur).replace(/\s+\S+$/, ''))}</td>
             </tr>
           `;
         })
         .join('')
-    : `<tr><td colspan="6" style="padding:20px;text-align:center;color:#6b7280;">لم يتم تسجيل بنود تفصيلية لهذه الفاتورة</td></tr>`;
+    : `<tr><td colspan="7" style="padding:20px;text-align:center;color:#6b7280;">لم يتم تسجيل بنود تفصيلية لهذه الفاتورة</td></tr>`;
 
   const issuesHtml =
     issues.length === 0
       ? `
-        <div style="background:#e6f4ee;border:1px solid #9bd5bd;border-radius:10px;padding:12px 14px;color:#065f46;font-size:13px;">
+        <div style="background:#e6f4ee;border:1px solid #9bd5bd;border-radius:10px;padding:12px 14px;color:#065f46;font-size:12.5px;letter-spacing:0;">
           <strong>الفاتورة مطابقة وسليمة 100%</strong> — جميع البنود والضرائب والإجمالي النهائي مطابقة دون أي فروقات أو قفزات سعرية.
         </div>
       `
@@ -291,137 +335,162 @@ export function buildA4ReportHtml(invoice, settings = {}) {
           .map((iss) => {
             const isDanger = iss.severity === 'danger';
             return `
-              <div style="background:${isDanger ? '#fff1f2' : '#fffbeb'};border:1px solid ${isDanger ? '#fda4af' : '#fcd34d'};border-right:4px solid ${isDanger ? '#be123c' : '#ea580c'};border-radius:8px;padding:10px 12px;margin-bottom:8px;">
-                <div style="font-weight:700;font-size:13px;color:${isDanger ? '#9f1239' : '#9a3412'};">${escapeHtml(iss.title)}</div>
-                <div style="font-size:12px;color:#374151;margin-top:3px;line-height:1.5;">${escapeHtml(iss.detail)}</div>
+              <div style="background:${isDanger ? '#fff1f2' : '#fffbeb'};border:1px solid ${isDanger ? '#fda4af' : '#fcd34d'};border-right:4px solid ${isDanger ? '#be123c' : '#ea580c'};border-radius:8px;padding:9px 12px;margin-bottom:7px;page-break-inside:avoid;letter-spacing:0;">
+                <div style="font-weight:700;font-size:12.5px;color:${isDanger ? '#9f1239' : '#9a3412'};letter-spacing:0;">${escapeHtml(iss.title)}</div>
+                <div style="font-size:11.5px;color:#374151;margin-top:2px;line-height:1.5;letter-spacing:0;">${escapeHtml(iss.detail)}</div>
               </div>
             `;
           })
           .join('');
 
+  const widthStyle = forPrint ? 'width:100%;max-width:100%;padding:6px 4px;' : 'width:794px;padding:30px 32px;';
+
   return `
-    <div dir="rtl" lang="ar" style="width:794px;background:#ffffff;color:#111915;font-family:'IBM Plex Sans Arabic',Tahoma,'Segoe UI',Arial,sans-serif;padding:34px 36px;box-sizing:border-box;line-height:1.5;">
+    <div dir="rtl" lang="ar" class="a4-report-sheet" style="${widthStyle}background:#ffffff;color:#111915;font-family:${ARABIC_PRINT_FONT};box-sizing:border-box;line-height:1.45;letter-spacing:0;word-spacing:normal;">
       <!-- Top Brand Banner -->
-      <div style="background:linear-gradient(135deg,#0b6e4f 0%,#084d37 100%);color:#ffffff;border-radius:14px;padding:20px 24px;display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px;">
-        <div>
-          <div style="font-size:21px;font-weight:700;letter-spacing:-0.2px;">تموينات التعاون — تقرير تدقيق فاتورة</div>
-          <div style="font-size:13px;opacity:0.88;margin-top:4px;">${escapeHtml(settings.storeName || 'تموينات التعاون')} • مدقق فواتير المشتريات</div>
+      <div style="background:linear-gradient(135deg,#0b6e4f 0%,#084d37 100%);color:#ffffff;border-radius:12px;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:16px;letter-spacing:0;">
+        <div style="letter-spacing:0;">
+          <div style="font-size:20px;font-weight:700;letter-spacing:0;">تموينات التعاون — تقرير تدقيق فاتورة</div>
+          <div style="font-size:12.5px;opacity:0.9;margin-top:3px;letter-spacing:0;">${escapeHtml(settings.storeName || 'تموينات التعاون')} • مدقق فواتير المشتريات</div>
         </div>
-        <div style="background:${st.bg};color:${st.color};border:1.5px solid ${st.border};border-radius:999px;padding:7px 14px;font-size:13px;font-weight:700;white-space:nowrap;">
+        <div style="background:${st.bg};color:${st.color};border:1.5px solid ${st.border};border-radius:999px;padding:6px 14px;font-size:12.5px;font-weight:700;white-space:nowrap;letter-spacing:0;">
           ${escapeHtml(st.short)} • ${a.score ?? 100}/100
         </div>
       </div>
 
       <!-- Metadata Grid -->
-      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px;">
-        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;">
-          <div style="font-size:11px;color:#6b7280;">اسم المورد</div>
-          <div style="font-size:13px;font-weight:700;margin-top:3px;color:#111915;">${escapeHtml(invoice.supplierName || 'غير محدد')}</div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px;letter-spacing:0;">
+        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:9px;padding:9px 11px;">
+          <div style="font-size:10.5px;color:#6b7280;">اسم المورد</div>
+          <div style="font-size:12.5px;font-weight:700;margin-top:2px;color:#111915;letter-spacing:0;">${escapeHtml(invoice.supplierName || 'غير محدد')}</div>
         </div>
-        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;">
-          <div style="font-size:11px;color:#6b7280;">رقم الفاتورة</div>
-          <div style="font-size:13px;font-weight:700;margin-top:3px;color:#111915;direction:ltr;text-align:right;">${escapeHtml(invoice.invoiceNumber || 'بدون رقم')}</div>
+        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:9px;padding:9px 11px;">
+          <div style="font-size:10.5px;color:#6b7280;">رقم الفاتورة</div>
+          <div style="font-size:12.5px;font-weight:700;margin-top:2px;color:#111915;direction:ltr;text-align:right;">${escapeHtml(invoice.invoiceNumber || 'بدون رقم')}</div>
         </div>
-        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;">
-          <div style="font-size:11px;color:#6b7280;">تاريخ الفاتورة</div>
-          <div style="font-size:13px;font-weight:700;margin-top:3px;color:#111915;">${escapeHtml(formatDateArabic(invoice.date))}</div>
+        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:9px;padding:9px 11px;">
+          <div style="font-size:10.5px;color:#6b7280;">تاريخ الفاتورة</div>
+          <div style="font-size:12.5px;font-weight:700;margin-top:2px;color:#111915;letter-spacing:0;">${escapeHtml(formatDateArabic(invoice.date))}</div>
         </div>
-        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;">
-          <div style="font-size:11px;color:#6b7280;">العملة / عدد البنود</div>
-          <div style="font-size:13px;font-weight:700;margin-top:3px;color:#111915;">${escapeHtml(cur)} • ${items.length} بند</div>
+        <div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:9px;padding:9px 11px;">
+          <div style="font-size:10.5px;color:#6b7280;">العملة / عدد البنود</div>
+          <div style="font-size:12.5px;font-weight:700;margin-top:2px;color:#111915;letter-spacing:0;">${escapeHtml(cur)} • ${items.length} بند</div>
         </div>
       </div>
 
       <!-- Reconciliation Strip -->
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:20px;">
-        <div style="background:#ffffff;border:1.5px solid #e5e7eb;border-radius:10px;padding:12px 14px;">
-          <div style="font-size:11px;color:#6b7280;">المسجل في الفاتورة</div>
-          <div style="font-size:18px;font-weight:700;color:#111915;margin-top:3px;">${escapeHtml(formatMoneyPlain(invoice.statedTotal, cur))}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:16px;letter-spacing:0;">
+        <div style="background:#ffffff;border:1.5px solid #e5e7eb;border-radius:9px;padding:10px 12px;">
+          <div style="font-size:10.5px;color:#6b7280;">المسجل في الفاتورة</div>
+          <div style="font-size:17px;font-weight:700;color:#111915;margin-top:2px;">${escapeHtml(formatMoneyPlain(invoice.statedTotal, cur))}</div>
         </div>
-        <div style="background:#e6f4ee;border:1.5px solid #9bd5bd;border-radius:10px;padding:12px 14px;">
-          <div style="font-size:11px;color:#065f46;">الإجمالي الصحيح بعد التدقيق</div>
-          <div style="font-size:18px;font-weight:700;color:#0b6e4f;margin-top:3px;">${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</div>
+        <div style="background:#e6f4ee;border:1.5px solid #9bd5bd;border-radius:9px;padding:10px 12px;">
+          <div style="font-size:10.5px;color:#065f46;">الإجمالي الصحيح بعد التدقيق</div>
+          <div style="font-size:17px;font-weight:700;color:#0b6e4f;margin-top:2px;">${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</div>
         </div>
-        <div style="background:${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#fff1f2' : '#f4f5f1'};border:1.5px solid ${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#fda4af' : '#e5e7eb'};border-radius:10px;padding:12px 14px;">
-          <div style="font-size:11px;color:${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#9f1239' : '#6b7280'};">صافي الفرق</div>
-          <div style="font-size:18px;font-weight:700;color:${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#be123c' : '#0b6e4f'};margin-top:3px;">
+        <div style="background:${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#fff1f2' : '#f4f5f1'};border:1.5px solid ${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#fda4af' : '#e5e7eb'};border-radius:9px;padding:10px 12px;">
+          <div style="font-size:10.5px;color:${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#9f1239' : '#6b7280'};">صافي الفرق</div>
+          <div style="font-size:17px;font-weight:700;color:${Math.abs(a.totalDiff || 0) > (settings.roundingTolerance || 5) ? '#be123c' : '#0b6e4f'};margin-top:2px;">
             ${Math.abs(a.totalDiff || 0) > 0.01 ? `${a.totalDiff > 0 ? '+' : '-'}${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))}` : '0'}
           </div>
         </div>
       </div>
 
-      <!-- Line Items Table -->
-      <div style="margin-bottom:20px;">
-        <div style="font-size:14px;font-weight:700;color:#0b6e4f;margin-bottom:8px;padding-bottom:6px;border-bottom:2px solid #0b6e4f;">تفاصيل البنود</div>
-        <table style="width:100%;border-collapse:collapse;font-size:12px;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
+      <!-- Fixed-Column Line Items Table -->
+      <div style="margin-bottom:16px;">
+        <div style="font-size:13.5px;font-weight:700;color:#0b6e4f;margin-bottom:7px;padding-bottom:5px;border-bottom:2px solid #0b6e4f;letter-spacing:0;">تفاصيل البنود (العملة: ${escapeHtml(cur)})</div>
+        <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:11.5px;border:1px solid #d1d5db;letter-spacing:0;">
+          <colgroup>
+            <col style="width:5%;" />
+            <col style="width:36%;" />
+            <col style="width:10%;" />
+            <col style="width:10%;" />
+            <col style="width:13%;" />
+            <col style="width:13%;" />
+            <col style="width:13%;" />
+          </colgroup>
           <thead>
-            <tr style="background:#f0f2ec;color:#1f2937;">
-              <th style="padding:10px 8px;border-bottom:1.5px solid #d1d5db;width:36px;">#</th>
-              <th style="padding:10px 10px;border-bottom:1.5px solid #d1d5db;text-align:right;">الصنف</th>
-              <th style="padding:10px 8px;border-bottom:1.5px solid #d1d5db;text-align:center;">الكمية / الوحدة</th>
-              <th style="padding:10px 8px;border-bottom:1.5px solid #d1d5db;text-align:left;">سعر الوحدة</th>
-              <th style="padding:10px 8px;border-bottom:1.5px solid #d1d5db;text-align:left;">الإجمالي الصحيح</th>
-              <th style="padding:10px 8px;border-bottom:1.5px solid #d1d5db;text-align:left;">المسجل</th>
+            <tr style="background:#f0f2ec;color:#111915;letter-spacing:0;">
+              <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">#</th>
+              <th style="padding:9px 8px;border-bottom:1.5px solid #9ca3af;text-align:right;white-space:nowrap;">الصنف</th>
+              <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">الكمية</th>
+              <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">الوحدة</th>
+              <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">السعر</th>
+              <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">الصحيح</th>
+              <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">المسجل</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
         </table>
 
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
-          <div style="width:290px;background:#f4f5f1;border:1px solid #e5e7eb;border-radius:10px;padding:10px 14px;font-size:12.5px;">
-            <div style="display:flex;justify-content:space-between;padding:3px 0;"><span>المجموع الفرعي الصحيح:</span><strong>${escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur))}</strong></div>
-            ${Number(invoice.discount) > 0 ? `<div style="display:flex;justify-content:space-between;padding:3px 0;"><span>الخصم العام:</span><strong>- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}</strong></div>` : ''}
-            ${Number(invoice.taxRate) > 0 ? `<div style="display:flex;justify-content:space-between;padding:3px 0;"><span>الضريبة (${invoice.taxRate}%${invoice.taxInclusive ? ' شاملة' : ''}):</span><strong>${escapeHtml(formatMoneyPlain(a.computedTax, cur))}</strong></div>` : ''}
-            <div style="border-top:1.5px solid #d1d5db;margin:6px 0;"></div>
-            <div style="display:flex;justify-content:space-between;padding:3px 0;font-size:14px;color:#0b6e4f;"><strong>الإجمالي النهائي الصحيح:</strong><strong>${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</strong></div>
+          <div style="width:300px;background:#f4f5f1;border:1px solid #d1d5db;border-radius:9px;padding:10px 14px;font-size:12px;letter-spacing:0;">
+            <div style="display:flex;justify-content:space-between;padding:2px 0;"><span>المجموع الفرعي الصحيح:</span><strong>${escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur))}</strong></div>
+            ${Number(invoice.discount) > 0 ? `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>الخصم العام:</span><strong>- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}</strong></div>` : ''}
+            ${Number(invoice.taxRate) > 0 ? `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>الضريبة (${invoice.taxRate}%${invoice.taxInclusive ? ' شاملة' : ''}):</span><strong>${escapeHtml(formatMoneyPlain(a.computedTax, cur))}</strong></div>` : ''}
+            <div style="border-top:1.5px solid #9ca3af;margin:5px 0;"></div>
+            <div style="display:flex;justify-content:space-between;padding:2px 0;font-size:13.5px;color:#0b6e4f;"><strong>الإجمالي النهائي الصحيح:</strong><strong>${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</strong></div>
           </div>
         </div>
       </div>
 
       <!-- Audit Findings / Price Alerts -->
-      <div style="margin-bottom:18px;">
-        <div style="font-size:14px;font-weight:700;color:#ea580c;margin-bottom:8px;padding-bottom:6px;border-bottom:2px solid #ea580c;">نتائج التدقيق وتنبيهات الأسعار والفروقات</div>
+      <div style="margin-bottom:16px;">
+        <div style="font-size:13.5px;font-weight:700;color:#ea580c;margin-bottom:7px;padding-bottom:5px;border-bottom:2px solid #ea580c;letter-spacing:0;">نتائج التدقيق وتنبيهات الأسعار والفروقات</div>
         ${issuesHtml}
       </div>
 
-      ${invoice.notes ? `<div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;font-size:12px;margin-bottom:16px;"><strong>ملاحظات:</strong> ${escapeHtml(invoice.notes)}</div>` : ''}
+      ${invoice.notes ? `<div style="background:#f4f5f1;border:1px solid #e5e7eb;border-radius:8px;padding:9px 12px;font-size:11.5px;margin-bottom:14px;letter-spacing:0;"><strong>ملاحظات:</strong> ${escapeHtml(invoice.notes)}</div>` : ''}
 
       <!-- Footer -->
-      <div style="border-top:1px solid #e5e7eb;padding-top:10px;display:flex;justify-content:space-between;font-size:11px;color:#6b7280;">
-        <span>تطبيق مدقق فواتير المشتريات — ${escapeHtml(settings.storeName || 'تموينات التعاون')}</span>
-        <span>تاريخ إنشاء التقرير: ${escapeHtml(printedAt)}</span>
+      <div style="border-top:1px solid #e5e7eb;padding-top:9px;display:flex;justify-content:space-between;font-size:10.5px;color:#6b7280;letter-spacing:0;">
+        <span>مدقق فواتير المشتريات — ${escapeHtml(settings.storeName || 'تموينات التعاون')}</span>
+        <span>تاريخ التقرير: ${escapeHtml(printedAt)}</span>
       </div>
     </div>
   `;
 }
 
 /**
- * Generates a crisp multi-page A4 RTL Arabic PDF Blob using lazy-loaded html2canvas + jsPDF.
- * Arabic ligatures, RTL direction, and app colors are preserved with 100% fidelity.
+ * Generates a crisp multi-page A4 RTL Arabic PDF Blob using high-DPI html2canvas + jsPDF
+ * with Cairo Arabic font, letter-spacing: 0 (connected ligatures), and fixed table columns.
  */
 export async function generateInvoicePdfBlob(invoice, settings = {}) {
-  if (document.fonts?.ready) {
+  if (document.fonts?.load) {
     try {
+      await Promise.all([
+        document.fonts.load('400 14px "Cairo"'),
+        document.fonts.load('700 14px "Cairo"'),
+      ]);
       await document.fonts.ready;
     } catch {
-      // ignore font readiness failure offline
+      // fallback gracefully to system Arabic fonts offline
     }
   }
 
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#fff;z-index:-1;';
-  host.innerHTML = buildA4ReportHtml(invoice, settings);
+  host.innerHTML = buildA4ReportHtml(invoice, settings, { forPrint: false });
   document.body.appendChild(host);
 
   try {
     const target = host.firstElementChild || host;
     const canvas = await html2canvas(target, {
-      scale: 2,
+      scale: 2.25,
       useCORS: true,
       backgroundColor: '#ffffff',
       width: 794,
       windowWidth: 794,
       logging: false,
+      onclone(clonedDoc) {
+        // Remove app stylesheets & icon links from clone so html2canvas stays clean with zero MIME/403 console errors
+        clonedDoc.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"], link[rel="manifest"], link[rel="stylesheet"]').forEach((el) => {
+          const href = el.getAttribute('href') || '';
+          if (!href.includes('fonts.googleapis.com')) {
+            el.remove();
+          }
+        });
+      },
     });
 
     const pdf = new jsPDF({
@@ -436,18 +505,17 @@ export async function generateInvoicePdfBlob(invoice, settings = {}) {
     const imgWidthMm = pageWidthMm;
     const imgHeightMm = (canvas.height * imgWidthMm) / canvas.width;
 
-    // Slice neatly across pages if content exceeds one A4 sheet
-    const imgData = canvas.toDataURL('image/jpeg', 0.92);
+    const imgData = canvas.toDataURL('image/png');
     let heightLeft = imgHeightMm;
     let position = 0;
 
-    pdf.addImage(imgData, 'JPEG', 0, position, imgWidthMm, imgHeightMm);
+    pdf.addImage(imgData, 'PNG', 0, position, imgWidthMm, imgHeightMm);
     heightLeft -= pageHeightMm;
 
     while (heightLeft > 1) {
       position -= pageHeightMm;
       pdf.addPage();
-      pdf.addImage(imgData, 'JPEG', 0, position, imgWidthMm, imgHeightMm);
+      pdf.addImage(imgData, 'PNG', 0, position, imgWidthMm, imgHeightMm);
       heightLeft -= pageHeightMm;
     }
 

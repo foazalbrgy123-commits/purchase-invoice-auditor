@@ -2822,3 +2822,30 @@ img {
     font-size: 8.5pt !important;
   }
 }
+
+/* Dedicated Native A4 Vector Print Mode (Save as PDF with crisp connected Arabic) */
+@media print {
+  body[data-print-mode='a4'] #app,
+  body[data-print-mode='a4'] .modal-backdrop,
+  body[data-print-mode='a4'] .toast-container,
+  body[data-print-mode='a4'] .fab-container,
+  body[data-print-mode='a4'] .fab-backdrop {
+    display: none !important;
+  }
+
+  body[data-print-mode='a4'] {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body[data-print-mode='a4'] .print-stage {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+}

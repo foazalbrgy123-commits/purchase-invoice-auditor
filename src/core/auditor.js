@@ -154,6 +154,33 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
 
     const lineIssues = [];
 
+    // Smart YER decimal-vs-thousands guard (e.g. 1.61 or 80.5 in a thousands-scale invoice)
+    if (currency === 'YER') {
+      const hasThousandsInInvoice =
+        toNumber(invoice.statedTotal, 0) >= 1000 ||
+        toNumber(invoice.statedSubtotal, 0) >= 1000 ||
+        items.some((x) => toNumber(x.unitPrice, 0) >= 1000 || toNumber(x.lineTotal, 0) >= 1000);
+      if (hasThousandsInInvoice) {
+        const suspectPrice = unitPrice > 0 && unitPrice < 100 && Math.abs(unitPrice % 1) > 0.0001;
+        const suspectTotal =
+          statedLine !== null && statedLine > 0 && statedLine < 100 && Math.abs(statedLine % 1) > 0.0001;
+        if (suspectPrice || suspectTotal) {
+          const sampleOld = suspectPrice ? unitPrice : statedLine;
+          const suggested = Math.round(sampleOld * 1000);
+          const issue = {
+            id: `yer_dec_${idx}`,
+            severity: 'warn',
+            type: 'yer_decimal_suspect',
+            lineIndex: idx,
+            title: `احتمال قراءة فاصلة الآلاف ككسر عشري (${name})`,
+            detail: `القيمة المسجلة (${sampleOld}) بالريال اليمني تبدو غير معتادة مقابل بقية الفاتورة بالآلاف. هل تقصد ${formatMoneyPlain(suggested, currency)}؟ يرجى المراجعة.`,
+          };
+          issues.push(issue);
+          lineIssues.push(issue);
+        }
+      }
+    }
+
     if (qty <= 0) {
       const issue = {
         id: `qty_${idx}`,
