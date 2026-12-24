@@ -1,15 +1,19 @@
-// مدقق فواتير المشتريات — Main Application Bootstrap & Router
+// مدقق فواتير المشتريات — Main Application Bootstrap & Accounting Shell Router
 import './styles/main.css';
 import { auditInvoice } from './core/auditor.js';
 import {
+  addCustomSupplier,
   clearAllInvoices,
   deleteInvoice,
+  getCustomSuppliers,
   getInvoiceSync,
   getInvoicesSync,
   getSettings,
   getStorageStats,
   getSupplierNames,
   initDB,
+  markInvoiceAlertsResolved,
+  markSupplierAlertsResolved,
   saveInvoice,
   saveInvoicesBulk,
   subscribe,
@@ -17,28 +21,40 @@ import {
 } from './core/db.js';
 import { icon } from './core/icons.js';
 import { buildSeedInvoices } from './core/seed.js';
+import { buildSupplierGroups, getUnresolvedAlerts } from './core/suppliers.js';
 import {
   applyInstantUpdate,
   getUpdaterState,
   initPWAUpdater,
   subscribeUpdater,
 } from './core/updater.js';
-import { uid } from './core/utils.js';
+import { normalizeArabic, uid } from './core/utils.js';
 import { renderHistoryView } from './ui/history.js';
 import { renderHomeView } from './ui/home.js';
-import { openInvoiceDetailModal, showToast } from './ui/modals.js';
+import {
+  openAddSupplierModal,
+  openAlertsModal,
+  openInvoiceDetailModal,
+  openQuickSearchModal,
+  showToast,
+} from './ui/modals.js';
 import { renderReportsView } from './ui/reports.js';
 import { createEmptyDraft, renderScanView } from './ui/scan.js';
 import { renderSettingsView } from './ui/settings.js';
+import { renderSupplierView } from './ui/supplier.js';
 
 let currentTab = 'home';
 let historyFilter = 'all';
 let scanMode = 'image';
+let activeSupplierKey = '';
+let activeSupplierTab = 'invoices';
+let fabOpen = false;
 let draft = null;
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
 const TITLES = {
   home: 'مدقق فواتير المشتريات',
+  supplier: 'تفاصيل المورد',
   history: 'سجل الفواتير',
   scan: 'فحص وتدقيق فاتورة',
   reports: 'التقارير والموردين',
@@ -55,19 +71,23 @@ function applyTheme(theme) {
 }
 
 function getShellHtml() {
-  const settings = getSettings();
   const updater = getUpdaterState();
   const invoices = getInvoicesSync();
-  const discrepancyCount = invoices.filter((i) => i.audit?.status === 'discrepancy').length;
+  const unresolvedCount = getUnresolvedAlerts(invoices).length;
+  const unresolvedDiscrepancies = invoices.filter(
+    (i) => !i.alertsResolved && i.audit?.status === 'discrepancy'
+  ).length;
   const isDark = document.documentElement.dataset.theme === 'dark';
 
   const navItems = [
     { id: 'home', label: 'الرئيسية', ic: 'home' },
-    { id: 'history', label: 'السجل', ic: 'list', badge: discrepancyCount },
+    { id: 'history', label: 'السجل', ic: 'list', badge: unresolvedDiscrepancies },
     { id: 'scan', label: 'فحص', ic: 'scan', primary: true },
     { id: 'reports', label: 'التقارير', ic: 'chart' },
     { id: 'settings', label: 'الإعدادات', ic: 'settings' },
   ];
+
+  const activeNavId = currentTab === 'supplier' ? 'home' : currentTab;
 
   return `
     <aside class="side-rail" aria-label="التنقل الرئيسي">
@@ -81,7 +101,7 @@ function getShellHtml() {
       ${navItems
         .map(
           (item) => `
-        <button type="button" class="rail-item ${currentTab === item.id ? 'active' : ''}" data-nav="${item.id}">
+        <button type="button" class="rail-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}">
           ${icon(item.ic)}
           <span>${item.label}</span>
           ${item.badge ? `<span class="badge badge-danger" style="margin-inline-start:auto;">${item.badge}</span>` : ''}
@@ -110,6 +130,17 @@ function getShellHtml() {
           </div>
         </div>
         <div class="header-actions">
+          <button type="button" class="icon-btn" id="hdr-search-btn" title="البحث السريع عن الأسعار" aria-label="البحث السريع">
+            ${icon('search')}
+          </button>
+          <button type="button" class="icon-btn" id="hdr-bell-btn" title="التنبيهات غير المعالجة" aria-label="جرس التنبيهات">
+            ${icon('bell')}
+            ${
+              unresolvedCount > 0
+                ? `<span class="header-bell-badge num" id="hdr-bell-badge">${unresolvedCount > 99 ? '99+' : unresolvedCount}</span>`
+                : ''
+            }
+          </button>
           ${
             updater.updateReady
               ? `<button type="button" class="icon-btn" id="hdr-update-btn" title="تحديث فوري متاح" aria-label="تحديث فوري" style="color:var(--brand);border-color:var(--brand);">
@@ -126,16 +157,43 @@ function getShellHtml() {
       <main class="app-main" id="view-root"></main>
     </div>
 
+    <!-- Orange Floating Action Button (+) with 3 Quick Options -->
+    ${
+      currentTab !== 'scan'
+        ? `
+      <div class="fab-backdrop ${fabOpen ? 'open' : ''}" id="fab-backdrop"></div>
+      <div class="fab-container ${fabOpen ? 'open' : ''}" id="fab-container">
+        <div class="fab-menu" role="menu" aria-label="إضافة سريعة">
+          <button type="button" class="fab-option" data-fab-action="scan-ai" role="menuitem">
+            <span class="fab-opt-label">فحص فاتورة بـ AI</span>
+            <span class="fab-opt-icon green">${icon('sparkles')}</span>
+          </button>
+          <button type="button" class="fab-option" data-fab-action="manual" role="menuitem">
+            <span class="fab-opt-label">إدخال فاتورة يدوي</span>
+            <span class="fab-opt-icon green">${icon('edit')}</span>
+          </button>
+          <button type="button" class="fab-option" data-fab-action="add-supplier" role="menuitem">
+            <span class="fab-opt-label">إضافة مورد جديد</span>
+            <span class="fab-opt-icon orange">${icon('userPlus')}</span>
+          </button>
+        </div>
+        <button type="button" class="fab-btn" id="fab-add-btn" aria-label="إضافة سريعة" aria-expanded="${fabOpen ? 'true' : 'false'}">
+          ${icon('plus')}
+        </button>
+      </div>`
+        : ''
+    }
+
     <nav class="bottom-nav" aria-label="شريط التنقل">
       ${navItems
         .map((item) =>
           item.primary
             ? `
-          <button type="button" class="nav-item nav-scan ${currentTab === item.id ? 'active' : ''}" data-nav="${item.id}" aria-label="فحص فاتورة جديدة">
+          <button type="button" class="nav-item nav-scan ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" aria-label="فحص فاتورة جديدة">
             <span class="nav-scan-btn">${icon('camera')}</span>
           </button>`
             : `
-          <button type="button" class="nav-item ${currentTab === item.id ? 'active' : ''}" data-nav="${item.id}">
+          <button type="button" class="nav-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}">
             ${icon(item.ic)}
             <span>${item.label}</span>
             ${item.badge ? `<span class="nav-badge num">${item.badge}</span>` : ''}
@@ -144,6 +202,36 @@ function getShellHtml() {
         .join('')}
     </nav>
   `;
+}
+
+function triggerAlertsModal(filter = 'all') {
+  openAlertsModal({
+    invoices: getInvoicesSync(),
+    initialFilter: filter,
+    onOpenInvoice: openInvoiceById,
+    async onResolveInvoice(id) {
+      await markInvoiceAlertsResolved(id, true);
+      showToast('تمت معالجة التنبيه وإزالته من الجرس', 'ok');
+      render();
+    },
+  });
+}
+
+function triggerQuickSearchModal() {
+  openQuickSearchModal({
+    invoices: getInvoicesSync(),
+    onOpenInvoice: openInvoiceById,
+  });
+}
+
+function triggerAddSupplierModal() {
+  openAddSupplierModal({
+    async onAdd({ name, phone, notes }) {
+      const sup = await addCustomSupplier({ name, phone, notes });
+      showToast(`تمت إضافة المورد "${sup.name}" بنجاح`, 'ok');
+      render();
+    },
+  });
 }
 
 function openInvoiceById(id) {
@@ -184,6 +272,7 @@ function openInvoiceById(id) {
       };
       currentTab = 'scan';
       scanMode = 'manual';
+      fabOpen = false;
       render();
       window.scrollTo({ top: 0, behavior: 'instant' });
     },
@@ -192,11 +281,14 @@ function openInvoiceById(id) {
         ...JSON.parse(JSON.stringify(target)),
         id: uid('inv'),
         invoiceNumber: '',
+        alertsResolved: false,
+        resolvedAt: null,
         isEditing: false,
         source: 'manual',
       };
       currentTab = 'scan';
       scanMode = 'manual';
+      fabOpen = false;
       render();
       showToast('تم نسخ البنود كفاتورة جديدة', 'ok');
     },
@@ -215,7 +307,17 @@ function navigate(tab, opts = {}) {
   } else if (tab === 'history' && !opts.filter) {
     historyFilter = 'all';
   }
+  fabOpen = false;
   currentTab = tab;
+  render();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+function openSupplier(supplierKey) {
+  activeSupplierKey = supplierKey;
+  activeSupplierTab = 'invoices';
+  fabOpen = false;
+  currentTab = 'supplier';
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -226,6 +328,7 @@ function render() {
 
   const settings = getSettings();
   const invoices = getInvoicesSync();
+  const customSuppliers = getCustomSuppliers();
   const updater = getUpdaterState();
   if (!draft) draft = createEmptyDraft(settings);
 
@@ -235,12 +338,41 @@ function render() {
   appEl.querySelectorAll('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => navigate(btn.dataset.nav));
   });
+  appEl.querySelector('#hdr-search-btn')?.addEventListener('click', triggerQuickSearchModal);
+  appEl.querySelector('#hdr-bell-btn')?.addEventListener('click', () => triggerAlertsModal('all'));
   appEl.querySelector('#hdr-update-btn')?.addEventListener('click', () => applyInstantUpdate());
   appEl.querySelector('#hdr-theme-btn')?.addEventListener('click', async () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next);
     await updateSettings({ theme: next });
     render();
+  });
+
+  // Orange FAB (+) speed-dial bindings
+  const toggleFab = (nextState) => {
+    fabOpen = nextState !== undefined ? nextState : !fabOpen;
+    appEl.querySelector('#fab-container')?.classList.toggle('open', fabOpen);
+    appEl.querySelector('#fab-backdrop')?.classList.toggle('open', fabOpen);
+    appEl.querySelector('#fab-add-btn')?.setAttribute('aria-expanded', fabOpen ? 'true' : 'false');
+  };
+  appEl.querySelector('#fab-add-btn')?.addEventListener('click', () => toggleFab());
+  appEl.querySelector('#fab-backdrop')?.addEventListener('click', () => toggleFab(false));
+  appEl.querySelectorAll('[data-fab-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = btn.dataset.fabAction;
+      toggleFab(false);
+      if (action === 'scan-ai') {
+        draft = createEmptyDraft(settings);
+        scanMode = 'image';
+        navigate('scan');
+      } else if (action === 'manual') {
+        draft = createEmptyDraft(settings);
+        scanMode = 'manual';
+        navigate('scan');
+      } else if (action === 'add-supplier') {
+        triggerAddSupplierModal();
+      }
+    });
   });
 
   const viewRoot = appEl.querySelector('#view-root');
@@ -250,14 +382,47 @@ function render() {
   if (currentTab === 'home') {
     view = renderHomeView({
       invoices,
+      customSuppliers,
       settings,
       updater,
-      onNavigate: navigate,
+      onOpenSupplier: openSupplier,
       onOpenInvoice: openInvoiceById,
+      onOpenAlerts: (filter) => triggerAlertsModal(filter),
+      onOpenQuickSearch: triggerQuickSearchModal,
       onApplyUpdate: applyInstantUpdate,
       onQuickCapture(mode) {
         draft = createEmptyDraft(settings);
         scanMode = mode;
+        navigate('scan');
+      },
+    });
+  } else if (currentTab === 'supplier') {
+    const groups = buildSupplierGroups(invoices, customSuppliers, settings.defaultCurrency || 'YER');
+    const supplier = groups.find((g) => g.key === activeSupplierKey) || null;
+    view = renderSupplierView({
+      supplier,
+      settings,
+      activeTab: activeSupplierTab,
+      onBack: () => navigate('home'),
+      onChangeTab(tab) {
+        activeSupplierTab = tab;
+        render();
+      },
+      onOpenInvoice: openInvoiceById,
+      async onResolveSupplier(key, name) {
+        await markSupplierAlertsResolved(key, normalizeArabic, true);
+        showToast(`تمت تسوية جميع تنبيهات "${name}" وإزالتها من الجرس`, 'ok');
+        render();
+      },
+      async onReopenSupplier(key, name) {
+        await markSupplierAlertsResolved(key, normalizeArabic, false);
+        showToast(`تمت إعادة فتح تنبيهات "${name}"`, 'warn');
+        render();
+      },
+      onAddInvoiceForSupplier(name) {
+        draft = createEmptyDraft(settings);
+        draft.supplierName = name;
+        scanMode = 'image';
         navigate('scan');
       },
     });
@@ -285,18 +450,22 @@ function render() {
       },
       async onSave(record) {
         const wasEditing = draft.isEditing;
-        await saveInvoice(record);
+        // Saving/editing an invoice with unresolved issues resets settlement only if new issues exist
+        const toSave = {
+          ...record,
+          alertsResolved: wasEditing ? Boolean(draft.alertsResolved) : false,
+        };
+        await saveInvoice(toSave);
         storageStats = await getStorageStats();
         draft = createEmptyDraft(settings);
-        if (record.audit?.status === 'discrepancy') {
-          showToast(`تم الحفظ — تنبيه: تم كشف ${record.audit.dangerCount} فرق حسابي!`, 'danger', 4200);
-        } else if (record.audit?.status === 'warning') {
-          showToast('تم الحفظ مع ملاحظات للمراجعة', 'warn', 3500);
+        if (toSave.audit?.status === 'discrepancy' && !toSave.alertsResolved) {
+          showToast(`تم الحفظ — تنبيه: تم كشف ${toSave.audit.dangerCount} فرق/ارتفاع حاد!`, 'danger', 4200);
+        } else if (toSave.audit?.status === 'warning' && !toSave.alertsResolved) {
+          showToast('تم الحفظ مع تنبيهات للمراجعة', 'warn', 3500);
         } else {
           showToast(wasEditing ? 'تم تحديث الفاتورة بنجاح' : 'تم حفظ الفاتورة (مطابقة 100%)', 'ok');
         }
-        navigate('history');
-        setTimeout(() => openInvoiceById(record.id), 160);
+        openSupplier(normalizeArabic(toSave.supplierName || 'مورد غير محدد'));
       },
     });
   } else if (currentTab === 'reports') {
@@ -356,7 +525,6 @@ async function bootstrap() {
   const settings = getSettings();
   applyTheme(settings.theme);
 
-  // Seed realistic sample Arabic invoices on very first launch
   if (!settings.seeded && getInvoicesSync().length === 0) {
     const seeded = buildSeedInvoices(settings);
     await saveInvoicesBulk(seeded);
@@ -365,7 +533,6 @@ async function bootstrap() {
 
   storageStats = await getStorageStats();
 
-  // Check URL shortcuts (e.g. from Android home screen shortcuts)
   const params = new URLSearchParams(window.location.search);
   const tabParam = params.get('tab');
   if (tabParam && TITLES[tabParam]) {
@@ -376,7 +543,6 @@ async function bootstrap() {
     scanMode = modeParam;
   }
 
-  // Subscribe to updater state changes (online/offline, new deploy ready, install prompt)
   subscribeUpdater(() => {
     if (currentTab === 'settings' || currentTab === 'home') {
       render();
@@ -389,13 +555,11 @@ async function bootstrap() {
     }
   });
 
-  // Initialize SW instant updates & Android install prompt
   initPWAUpdater({
     getAutoUpdate: () => getSettings().autoUpdate !== false,
     onToast: showToast,
   });
 
-  // Re-check theme on system preference change
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (getSettings().theme === 'auto') {
       applyTheme('auto');
@@ -403,14 +567,17 @@ async function bootstrap() {
     }
   });
 
-  // Close modal with Escape key
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (fabOpen) {
+        fabOpen = false;
+        render();
+        return;
+      }
       document.querySelector('.modal-backdrop')?.click();
     }
   });
 
-  // Ensure initial render
   subscribe(() => {});
   render();
 }

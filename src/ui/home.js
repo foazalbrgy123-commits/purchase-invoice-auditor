@@ -1,15 +1,31 @@
-// Home Overview View — Hero scan CTA, Quick Price Lookup, KPI strip, urgent alerts, recent invoices
+// Home Overview View — Accounting App Style:
+// 2x3 Green/Orange Shortcut Grid, Instant Quick Price Lookup, & 2-Column Supplier Cards Grid
 import { searchLatestPrices } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
-import { escapeHtml, formatDateArabic, formatMoney } from '../core/utils.js';
+import { buildSupplierGroups } from '../core/suppliers.js';
+import {
+  escapeHtml,
+  exportInvoicesCSV,
+  formatDateArabic,
+  formatInvoicesCount,
+  formatMoney,
+} from '../core/utils.js';
+import { showToast } from './modals.js';
 
 export function renderInvoiceRow(inv) {
   const cur = inv.currency || 'YER';
   const a = inv.audit || {};
-  const st = a.status || 'verified';
+  const isResolved = Boolean(inv.alertsResolved);
+  const st = isResolved ? 'verified' : a.status || 'verified';
   const iconCls = st === 'discrepancy' ? 'danger' : st === 'warning' ? 'warn' : 'ok';
   const icName = st === 'discrepancy' ? 'alertOctagon' : st === 'warning' ? 'alertTriangle' : 'checkCircle';
-  const badgeLabel = st === 'discrepancy' ? 'فرق حسابي' : st === 'warning' ? 'مراجعة' : 'مطابقة';
+  const badgeLabel = isResolved
+    ? 'تمت التسوية'
+    : st === 'discrepancy'
+      ? 'فرق حسابي'
+      : st === 'warning'
+        ? 'مراجعة'
+        : 'مطابقة';
   const hasDiff = Math.abs(a.totalDiff || 0) > 0.01;
 
   return `
@@ -27,11 +43,13 @@ export function renderInvoiceRow(inv) {
       <div class="invoice-right">
         <div class="invoice-amount">${formatMoney(inv.statedTotal, cur)}</div>
         ${
-          hasDiff
-            ? `<div class="invoice-diff danger">فرق ${formatMoney(a.totalDiff, cur, { signed: true })}</div>`
-            : st === 'warning'
-              ? `<div class="invoice-diff warn">${a.warnCount} تنبيه</div>`
-              : `<div class="invoice-diff ok">سليمة</div>`
+          isResolved
+            ? `<div class="invoice-diff ok">معالجة</div>`
+            : hasDiff
+              ? `<div class="invoice-diff danger">فرق ${formatMoney(a.totalDiff, cur, { signed: true })}</div>`
+              : st === 'warning'
+                ? `<div class="invoice-diff warn">${a.warnCount} تنبيه</div>`
+                : `<div class="invoice-diff ok">سليمة</div>`
         }
       </div>
     </button>
@@ -69,33 +87,59 @@ function renderPriceResultCard(row) {
   `;
 }
 
-export function renderHomeView({ invoices, settings, updater, onNavigate, onOpenInvoice, onApplyUpdate, onQuickCapture }) {
+function renderSupplierCard(sup, defaultCurrency) {
+  const statusCls = sup.hasDanger ? 'danger' : sup.hasWarn ? 'warn' : 'ok';
+  const alertCount = sup.unresolvedAlerts.length;
+  const cur = defaultCurrency || sup.currency || 'YER';
+
+  return `
+    <button type="button" class="supplier-card ${statusCls}" data-open-supplier="${escapeHtml(sup.key)}">
+      <div class="supplier-card-top">
+        <div class="supplier-avatar ${statusCls}">${icon('store')}</div>
+        ${
+          alertCount > 0
+            ? `<span class="supplier-alert-badge ${statusCls}" title="تنبيهات غير معالجة">
+                ${icon(sup.hasDanger ? 'alertOctagon' : 'trendingUp')}
+                <span class="num">${alertCount}</span>
+              </span>`
+            : sup.invoiceCount > 0
+              ? `<span class="supplier-ok-dot" title="جميع الفواتير سليمة">${icon('check')}</span>`
+              : ''
+        }
+      </div>
+      <div class="supplier-card-name">${escapeHtml(sup.name)}</div>
+      <div class="supplier-card-total ${statusCls}">
+        ${formatMoney(sup.totalSpend, cur)}
+      </div>
+      <div class="supplier-card-foot">
+        <span>${formatInvoicesCount(sup.invoiceCount)}</span>
+        ${
+          sup.latestDate
+            ? `<span class="supplier-date">${formatDateArabic(sup.latestDate)}</span>`
+            : `<span class="supplier-date">جديد</span>`
+        }
+      </div>
+    </button>
+  `;
+}
+
+export function renderHomeView({
+  invoices,
+  customSuppliers,
+  settings,
+  updater,
+  onOpenSupplier,
+  onOpenInvoice,
+  onOpenAlerts,
+  onOpenQuickSearch,
+  onApplyUpdate,
+  onQuickCapture,
+}) {
   const defaultCur = settings.defaultCurrency || 'YER';
-  const totalCount = invoices.length;
-  const verifiedCount = invoices.filter((i) => i.audit?.status === 'verified').length;
-  const discrepancyInvoices = invoices.filter((i) => i.audit?.status === 'discrepancy');
-  const warningCount = invoices.filter((i) => i.audit?.status === 'warning').length;
+  const suppliers = buildSupplierGroups(invoices, customSuppliers, defaultCur);
+  const unresolvedSpikes = suppliers.reduce((s, g) => s + g.unresolvedPriceSpikes, 0);
+  const unresolvedDiscs = suppliers.reduce((s, g) => s + g.unresolvedDiscrepancies + g.unresolvedDuplicates, 0);
 
-  const primaryInvs = invoices.filter((i) => (i.currency || defaultCur) === defaultCur);
-  const totalSpend = primaryInvs.reduce((s, i) => s + (Number(i.audit?.computedTotal ?? i.statedTotal) || 0), 0);
-  const totalOvercharge = primaryInvs.reduce((s, i) => {
-    const diff = Number(i.audit?.totalDiff || 0);
-    return s + (diff > 0 ? diff : 0);
-  }, 0);
-
-  // Urgent alerts (max 4, prioritizing discrepancies & price increases)
-  const urgentAlerts = [];
-  for (const inv of invoices) {
-    for (const iss of inv.audit?.issues || []) {
-      if (iss.severity === 'danger' || iss.type === 'price_spike') {
-        urgentAlerts.push({ inv, iss });
-        if (urgentAlerts.length >= 4) break;
-      }
-    }
-    if (urgentAlerts.length >= 4) break;
-  }
-
-  const recent = invoices.slice(0, 5);
   const html = `
     <div class="stack view-enter">
       ${
@@ -104,31 +148,48 @@ export function renderHomeView({ invoices, settings, updater, onNavigate, onOpen
         <div class="update-banner">
           <div>
             <div class="update-banner-text">يتوفر إصدار جديد من التطبيق</div>
-            <div class="update-banner-sub">تم نشر تحديث فوري على Netlify — اضغط لتطبيقه دون فقدان أي بيانات محلية.</div>
+            <div class="update-banner-sub">اضغط لتطبيق التحديث الفوري دون فقدان أي بيانات.</div>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-banner-update">${icon('refresh')} تحديث الآن</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-banner-update">${icon('refresh')} تحديث</button>
         </div>`
           : ''
       }
 
-      <section class="hero-card">
-        <p class="hero-eyebrow">${escapeHtml(settings.storeName || 'مدقق فواتير المشتريات')}</p>
-        <p class="hero-total-label">إجمالي المشتريات المدققة (${defaultCur})</p>
-        <div class="hero-total">${formatMoney(totalSpend, defaultCur)}</div>
-        <div class="hero-actions">
-          <button type="button" class="hero-btn-primary" id="btn-hero-scan">
-            ${icon('camera')} فحص فاتورة بالكاميرا / AI
-          </button>
-          <button type="button" class="hero-btn-secondary" id="btn-hero-manual">
-            ${icon('plus')} يدوي
-          </button>
-        </div>
+      <!-- 2x3 Green & Orange Quick Shortcut Buttons -->
+      <section class="shortcut-grid" aria-label="اختصارات سريعة">
+        <button type="button" class="shortcut-btn green" id="sc-scan-ai">
+          <span class="sc-icon">${icon('sparkles')}</span>
+          <span class="sc-label">فحص فاتورة AI</span>
+        </button>
+        <button type="button" class="shortcut-btn green" id="sc-manual">
+          <span class="sc-icon">${icon('edit')}</span>
+          <span class="sc-label">إدخال يدوي</span>
+        </button>
+        <button type="button" class="shortcut-btn orange" id="sc-search">
+          <span class="sc-icon">${icon('search')}</span>
+          <span class="sc-label">البحث السريع</span>
+        </button>
+
+        <button type="button" class="shortcut-btn orange" id="sc-spikes">
+          <span class="sc-icon">${icon('trendingUp')}</span>
+          <span class="sc-label">زيادات الأسعار</span>
+          ${unresolvedSpikes > 0 ? `<span class="sc-badge num">${unresolvedSpikes}</span>` : ''}
+        </button>
+        <button type="button" class="shortcut-btn orange" id="sc-diffs">
+          <span class="sc-icon">${icon('alertOctagon')}</span>
+          <span class="sc-label">فروقات للمراجعة</span>
+          ${unresolvedDiscs > 0 ? `<span class="sc-badge num">${unresolvedDiscs}</span>` : ''}
+        </button>
+        <button type="button" class="shortcut-btn green" id="sc-excel">
+          <span class="sc-icon">${icon('sheet')}</span>
+          <span class="sc-label">تصدير Excel</span>
+        </button>
       </section>
 
-      <!-- Quick Price Lookup Card -->
+      <!-- Instant Quick Price Lookup Bar -->
       <section class="card price-lookup-card" aria-label="البحث السريع عن الأسعار">
-        <div class="row-between" style="margin-bottom:8px;">
-          <h2 class="section-title">${icon('search')} البحث السريع عن الأسعار</h2>
+        <div class="row-between" style="margin-bottom:7px;">
+          <h2 class="section-title" style="font-size:0.88rem;">${icon('search')} البحث السريع عن الأسعار</h2>
           <span class="text-xs text-muted" id="price-lookup-count">الأحدث أولاً</span>
         </div>
         <div class="search-box">
@@ -137,76 +198,31 @@ export function renderHomeView({ invoices, settings, updater, onNavigate, onOpen
             type="search"
             id="home-price-search"
             class="input"
-            placeholder="ابحث باسم الصنف، الوحدة، أو المورد (مثال: أرز، زيت، سكر)..."
+            placeholder="ابحث باسم الصنف، الوحدة، أو المورد..."
             autocomplete="off"
           />
         </div>
         <div id="home-price-results" class="price-results-list" aria-live="polite"></div>
       </section>
 
-      <section class="kpi-grid" aria-label="ملخص التدقيق">
-        <div class="kpi-card">
-          <span class="kpi-label">إجمالي الفواتير ${icon('fileText')}</span>
-          <strong class="kpi-value num">${totalCount}</strong>
-          <span class="kpi-hint">${verifiedCount} مطابقة</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">فروقات مكتشفة ${icon('alertOctagon')}</span>
-          <strong class="kpi-value ${discrepancyInvoices.length ? 'danger' : 'ok'} num">${discrepancyInvoices.length}</strong>
-          <span class="kpi-hint">${warningCount} تحتاج مراجعة</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">زيادات مرصودة ${icon('trendingUp')}</span>
-          <strong class="kpi-value ${totalOvercharge > 0 ? 'danger' : 'ok'}">${formatMoney(totalOvercharge, defaultCur, { showSymbol: false })}</strong>
-          <span class="kpi-hint">${defaultCur} قابل للاسترداد</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">سرعة التخزين ${icon('zap')}</span>
-          <strong class="kpi-value ok">محلي فوري</strong>
-          <span class="kpi-hint">يعمل دون إنترنت</span>
-        </div>
-      </section>
-
-      ${
-        urgentAlerts.length > 0
-          ? `
-        <section class="card">
-          <div class="section-head">
-            <h2 class="section-title">${icon('alertTriangle')} تنبيهات تستوجب الانتباه</h2>
-            <button type="button" class="link-btn" data-go-filter="discrepancy">عرض الكل ${icon('chevronLeft')}</button>
-          </div>
-          <div class="stack-sm">
-            ${urgentAlerts
-              .map(
-                ({ inv, iss }) => `
-              <button type="button" class="alert-item ${iss.severity === 'danger' ? 'danger' : 'warn'}" style="text-align:start;width:100%;" data-open-invoice="${escapeHtml(inv.id)}">
-                ${icon(iss.severity === 'danger' ? 'alertOctagon' : 'trendingUp')}
-                <div class="flex-1">
-                  <div class="alert-title">${escapeHtml(iss.title)}</div>
-                  <div class="alert-desc">${escapeHtml(inv.supplierName)} • ${formatDateArabic(inv.date)}</div>
-                </div>
-              </button>`
-              )
-              .join('')}
-          </div>
-        </section>`
-          : ''
-      }
-
+      <!-- 2-Column Supplier Cards Grid -->
       <section>
         <div class="section-head">
-          <h2 class="section-title">${icon('list')} أحدث الفواتير المدققة</h2>
-          <button type="button" class="link-btn" data-nav="history">السجل الكامل ${icon('chevronLeft')}</button>
+          <h2 class="section-title">${icon('store')} الموردين (<span class="num">${suppliers.length}</span>)</h2>
+          <span class="text-xs text-muted">الأحدث تعاملاً أولاً</span>
         </div>
+
         ${
-          recent.length
-            ? `<div class="invoice-list">${recent.map(renderInvoiceRow).join('')}</div>`
+          suppliers.length > 0
+            ? `<div class="suppliers-grid">
+                ${suppliers.map((sup) => renderSupplierCard(sup, defaultCur)).join('')}
+              </div>`
             : `
           <div class="card empty-state">
-            ${icon('fileText')}
-            <h3>لا توجد فواتير مدققة بعد</h3>
-            <p>ابدأ بتصوير أول فاتورة مشتريات أو لصق نصها ليكتشف المدقق أي أخطاء حسابية فوراً.</p>
-            <button type="button" class="btn btn-primary" data-nav="scan">${icon('scan')} تدقيق فاتورة الآن</button>
+            ${icon('store')}
+            <h3>لا يوجد موردون بعد</h3>
+            <p>اضغط على زر (+) أو ابدأ بفحص أول فاتورة ليتم تجميع كل مورد تلقائياً في بطاقة مستقلة.</p>
+            <button type="button" class="btn btn-primary" id="btn-empty-scan">${icon('scan')} فحص أول فاتورة</button>
           </div>`
         }
       </section>
@@ -217,19 +233,34 @@ export function renderHomeView({ invoices, settings, updater, onNavigate, onOpen
     html,
     bind(root) {
       root.querySelector('#btn-banner-update')?.addEventListener('click', () => onApplyUpdate?.());
-      root.querySelector('#btn-hero-scan')?.addEventListener('click', () => onQuickCapture?.('image'));
-      root.querySelector('#btn-hero-manual')?.addEventListener('click', () => onQuickCapture?.('manual'));
-      root.querySelectorAll('[data-nav]').forEach((el) => {
-        el.addEventListener('click', () => onNavigate(el.dataset.nav));
+      root.querySelector('#sc-scan-ai')?.addEventListener('click', () => onQuickCapture?.('image'));
+      root.querySelector('#sc-manual')?.addEventListener('click', () => onQuickCapture?.('manual'));
+      root.querySelector('#btn-empty-scan')?.addEventListener('click', () => onQuickCapture?.('image'));
+      root.querySelector('#sc-search')?.addEventListener('click', () => {
+        const input = root.querySelector('#home-price-search');
+        if (input) {
+          input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setTimeout(() => input.focus(), 120);
+        } else {
+          onOpenQuickSearch?.();
+        }
       });
-      root.querySelector('[data-go-filter]')?.addEventListener('click', (e) => {
-        onNavigate('history', { filter: e.currentTarget.dataset.goFilter });
-      });
-      root.querySelectorAll('[data-open-invoice]').forEach((el) => {
-        el.addEventListener('click', () => onOpenInvoice(el.dataset.openInvoice));
+      root.querySelector('#sc-spikes')?.addEventListener('click', () => onOpenAlerts?.('price_spike'));
+      root.querySelector('#sc-diffs')?.addEventListener('click', () => onOpenAlerts?.('discrepancy'));
+      root.querySelector('#sc-excel')?.addEventListener('click', () => {
+        if (!invoices.length) {
+          showToast('لا توجد فواتير للتصدير', 'warn');
+          return;
+        }
+        exportInvoicesCSV(invoices);
+        showToast('تم تحميل ملف Excel (CSV) بنجاح', 'ok');
       });
 
-      // Instant Quick Price Lookup
+      root.querySelectorAll('[data-open-supplier]').forEach((card) => {
+        card.addEventListener('click', () => onOpenSupplier?.(card.dataset.openSupplier));
+      });
+
+      // Instant Quick Price Lookup on Home
       const searchInput = root.querySelector('#home-price-search');
       const resultsEl = root.querySelector('#home-price-results');
       const countEl = root.querySelector('#price-lookup-count');

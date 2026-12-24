@@ -1,5 +1,7 @@
 // Modals, Toast, Invoice Detail / Print Report, WhatsApp Dispute Sheet, & Lightbox
+import { searchLatestPrices } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
+import { buildSupplierDisputeMessage, getUnresolvedAlerts } from '../core/suppliers.js';
 import {
   buildDisputeMessage,
   copyToClipboard,
@@ -321,6 +323,260 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           closeModal();
           onDelete?.(invoice.id);
         }
+      });
+    },
+  });
+}
+
+export function openSupplierDisputeModal(supplier, settings) {
+  const msg = buildSupplierDisputeMessage(supplier, settings.storeName || 'متجرنا');
+  openModal({
+    title: `مشاركة فروقات: ${supplier.name}`,
+    bodyHtml: `
+      <div class="stack-sm">
+        <p class="text-sm text-muted" style="margin:0;">
+          تم تجهيز رسالة منظمة تشمل اسم المورد، رقم الفاتورة، الصنف، السعر السابق والجديد، وقيمة الفرق لإرسالها مباشرة عبر واتساب.
+        </p>
+        <div class="field mt-1">
+          <label for="sup-dispute-text">نص الرسالة (قابل للتعديل)</label>
+          <textarea id="sup-dispute-text" class="textarea" rows="12">${escapeHtml(msg)}</textarea>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-whatsapp flex-1" id="btn-sup-send-wa">
+        ${icon('whatsapp')} إرسال عبر واتساب
+      </button>
+      <button type="button" class="btn btn-secondary flex-1" id="btn-sup-copy-wa">
+        ${icon('copy')} نسخ النص
+      </button>
+    `,
+    onMount(root) {
+      const ta = root.querySelector('#sup-dispute-text');
+      root.querySelector('#btn-sup-copy-wa')?.addEventListener('click', async () => {
+        const ok = await copyToClipboard(ta.value);
+        showToast(ok ? 'تم نسخ الرسالة بنجاح' : 'تعذر النسخ التلقائي', ok ? 'ok' : 'warn');
+      });
+      root.querySelector('#btn-sup-send-wa')?.addEventListener('click', () => {
+        const phoneDigits = String(supplier.phone || '').replace(/[^0-9]/g, '');
+        const encoded = encodeURIComponent(ta.value);
+        const url = phoneDigits ? `https://wa.me/${phoneDigits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+        window.open(url, '_blank', 'noopener,noreferrer');
+      });
+    },
+  });
+}
+
+export function openAlertsModal({ invoices, initialFilter = 'all', onOpenInvoice, onResolveInvoice }) {
+  let activeFilter = initialFilter;
+
+  function buildBody(filter) {
+    const allCount = getUnresolvedAlerts(invoices, 'all').length;
+    const spikeCount = getUnresolvedAlerts(invoices, 'price_spike').length;
+    const discCount = getUnresolvedAlerts(invoices, 'discrepancy').length;
+    const alerts = getUnresolvedAlerts(invoices, filter);
+
+    return `
+      <div class="stack-sm">
+        <div class="chip-row">
+          <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-alert-filter="all">الكل (<span class="num">${allCount}</span>)</button>
+          <button type="button" class="chip ${filter === 'price_spike' ? 'active' : ''}" data-alert-filter="price_spike">زيادات الأسعار (<span class="num">${spikeCount}</span>)</button>
+          <button type="button" class="chip ${filter === 'discrepancy' ? 'active' : ''}" data-alert-filter="discrepancy">فروقات وتكرار (<span class="num">${discCount}</span>)</button>
+        </div>
+
+        ${
+          alerts.length === 0
+            ? `<div class="empty-state" style="padding:28px 16px;">
+                ${icon('checkCircle')}
+                <h3>لا توجد تنبيهات غير معالجة</h3>
+                <p>جميع الفواتير ضمن هذا القسم مطابقة أو تمت تسويتها بنجاح.</p>
+              </div>`
+            : `<div class="stack-sm mt-1">
+                ${alerts
+                  .map((a) => {
+                    const cls = a.issue.severity === 'danger' ? 'danger' : 'warn';
+                    const ic = a.category === 'price_spike' ? 'trendingUp' : 'alertOctagon';
+                    return `
+                      <div class="alert-card ${cls}">
+                        <button type="button" class="alert-card-main" data-alert-open="${escapeHtml(a.invoiceId)}">
+                          <div class="alert-item ${cls}" style="padding:0;background:transparent;border:0;">
+                            ${icon(ic)}
+                            <div class="flex-1" style="min-width:0;">
+                              <div class="alert-title">${escapeHtml(a.issue.title)}</div>
+                              <div class="alert-desc">${escapeHtml(a.supplierName)}${a.invoiceNumber ? ` • #${escapeHtml(a.invoiceNumber)}` : ''} • ${formatDateArabic(a.date)}</div>
+                              <div class="alert-desc mt-1">${escapeHtml(a.issue.detail)}</div>
+                            </div>
+                          </div>
+                        </button>
+                        <div class="alert-card-actions">
+                          <button type="button" class="btn btn-soft btn-sm" data-alert-resolve="${escapeHtml(a.invoiceId)}">
+                            ${icon('checkDouble')} تمت المعالجة
+                          </button>
+                        </div>
+                      </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    `;
+  }
+
+  openModal({
+    title: 'قائمة التنبيهات غير المعالجة',
+    bodyHtml: `<div id="alerts-modal-content">${buildBody(activeFilter)}</div>`,
+    footerHtml: `<button type="button" class="btn btn-secondary btn-block" data-modal-close>إغلاق</button>`,
+    onMount(root) {
+      const bindInner = () => {
+        root.querySelectorAll('[data-alert-filter]').forEach((chip) => {
+          chip.addEventListener('click', () => {
+            activeFilter = chip.dataset.alertFilter;
+            root.querySelector('#alerts-modal-content').innerHTML = buildBody(activeFilter);
+            bindInner();
+          });
+        });
+        root.querySelectorAll('[data-alert-open]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.dataset.alertOpen;
+            closeModal();
+            onOpenInvoice?.(id);
+          });
+        });
+        root.querySelectorAll('[data-alert-resolve]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.dataset.alertResolve;
+            const idx = invoices.findIndex((i) => i.id === id);
+            if (idx >= 0) invoices[idx] = { ...invoices[idx], alertsResolved: true };
+            await onResolveInvoice?.(id);
+            const content = root.querySelector('#alerts-modal-content');
+            if (content) {
+              content.innerHTML = buildBody(activeFilter);
+              bindInner();
+            }
+          });
+        });
+      };
+      bindInner();
+    },
+  });
+}
+
+export function openQuickSearchModal({ invoices, onOpenInvoice }) {
+  openModal({
+    title: 'البحث السريع عن الأسعار',
+    bodyHtml: `
+      <div class="stack-sm">
+        <div class="search-box">
+          ${icon('search')}
+          <input
+            type="search"
+            id="modal-price-search"
+            class="input"
+            placeholder="اكتب اسم الصنف، الوحدة، أو المورد..."
+            autocomplete="off"
+          />
+        </div>
+        <div id="modal-price-results" class="price-results-list">
+          <div class="text-xs text-muted" style="text-align:center;padding:18px 8px;">
+            يعرض أحدث سعر شراء لكل صنف مع وحدة الشراء والمورد ورقم الفاتورة والتاريخ.
+          </div>
+        </div>
+      </div>
+    `,
+    onMount(root) {
+      const inp = root.querySelector('#modal-price-search');
+      const out = root.querySelector('#modal-price-results');
+      setTimeout(() => inp?.focus(), 80);
+
+      inp?.addEventListener('input', () => {
+        const q = (inp.value || '').trim();
+        if (!q) {
+          out.innerHTML = `<div class="text-xs text-muted" style="text-align:center;padding:18px 8px;">اكتب للبحث الفوري في السجل المحلي.</div>`;
+          return;
+        }
+        const rows = searchLatestPrices(invoices, q, { limit: 25 });
+        if (rows.length === 0) {
+          out.innerHTML = `<div class="text-xs text-muted" style="text-align:center;padding:18px 8px;">لا توجد نتائج مطابقة لـ "${escapeHtml(q)}".</div>`;
+          return;
+        }
+        out.innerHTML = rows
+          .map((row) => {
+            const hasDelta = row.priceChangePct !== null && Math.abs(row.priceChangePct) >= 0.1;
+            const deltaCls = row.priceChangePct > 0 ? 'badge-danger' : 'badge-ok';
+            return `
+              <button type="button" class="price-result-item" data-qs-open="${escapeHtml(row.invoiceId)}">
+                <div class="row-between" style="align-items:flex-start;gap:8px;">
+                  <strong class="price-item-name">${escapeHtml(row.name)}</strong>
+                  <span class="price-item-value">${formatMoney(row.unitPrice, row.currency)} <span class="price-unit">/ ${escapeHtml(row.unit)}</span></span>
+                </div>
+                <div class="price-result-meta">
+                  <span>${escapeHtml(row.supplierName)}</span>
+                  ${row.invoiceNumber ? `• <span class="num">#${escapeHtml(row.invoiceNumber)}</span>` : ''}
+                  • <span>${formatDateArabic(row.date)}</span>
+                </div>
+                ${
+                  hasDelta
+                    ? `<div class="mt-1"><span class="badge ${deltaCls}">السابق ${formatMoney(row.prevPrice, row.currency)} (<span class="num" dir="ltr">${row.priceChangePct > 0 ? '+' : ''}${row.priceChangePct}%</span>)</span></div>`
+                    : ''
+                }
+              </button>
+            `;
+          })
+          .join('');
+        out.querySelectorAll('[data-qs-open]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.dataset.qsOpen;
+            closeModal();
+            onOpenInvoice?.(id);
+          });
+        });
+      });
+    },
+  });
+}
+
+export function openAddSupplierModal({ onAdd }) {
+  openModal({
+    title: 'إضافة مورد جديد',
+    bodyHtml: `
+      <form id="form-add-supplier" class="stack-sm">
+        <div class="field">
+          <label for="sup-name">اسم المورد *</label>
+          <input id="sup-name" class="input" placeholder="مثال: شركة الخير لتجارة المواد الغذائية" required />
+        </div>
+        <div class="field">
+          <label for="sup-phone">رقم الواتساب / الهاتف (اختياري)</label>
+          <input id="sup-phone" type="tel" class="input" dir="ltr" placeholder="967771234567" />
+        </div>
+        <div class="field">
+          <label for="sup-notes">ملاحظات (اختياري)</label>
+          <input id="sup-notes" class="input" placeholder="مثال: قسم الجملة — دفع نقدي" />
+        </div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-primary flex-1" id="btn-save-new-sup">${icon('checkCircle')} حفظ المورد</button>
+      <button type="button" class="btn btn-secondary" data-modal-close>إلغاء</button>
+    `,
+    onMount(root) {
+      const nameEl = root.querySelector('#sup-name');
+      setTimeout(() => nameEl?.focus(), 80);
+      const submit = async () => {
+        const name = (nameEl?.value || '').trim();
+        if (!name) {
+          showToast('يرجى إدخال اسم المورد', 'warn');
+          nameEl?.focus();
+          return;
+        }
+        const phone = (root.querySelector('#sup-phone')?.value || '').trim();
+        const notes = (root.querySelector('#sup-notes')?.value || '').trim();
+        await onAdd?.({ name, phone, notes });
+        closeModal();
+      };
+      root.querySelector('#btn-save-new-sup')?.addEventListener('click', submit);
+      root.querySelector('#form-add-supplier')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        submit();
       });
     },
   });

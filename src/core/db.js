@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = {
   geminiApiKey: '',
   autoUpdate: true,
   seeded: false,
+  customSuppliers: [],
 };
 
 let dbPromise = null;
@@ -239,7 +240,66 @@ export function getSupplierNames() {
   for (const inv of invoiceCache.values()) {
     if (inv.supplierName) set.add(inv.supplierName.trim());
   }
+  for (const sup of settingsCache.customSuppliers || []) {
+    if (sup?.name) set.add(sup.name.trim());
+  }
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'ar'));
+}
+
+export function getCustomSuppliers() {
+  return Array.isArray(settingsCache.customSuppliers) ? [...settingsCache.customSuppliers] : [];
+}
+
+export async function addCustomSupplier({ name, phone = '', notes = '' }) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) throw new Error('يرجى إدخال اسم المورد');
+  const existing = getCustomSuppliers();
+  const norm = cleanName.toLowerCase().replace(/\s+/g, ' ');
+  const found = existing.find((s) => String(s?.name || '').trim().toLowerCase().replace(/\s+/g, ' ') === norm);
+  if (found) {
+    const updated = existing.map((s) =>
+      s === found ? { ...s, name: cleanName, phone: String(phone || s.phone || '').trim(), notes: String(notes || s.notes || '').trim() } : s
+    );
+    await updateSettings({ customSuppliers: updated });
+    return updated.find((s) => s.name === cleanName);
+  }
+  const entry = {
+    id: `sup_${Date.now().toString(36)}`,
+    name: cleanName,
+    phone: String(phone || '').trim(),
+    notes: String(notes || '').trim(),
+    createdAt: Date.now(),
+  };
+  await updateSettings({ customSuppliers: [entry, ...existing] });
+  return entry;
+}
+
+export async function markInvoiceAlertsResolved(invoiceId, resolved = true) {
+  const inv = invoiceCache.get(invoiceId);
+  if (!inv) return null;
+  const updated = {
+    ...inv,
+    alertsResolved: Boolean(resolved),
+    resolvedAt: resolved ? new Date().toISOString() : null,
+  };
+  return saveInvoice(updated);
+}
+
+export async function markSupplierAlertsResolved(supplierKey, normalizeFn, resolved = true) {
+  const matching = [];
+  for (const inv of invoiceCache.values()) {
+    const key = normalizeFn(inv.supplierName || 'مورد غير محدد');
+    if (key === supplierKey) {
+      matching.push({
+        ...inv,
+        alertsResolved: Boolean(resolved),
+        resolvedAt: resolved ? new Date().toISOString() : null,
+      });
+    }
+  }
+  if (matching.length === 0) return 0;
+  await saveInvoicesBulk(matching);
+  return matching.length;
 }
 
 export async function getStorageStats() {

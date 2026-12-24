@@ -15,6 +15,15 @@ import { showToast } from './modals.js';
 export function renderReportsView({ invoices, settings, onOpenInvoice, onImportBackup }) {
   const defaultCur = settings.defaultCurrency || 'YER';
   const primaryInvs = invoices.filter((i) => (i.currency || defaultCur) === defaultCur);
+  const totalCount = invoices.length;
+  const verifiedCount = invoices.filter((i) => i.audit?.status === 'verified' || i.alertsResolved).length;
+  const discrepancyCount = invoices.filter((i) => !i.alertsResolved && i.audit?.status === 'discrepancy').length;
+  const warningCount = invoices.filter((i) => !i.alertsResolved && i.audit?.status === 'warning').length;
+  const totalOvercharge = primaryInvs.reduce((s, i) => {
+    if (i.alertsResolved) return s;
+    const diff = Number(i.audit?.totalDiff || 0);
+    return s + (diff > 0 ? diff : 0);
+  }, 0);
 
   // Status breakdown
   const verified = invoices.filter((i) => i.audit?.status === 'verified').length;
@@ -29,8 +38,8 @@ export function renderReportsView({ invoices, settings, onOpenInvoice, onImportB
     const cur = supMap.get(key) || { name: key, spend: 0, count: 0, errors: 0, diffSum: 0 };
     cur.spend += Number(inv.audit?.computedTotal ?? inv.statedTotal) || 0;
     cur.count += 1;
-    cur.errors += inv.audit?.dangerCount || 0;
-    if ((inv.audit?.totalDiff || 0) > 0) cur.diffSum += inv.audit.totalDiff;
+    cur.errors += inv.alertsResolved ? 0 : inv.audit?.dangerCount || 0;
+    if (!inv.alertsResolved && (inv.audit?.totalDiff || 0) > 0) cur.diffSum += inv.audit.totalDiff;
     supMap.set(key, cur);
   }
   const suppliers = Array.from(supMap.values()).sort((a, b) => b.spend - a.spend);
@@ -69,6 +78,30 @@ export function renderReportsView({ invoices, settings, onOpenInvoice, onImportB
           ${icon('download')} CSV
         </button>
       </div>
+
+      <!-- Moved KPI Statistics Strip -->
+      <section class="kpi-grid" aria-label="ملخص التدقيق">
+        <div class="kpi-card">
+          <span class="kpi-label">إجمالي الفواتير ${icon('fileText')}</span>
+          <strong class="kpi-value num">${totalCount}</strong>
+          <span class="kpi-hint">${verifiedCount} مطابقة/معالجة</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">فروقات مكتشفة ${icon('alertOctagon')}</span>
+          <strong class="kpi-value ${discrepancyCount ? 'danger' : 'ok'} num">${discrepancyCount}</strong>
+          <span class="kpi-hint">${warningCount} تحتاج مراجعة</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">زيادات مرصودة ${icon('trendingUp')}</span>
+          <strong class="kpi-value ${totalOvercharge > 0 ? 'danger' : 'ok'}">${formatMoney(totalOvercharge, defaultCur, { showSymbol: false })}</strong>
+          <span class="kpi-hint">${defaultCur} قابل للاسترداد</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">حالة التخزين ${icon('zap')}</span>
+          <strong class="kpi-value ok">محلي فوري</strong>
+          <span class="kpi-hint">يعمل دون إنترنت</span>
+        </div>
+      </section>
 
       <!-- Quality Score Donut -->
       <section class="card">
