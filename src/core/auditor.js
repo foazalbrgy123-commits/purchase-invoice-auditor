@@ -1,9 +1,17 @@
 // Instant Offline-First Accounting & Anomaly Audit Engine
-import { CURRENCIES, formatMoneyPlain, normalizeArabic, roundMoney, toNumber } from './utils.js';
+import {
+  CURRENCIES,
+  arabicSimilarity,
+  formatMoneyPlain,
+  normalizeArabic,
+  normalizeUnit,
+  roundMoney,
+  toNumber,
+} from './utils.js';
 
 function itemUnitKey(name, unit, currency) {
   const nName = normalizeArabic(name);
-  const nUnit = normalizeArabic(unit || 'وحدة');
+  const nUnit = normalizeUnit(unit || 'حبة');
   return `${nName}__${nUnit}__${currency || 'YER'}`;
 }
 
@@ -72,6 +80,66 @@ export function buildPriceHistory(existingInvoices, excludeId = null, currentInv
     }
   }
   return map;
+}
+
+/**
+ * Builds a unique catalog of previously registered items sorted newest-first
+ * for instant Autocomplete suggestions (showing latest purchase price + unit).
+ */
+export function buildItemCatalog(existingInvoices = [], excludeId = null) {
+  const sortedDesc = [...existingInvoices]
+    .filter((inv) => inv && inv.id !== excludeId)
+    .sort(compareInvoicesDesc);
+
+  const map = new Map();
+  for (const inv of sortedDesc) {
+    const cur = inv.currency || 'YER';
+    for (const item of inv.items || []) {
+      const name = String(item.name || '').trim();
+      const price = toNumber(item.unitPrice, 0);
+      if (!name) continue;
+      const unit = String(item.unit || 'حبة').trim() || 'حبة';
+      const key = itemUnitKey(name, unit, cur);
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          name,
+          normName: normalizeArabic(name),
+          unit,
+          canonicalUnit: normalizeUnit(unit),
+          unitPrice: price,
+          currency: cur,
+          supplierName: inv.supplierName || 'مورد غير محدد',
+          invoiceNumber: inv.invoiceNumber || '',
+          date: inv.date || '',
+        });
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Returns the closest existing catalog item whose Arabic similarity exceeds threshold (> 0.80),
+ * excluding exact normalized matches (already linked).
+ */
+export function findSimilarItem(typedName, catalog = [], threshold = 0.8) {
+  const normTyped = normalizeArabic(typedName || '');
+  if (!normTyped || normTyped.length < 3) return null;
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const entry of catalog) {
+    if (!entry?.normName) continue;
+    if (entry.normName === normTyped) return null; // Already exact normalized match!
+    const sim = arabicSimilarity(normTyped, entry.normName);
+    if (sim > threshold && sim > bestScore) {
+      bestScore = sim;
+      best = { ...entry, similarity: roundMoney(sim * 100, 0) };
+    }
+  }
+  return best;
 }
 
 /**

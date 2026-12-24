@@ -1,5 +1,12 @@
 // Supplier Grouping, Unresolved Alerts Aggregator, & Supplier WhatsApp Dispute Builder
-import { formatMoneyPlain, normalizeArabic, roundMoney, todayISO, toNumber } from './utils.js';
+import {
+  formatMoneyPlain,
+  normalizeArabic,
+  normalizeUnit,
+  roundMoney,
+  todayISO,
+  toNumber,
+} from './utils.js';
 
 const ARITHMETIC_TYPES = new Set(['line_math', 'tax_mismatch', 'subtotal_mismatch', 'grand_total']);
 const TRACKED_ALERT_TYPES = new Set([
@@ -168,7 +175,7 @@ export function buildSupplierGroups(invoices = [], customSuppliers = [], default
         const unit = String(it.unit || 'وحدة').trim() || 'وحدة';
         const price = toNumber(it.unitPrice, 0);
         if (!name || price <= 0) continue;
-        const itemKey = `${normalizeArabic(name)}__${normalizeArabic(unit)}__${cur}`;
+        const itemKey = `${normalizeArabic(name)}__${normalizeUnit(unit)}__${cur}`;
         if (!itemMap.has(itemKey)) {
           itemMap.set(itemKey, {
             name,

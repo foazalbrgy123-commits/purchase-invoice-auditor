@@ -1,20 +1,23 @@
 // Scan & Live Audit View — Multi-Part Thermal Receipt Capture, AI Vision (404 fallback), Smart Text Paste, & Real-Time Price Alerts
 import { extractInvoice, extractMultiPartInvoice } from '../core/ai.js';
-import { auditInvoice } from '../core/auditor.js';
+import { auditInvoice, buildItemCatalog, findSimilarItem } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
 import {
+  COMMON_UNITS,
   CURRENCIES,
   compressInvoiceImage,
   escapeHtml,
   formatBytes,
   formatMoney,
+  normalizeArabic,
+  normalizeUnit,
   todayISO,
   toNumber,
   uid,
 } from '../core/utils.js';
 import { openDisputeModal, openImageLightbox, showToast } from './modals.js';
 
-const COMMON_UNITS = ['كيس', 'كرتون', 'شدة', 'حبة', 'جالون', 'علبة', 'درزن', 'تنكة', 'كيلو', 'لتر', 'باكت', 'ربطة'];
+const ADD_UNIT_SENTINEL = '__ADD_CUSTOM_UNIT__';
 
 const SAMPLE_TEXT = `المورد: مؤسسة البركة للجملة
 رقم الفاتورة: BRK-9021
@@ -50,7 +53,23 @@ export function createEmptyDraft(settings) {
   };
 }
 
-export function renderScanView({ draft, mode = 'image', existingInvoices, suppliers, settings, onSave, onChangeMode, onResetDraft }) {
+export function renderScanView({
+  draft,
+  mode = 'image',
+  existingInvoices,
+  suppliers,
+  customUnits = [],
+  settings,
+  onAddUnit,
+  onSave,
+  onChangeMode,
+  onResetDraft,
+}) {
+  let activeUnits = [...COMMON_UNITS];
+  for (const u of customUnits || []) {
+    if (u && !activeUnits.includes(u)) activeUnits.push(u);
+  }
+  const itemCatalog = buildItemCatalog(existingInvoices, draft.id);
   let activeMode = mode;
   let aiBusy = false;
   let aiProgressText = '';
@@ -190,6 +209,75 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
     `;
   }
 
+  function renderUnitOptionsHtml(selectedUnit) {
+    const curVal = String(selectedUnit || 'حبة').trim() || 'حبة';
+    const curCanon = normalizeUnit(curVal);
+    const list = [...activeUnits];
+    const hasExact = list.includes(curVal);
+    const hasSyn = list.some((u) => normalizeUnit(u) === curCanon);
+    if (!hasExact && !hasSyn) {
+      list.unshift(curVal);
+    }
+    const matchedVal = hasExact ? curVal : list.find((u) => normalizeUnit(u) === curCanon) || curVal;
+
+    return `
+      ${list
+        .map((u) => `<option value="${escapeHtml(u)}" ${u === matchedVal ? 'selected' : ''}>${escapeHtml(u)}</option>`)
+        .join('')}
+      <option value="${ADD_UNIT_SENTINEL}">+ إضافة وحدة جديدة...</option>
+    `;
+  }
+
+  function renderAutocompleteHtml(query, idx) {
+    const nq = normalizeArabic(query || '');
+    if (!nq) return '';
+    const matches = itemCatalog
+      .filter((entry) => entry.normName.includes(nq) && entry.normName !== nq)
+      .slice(0, 6);
+    if (matches.length === 0) return '';
+
+    return `
+      <div class="ac-dropdown" role="listbox" aria-label="مقترحات الأصناف">
+        ${matches
+          .map(
+            (m) => `
+          <button
+            type="button"
+            class="ac-option"
+            role="option"
+            data-ac-pick="${idx}"
+            data-ac-name="${escapeHtml(m.name)}"
+            data-ac-unit="${escapeHtml(m.unit)}"
+          >
+            <span class="ac-name">${escapeHtml(m.name)}</span>
+            <span class="ac-meta">
+              ${m.unitPrice > 0 ? formatMoney(m.unitPrice, m.currency) : '—'}
+              <span class="ac-unit">/ ${escapeHtml(m.unit)}</span>
+            </span>
+          </button>`
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderSimilarHintHtml(typedName, idx) {
+    const sim = findSimilarItem(typedName, itemCatalog, 0.8);
+    if (!sim) return '';
+    return `
+      <button
+        type="button"
+        class="similar-item-hint"
+        data-ac-pick="${idx}"
+        data-ac-name="${escapeHtml(sim.name)}"
+        data-ac-unit="${escapeHtml(sim.unit)}"
+      >
+        ${icon('info')}
+        <span>يوجد صنف مشابه: <strong>${escapeHtml(sim.name)}</strong> (${sim.unit}) — <u>اضغط للربط</u></span>
+      </button>
+    `;
+  }
+
   function renderLineItemHtml(item, idx, lineResult) {
     const cur = draft.currency || 'YER';
     const cardCls = lineResult?.hasError
@@ -206,17 +294,22 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
       <div class="line-item-card ${cardCls}" data-line-idx="${idx}">
         <div class="line-item-head">
           <span class="line-num num">${idx + 1}</span>
-          <input
-            type="text"
-            class="input flex-1"
-            data-field="name"
-            placeholder="اسم الصنف (مثال: أرز بسمتي 10 كيلو)"
-            value="${escapeHtml(item.name)}"
-          />
+          <div class="ac-wrap flex-1">
+            <input
+              type="text"
+              class="input"
+              data-field="name"
+              autocomplete="off"
+              placeholder="اسم الصنف (مثال: أرز بسمتي 10 كيلو)"
+              value="${escapeHtml(item.name)}"
+            />
+            <div class="ac-slot"></div>
+          </div>
           <button type="button" class="icon-btn" style="width:34px;height:34px;color:var(--danger);" data-remove-line="${idx}" aria-label="حذف البند">
             ${icon('trash')}
           </button>
         </div>
+        <div class="similar-slot">${renderSimilarHintHtml(item.name, idx)}</div>
         <div class="form-grid-4">
           <div class="field">
             <label>الكمية</label>
@@ -224,7 +317,9 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
           </div>
           <div class="field">
             <label>الوحدة</label>
-            <input type="text" list="units-list" class="input" data-field="unit" placeholder="حبة" value="${escapeHtml(item.unit || 'وحدة')}" />
+            <select class="select" data-field="unit" style="min-height:38px;padding:6px 8px;font-size:0.84rem;">
+              ${renderUnitOptionsHtml(item.unit)}
+            </select>
           </div>
           <div class="field">
             <label>سعر الوحدة</label>
@@ -325,11 +420,9 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
   function buildHtml() {
     const audit = getAudit();
     const datalistOpts = suppliers.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('');
-    const unitOpts = COMMON_UNITS.map((u) => `<option value="${u}"></option>`).join('');
 
     return `
       <div class="stack view-enter" id="scan-root">
-        <datalist id="units-list">${unitOpts}</datalist>
 
         <div class="row-between">
           <div>
@@ -755,18 +848,99 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
       refreshLiveAuditOnly(root);
     });
 
-    // Line item bindings
+    // Line item bindings (Autocomplete + >80% Similar Item Hint + Unified Unit Dropdown)
     const linesContainer = root.querySelector('#lines-container');
+
+    const closeAllAc = () => {
+      linesContainer?.querySelectorAll('.ac-slot').forEach((s) => (s.innerHTML = ''));
+    };
+
     linesContainer?.addEventListener('input', (e) => {
       const card = e.target.closest('[data-line-idx]');
       const field = e.target.dataset?.field;
       if (!card || !field) return;
       const idx = Number(card.dataset.lineIdx);
       draft.items[idx][field] = e.target.value;
+
+      if (field === 'name') {
+        const acSlot = card.querySelector('.ac-slot');
+        if (acSlot) acSlot.innerHTML = renderAutocompleteHtml(e.target.value, idx);
+        const simSlot = card.querySelector('.similar-slot');
+        if (simSlot) simSlot.innerHTML = renderSimilarHintHtml(e.target.value, idx);
+      }
+
+      refreshLiveAuditOnly(root);
+    });
+
+    linesContainer?.addEventListener('focusin', (e) => {
+      if (e.target.dataset?.field !== 'name') return;
+      const card = e.target.closest('[data-line-idx]');
+      if (!card) return;
+      const idx = Number(card.dataset.lineIdx);
+      closeAllAc();
+      const acSlot = card.querySelector('.ac-slot');
+      if (acSlot && e.target.value.trim()) {
+        acSlot.innerHTML = renderAutocompleteHtml(e.target.value, idx);
+      }
+    });
+
+    linesContainer?.addEventListener('change', async (e) => {
+      if (e.target.dataset?.field !== 'unit') return;
+      const card = e.target.closest('[data-line-idx]');
+      if (!card) return;
+      const idx = Number(card.dataset.lineIdx);
+      const val = e.target.value;
+
+      if (val === ADD_UNIT_SENTINEL) {
+        const newUnit = (window.prompt('أدخل اسم الوحدة الجديدة (مثال: ربطة، طقم، جركل):') || '').trim();
+        if (newUnit) {
+          try {
+            const saved = onAddUnit ? await onAddUnit(newUnit) : newUnit;
+            if (!activeUnits.includes(saved)) activeUnits.push(saved);
+            draft.items[idx].unit = saved;
+            showToast(`تمت إضافة الوحدة "${saved}"`, 'ok');
+          } catch (err) {
+            showToast(err?.message || 'تعذر إضافة الوحدة', 'warn');
+          }
+        }
+        rerender(root.querySelector('#scan-root'));
+        return;
+      }
+
+      draft.items[idx].unit = val;
       refreshLiveAuditOnly(root);
     });
 
     linesContainer?.addEventListener('click', (e) => {
+      // Pick from Autocomplete OR click "يوجد صنف مشابه - اضغط للربط"
+      const pick = e.target.closest('[data-ac-pick]');
+      if (pick) {
+        const idx = Number(pick.dataset.acPick);
+        const chosenName = pick.dataset.acName;
+        const chosenUnit = pick.dataset.acUnit;
+        draft.items[idx].name = chosenName;
+        if (chosenUnit) {
+          const canon = normalizeUnit(chosenUnit);
+          const unified = activeUnits.find((u) => normalizeUnit(u) === canon) || chosenUnit;
+          draft.items[idx].unit = unified;
+        }
+        closeAllAc();
+        const card = linesContainer.querySelector(`[data-line-idx="${idx}"]`);
+        if (card) {
+          const nameInp = card.querySelector('[data-field="name"]');
+          const unitSel = card.querySelector('[data-field="unit"]');
+          if (nameInp) nameInp.value = draft.items[idx].name;
+          if (unitSel) {
+            unitSel.innerHTML = renderUnitOptionsHtml(draft.items[idx].unit);
+          }
+          const simSlot = card.querySelector('.similar-slot');
+          if (simSlot) simSlot.innerHTML = '';
+        }
+        refreshLiveAuditOnly(root);
+        showToast(`تم ربط الصنف "${chosenName}" (${draft.items[idx].unit})`, 'ok');
+        return;
+      }
+
       const rm = e.target.closest('[data-remove-line]');
       if (!rm) return;
       const idx = Number(rm.dataset.removeLine);
@@ -775,6 +949,12 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
         draft.items.push({ name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' });
       }
       rerender(root.querySelector('#scan-root'));
+    });
+
+    root.addEventListener('click', (e) => {
+      if (!e.target.closest('.ac-wrap')) {
+        closeAllAc();
+      }
     });
 
     root.querySelector('#btn-add-line')?.addEventListener('click', () => {

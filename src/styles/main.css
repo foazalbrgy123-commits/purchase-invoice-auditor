@@ -2859,3 +2859,117 @@ img {
     background: #ffffff !important;
   }
 }
+
+/* ============================================================================
+   Smart Item Autocomplete Dropdown & Similar-Item Link Hint
+   ============================================================================ */
+
+.ac-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.ac-wrap .input {
+  width: 100%;
+}
+
+.ac-slot:empty {
+  display: none;
+}
+
+.ac-dropdown {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline: 0;
+  z-index: 40;
+  background: var(--surface);
+  border: 1.5px solid var(--brand);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.ac-option {
+  width: 100%;
+  text-align: start;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.82rem;
+  transition: background var(--t-fast);
+}
+
+.ac-option:last-child {
+  border-bottom: 0;
+}
+
+.ac-option:hover,
+.ac-option:active {
+  background: var(--brand-soft);
+}
+
+.ac-name {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-meta {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--brand);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ac-unit {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.similar-slot:empty {
+  display: none;
+}
+
+.similar-item-hint {
+  width: 100%;
+  text-align: start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: var(--r-xs);
+  background: #ffedd5;
+  border: 1px solid #fdba74;
+  color: #9a3412;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  transition: filter var(--t-fast);
+}
+
+.similar-item-hint svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.similar-item-hint:hover,
+.similar-item-hint:active {
+  filter: brightness(0.96);
+}
+
+:root[data-theme='dark'] .similar-item-hint {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #fbbf24;
+}

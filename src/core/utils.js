@@ -115,6 +115,118 @@ export function normalizeArabic(text) {
     .trim();
 }
 
+export const COMMON_UNITS = [
+  'كرتون',
+  'شدة',
+  'كيس',
+  'تنك',
+  'دبة',
+  'علبة',
+  'حبة',
+  'شنطة',
+  'درزن',
+  'باكت',
+];
+
+const UNIT_SYNONYM_MAP = {
+  // حبة / قطعة
+  حبه: 'حبه',
+  حب: 'حبه',
+  قطعه: 'حبه',
+  قطع: 'حبه',
+  وحده: 'حبه',
+  واحده: 'حبه',
+  مفرد: 'حبه',
+  pcs: 'حبه',
+  pc: 'حبه',
+  piece: 'حبه',
+  // كرتون / كرتونة
+  كرتون: 'كرتون',
+  كرتونه: 'كرتون',
+  كراتين: 'كرتون',
+  كر: 'كرتون',
+  carton: 'كرتون',
+  ctn: 'كرتون',
+  // شدة / ربطة
+  شده: 'شده',
+  شد: 'شده',
+  ربطه: 'شده',
+  رابطه: 'شده',
+  bundle: 'شده',
+  // كيس
+  كيس: 'كيس',
+  اكياس: 'كيس',
+  bag: 'كيس',
+  // تنك / تنكة
+  تنك: 'تنك',
+  تنكه: 'تنك',
+  تنكات: 'تنك',
+  tin: 'تنك',
+  // دبة / جالون
+  دبه: 'دبه',
+  دبات: 'دبه',
+  جالون: 'دبه',
+  غالون: 'دبه',
+  gallon: 'دبه',
+  // علبة / قارورة
+  علبه: 'علبه',
+  علب: 'علبه',
+  قاروره: 'علبه',
+  can: 'علبه',
+  // شنطة
+  شنطه: 'شنطه',
+  شنط: 'شنطه',
+  // درزن / دستة
+  درزن: 'درزن',
+  در: 'درزن',
+  دسته: 'درزن',
+  dozen: 'درزن',
+  dz: 'درزن',
+  // باكت / باكيت / عبوة
+  باكت: 'باكت',
+  باكيت: 'باكت',
+  بكت: 'باكت',
+  عبوه: 'باكت',
+  pack: 'باكت',
+  pkt: 'باكت',
+};
+
+/**
+ * Normalizes unit names and unifies common synonyms (e.g. حبة/قطعة, كرتون/كرتونة, دبة/جالون)
+ * so price comparisons never miss a match due to wording variations.
+ */
+export function normalizeUnit(unit) {
+  const n = normalizeArabic(unit || 'حبة');
+  if (!n) return 'حبه';
+  return UNIT_SYNONYM_MAP[n] || n;
+}
+
+/**
+ * Normalized Levenshtein similarity (0..1) for Arabic strings.
+ * Handles 1-2 letter typos like "زيت الجبل الأخضر" vs "زيت الجبل الأخطر" (~93.8%).
+ */
+export function arabicSimilarity(rawA, rawB) {
+  const a = normalizeArabic(rawA || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const b = normalizeArabic(rawB || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  const maxLen = Math.max(m, n);
+  return maxLen === 0 ? 1 : (maxLen - dp[m][n]) / maxLen;
+}
+
 /**
  * Compresses & optionally enhances contrast of an uploaded invoice photo
  * for fast Android storage in IndexedDB and reduced mobile bandwidth to AI.

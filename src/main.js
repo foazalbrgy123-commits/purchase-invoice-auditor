@@ -3,9 +3,11 @@ import './styles/main.css';
 import { auditInvoice } from './core/auditor.js';
 import {
   addCustomSupplier,
+  addCustomUnit,
   clearAllInvoices,
   deleteInvoice,
   getCustomSuppliers,
+  getCustomUnits,
   getInvoiceSync,
   getInvoicesSync,
   getSettings,
@@ -439,7 +441,11 @@ function render() {
       mode: scanMode,
       existingInvoices: invoices,
       suppliers: getSupplierNames(),
+      customUnits: getCustomUnits(),
       settings,
+      async onAddUnit(unitName) {
+        return addCustomUnit(unitName);
+      },
       onChangeMode(m) {
         scanMode = m;
       },

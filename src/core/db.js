@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS = {
   autoUpdate: true,
   seeded: false,
   customSuppliers: [],
+  customUnits: [],
 };
 
 let dbPromise = null;
@@ -300,6 +301,22 @@ export async function markSupplierAlertsResolved(supplierKey, normalizeFn, resol
   if (matching.length === 0) return 0;
   await saveInvoicesBulk(matching);
   return matching.length;
+}
+
+export function getCustomUnits() {
+  return Array.isArray(settingsCache.customUnits) ? [...settingsCache.customUnits] : [];
+}
+
+export async function addCustomUnit(unitName) {
+  const clean = String(unitName || '').trim();
+  if (!clean) throw new Error('يرجى إدخال اسم الوحدة');
+  const existing = getCustomUnits();
+  const norm = clean.toLowerCase().replace(/\s+/g, ' ');
+  if (existing.some((u) => String(u).trim().toLowerCase().replace(/\s+/g, ' ') === norm)) {
+    return clean;
+  }
+  await updateSettings({ customUnits: [...existing, clean] });
+  return clean;
 }
 
 export async function getStorageStats() {

@@ -1,5 +1,6 @@
 // AI Vision & Smart Local Receipt Parsing Engine
-import { normalizeArabic, todayISO, toNumber } from './utils.js';
+import { arabicSimilarity, normalizeArabic, todayISO, toNumber } from './utils.js';
+export { arabicSimilarity };
 
 export const GEMINI_MODELS_BASE =
   'https://generativelanguage.googleapis.com/v1beta/models';
@@ -280,32 +281,6 @@ export function parseMoneyForCurrency(val, currency = 'YER') {
  */
 function isSuspectYerDecimal(v) {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 100 && Math.abs(v % 1) > 0.0001;
-}
-
-/**
- * Normalized Levenshtein similarity (0..1) for Arabic strings.
- * Handles 1-2 OCR letter errors like "زيت الجبل الأخضر" vs "زيت الجبل الأخطر" (~93.8%).
- */
-export function arabicSimilarity(rawA, rawB) {
-  const a = normalizeArabic(rawA || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const b = normalizeArabic(rawB || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-
-  const m = a.length;
-  const n = b.length;
-  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
-    }
-  }
-  const maxLen = Math.max(m, n);
-  return maxLen === 0 ? 1 : (maxLen - dp[m][n]) / maxLen;
 }
 
 export function normalizeExtracted(raw, defaultCurrency) {
