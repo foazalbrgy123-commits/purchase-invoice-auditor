@@ -76,7 +76,14 @@ export function buildThermalReceiptHtml(invoice, settings = {}, widthMm = '80') 
             it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined
               ? Number(it.lineTotal)
               : Number(lr.expectedLine ?? (Number(it.qty) || 0) * (Number(it.unitPrice) || 0));
-          const flag = lr.hasError ? ' [فرق!]' : lr.priceChangePct >= (settings.priceSpikeThreshold || 10) ? ` [+${lr.priceChangePct}%]` : '';
+          const hasPriceDiff = lr.unitPriceDiff !== null && lr.unitPriceDiff !== undefined && Math.abs(lr.unitPriceDiff) >= 0.01;
+          const flag = lr.hasError && !(hasPriceDiff && lr.unitPriceDiff > 0)
+            ? ' [فرق!]'
+            : hasPriceDiff
+              ? lr.unitPriceDiff > 0
+                ? ` [+${lr.priceChangePct}%]`
+                : ` [وفر ${Math.abs(lr.unitPriceDiff)}]`
+              : '';
           return `
             <tr>
               <td class="th-col-name">
@@ -297,10 +304,13 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
             it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined
               ? Number(it.lineTotal)
               : expected;
-          const isSpike = lr.priceChangePct !== null && lr.priceChangePct >= (settings.priceSpikeThreshold || 10);
-          const rowBg = lr.hasError ? '#fff1f2' : isSpike || lr.hasWarn ? '#fffbeb' : idx % 2 === 1 ? '#f8faf8' : '#ffffff';
+          const hasPriceDiff = lr.unitPriceDiff !== null && lr.unitPriceDiff !== undefined && Math.abs(lr.unitPriceDiff) >= 0.01;
+          const isIncrease = hasPriceDiff && lr.unitPriceDiff > 0;
+          const isSaving = hasPriceDiff && lr.unitPriceDiff < 0;
+          const rowBg = lr.hasError ? '#fff1f2' : lr.hasWarn ? '#fffbeb' : isSaving ? '#f0fdf4' : idx % 2 === 1 ? '#f8faf8' : '#ffffff';
           const qtyText = `${Number(it.qty) || 0}`;
           const unitText = String(it.unit || '').trim();
+          const prevSup = lr.prevSupplier ? ` (${escapeHtml(lr.prevSupplier)})` : '';
 
           return `
             <tr style="background:${rowBg};page-break-inside:avoid;">
@@ -308,9 +318,11 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
               <td style="padding:9px 8px;border-bottom:1px solid #e5e7eb;text-align:right;vertical-align:middle;overflow-wrap:anywhere;letter-spacing:0;">
                 <div style="font-weight:700;color:#111915;letter-spacing:0;">${escapeHtml(it.name || `بند ${idx + 1}`)}</div>
                 ${
-                  isSpike
-                    ? `<div style="font-size:10.5px;color:${lr.priceChangePct >= 20 ? '#be123c' : '#c2410c'};margin-top:2px;letter-spacing:0;">ارتفاع سعر: السابق ${escapeHtml(formatMoneyPlain(lr.lastPrice, cur))} ← الجديد ${escapeHtml(formatMoneyPlain(it.unitPrice, cur))} (+${lr.priceChangePct}%)</div>`
-                    : ''
+                  isIncrease
+                    ? `<div style="font-size:10.5px;color:#be123c;margin-top:2px;letter-spacing:0;">ارتفاع: السابق ${escapeHtml(formatMoneyPlain(lr.lastPrice, cur))}${prevSup} ← الجديد ${escapeHtml(formatMoneyPlain(it.unitPrice, cur))} (+${lr.priceChangePct}%)</div>`
+                    : isSaving
+                      ? `<div style="font-size:10.5px;color:#0b6e4f;margin-top:2px;letter-spacing:0;">وفر ${escapeHtml(formatMoneyPlain(Math.abs(lr.unitPriceDiff), cur))}${lr.isOtherSupplier ? ` مقارنة بـ ${escapeHtml(lr.prevSupplier || 'مورد آخر')}` : prevSup} (${lr.priceChangePct}%)</div>`
+                      : ''
                 }
               </td>
               <td style="padding:9px 4px;border-bottom:1px solid #e5e7eb;text-align:center;vertical-align:middle;white-space:nowrap;font-weight:700;letter-spacing:0;">${escapeHtml(qtyText)}</td>
@@ -334,9 +346,14 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
       : issues
           .map((iss) => {
             const isDanger = iss.severity === 'danger';
+            const isOk = iss.severity === 'ok';
+            const bg = isDanger ? '#fff1f2' : isOk ? '#e6f4ee' : '#fffbeb';
+            const border = isDanger ? '#fda4af' : isOk ? '#9bd5bd' : '#fcd34d';
+            const accent = isDanger ? '#be123c' : isOk ? '#0b6e4f' : '#ea580c';
+            const titleCol = isDanger ? '#9f1239' : isOk ? '#065f46' : '#9a3412';
             return `
-              <div style="background:${isDanger ? '#fff1f2' : '#fffbeb'};border:1px solid ${isDanger ? '#fda4af' : '#fcd34d'};border-right:4px solid ${isDanger ? '#be123c' : '#ea580c'};border-radius:8px;padding:9px 12px;margin-bottom:7px;page-break-inside:avoid;letter-spacing:0;">
-                <div style="font-weight:700;font-size:12.5px;color:${isDanger ? '#9f1239' : '#9a3412'};letter-spacing:0;">${escapeHtml(iss.title)}</div>
+              <div style="background:${bg};border:1px solid ${border};border-right:4px solid ${accent};border-radius:8px;padding:9px 12px;margin-bottom:7px;page-break-inside:avoid;letter-spacing:0;">
+                <div style="font-weight:700;font-size:12.5px;color:${titleCol};letter-spacing:0;">${escapeHtml(iss.title)}</div>
                 <div style="font-size:11.5px;color:#374151;margin-top:2px;line-height:1.5;letter-spacing:0;">${escapeHtml(iss.detail)}</div>
               </div>
             `;

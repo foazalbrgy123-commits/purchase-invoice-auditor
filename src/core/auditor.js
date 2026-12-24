@@ -7,27 +7,49 @@ function itemUnitKey(name, unit, currency) {
   return `${nName}__${nUnit}__${currency || 'YER'}`;
 }
 
+function invoiceTimestamp(inv) {
+  return Number(inv?.createdAt || inv?.updatedAt || 0);
+}
+
 function compareInvoicesAsc(a, b) {
-  const d = String(a.date || '').localeCompare(String(b.date || ''));
+  const d = String(a?.date || '').localeCompare(String(b?.date || ''));
   if (d !== 0) return d;
-  return (a.updatedAt || 0) - (b.updatedAt || 0);
+  const t = invoiceTimestamp(a) - invoiceTimestamp(b);
+  if (t !== 0) return t;
+  const numCmp = String(a?.invoiceNumber || '').localeCompare(String(b?.invoiceNumber || ''), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (numCmp !== 0) return numCmp;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
 }
 
 function compareInvoicesDesc(a, b) {
-  const d = String(b.date || '').localeCompare(String(a.date || ''));
-  if (d !== 0) return d;
-  return (b.updatedAt || 0) - (a.updatedAt || 0);
+  return compareInvoicesAsc(b, a);
 }
 
 /**
- * Builds historical price map from existing invoices (excluding the invoice being audited).
- * Key: normalized item name + normalized unit + currency (strictly same item & same unit).
- * Value: latest purchase record { name, unit, unitPrice, date, supplierName, invoiceNumber, invoiceId, currency }.
+ * Builds historical price map from existing invoices across ALL suppliers (excluding the invoice being audited).
+ * Key: normalized item name + normalized unit + currency (strictly same item & same unit across all suppliers).
+ * Includes same-day invoices ordered by entry time (createdAt/updatedAt) then invoice number.
  */
-export function buildPriceHistory(existingInvoices, excludeId = null) {
+export function buildPriceHistory(existingInvoices, excludeId = null, currentInvoice = null) {
   const map = new Map();
+  const isExistingEdit = Boolean(currentInvoice?.isEditing || currentInvoice?.createdAt);
+
   const sorted = [...existingInvoices]
-    .filter((inv) => inv.id !== excludeId)
+    .filter((inv) => {
+      if (!inv || inv.id === excludeId) return false;
+      // When auditing a saved/edited invoice, only compare against earlier invoices (including earlier same-day ones)
+      if (currentInvoice && isExistingEdit && currentInvoice.date) {
+        return compareInvoicesAsc(inv, currentInvoice) < 0;
+      }
+      // For a new invoice with a past date, only compare against invoices up to that date (including same-day earlier entries)
+      if (currentInvoice?.date && inv.date && String(inv.date) > String(currentInvoice.date)) {
+        return false;
+      }
+      return true;
+    })
     .sort(compareInvoicesAsc);
 
   for (const inv of sorted) {
@@ -133,7 +155,7 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
   const criticalSpikeThreshold = Math.max(spikeThreshold * 2, 20);
 
   const items = Array.isArray(invoice.items) ? invoice.items : [];
-  const priceHistory = buildPriceHistory(existingInvoices, invoice.id);
+  const priceHistory = buildPriceHistory(existingInvoices, invoice.id, invoice);
 
   const issues = [];
   const lineResults = [];
@@ -240,14 +262,19 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       }
     }
 
-    // Historical price increase check (STRICTLY same item name AND same unit AND same currency)
+    // Cross-supplier price comparison (STRICTLY same item name + same unit + same currency, includes same-day earlier invoices)
+    // Flags ANY price difference >= 0.01 (even 1 riyal, no minimum percentage threshold):
+    // - Increase (> 0): RED alert (severity: 'danger', type: 'price_spike')
+    // - Decrease (< 0): GREEN saving note (severity: 'ok', type: 'price_saving')
     let priceChangePct = null;
     let lastPrice = null;
     let unitPriceDiff = null;
     let prevDate = null;
     let prevSupplier = null;
     let prevInvoiceNumber = null;
+    let isOtherSupplier = false;
     const normKey = itemUnitKey(raw.name, unit, currency);
+    const curSupplierNorm = normalizeArabic(invoice.supplierName || '');
 
     if (unitPrice > 0 && priceHistory.has(normKey)) {
       const prev = priceHistory.get(normKey);
@@ -255,16 +282,22 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       prevDate = prev.date;
       prevSupplier = prev.supplierName;
       prevInvoiceNumber = prev.invoiceNumber;
+      isOtherSupplier = Boolean(prevSupplier && normalizeArabic(prevSupplier) !== curSupplierNorm);
       unitPriceDiff = roundMoney(unitPrice - prev.unitPrice, decimals);
       const pct = ((unitPrice - prev.unitPrice) / prev.unitPrice) * 100;
       priceChangePct = roundMoney(pct, 1);
 
-      if (pct >= spikeThreshold) {
-        const severity = pct >= criticalSpikeThreshold ? 'danger' : 'warn';
+      const prevRefText = `${prev.invoiceNumber ? `#${prev.invoiceNumber} ` : ''}${prev.date || ''}`.trim();
+      const supplierLabel = isOtherSupplier
+        ? `مورد آخر: ${prev.supplierName}`
+        : `نفس المورد: ${prev.supplierName}`;
+
+      if (unitPriceDiff >= 0.01) {
         const totalImpact = roundMoney(unitPriceDiff * qty, decimals);
+        const pctLabel = Math.abs(priceChangePct) > 0 ? `+${priceChangePct}%` : '+<0.1%';
         const issue = {
           id: `spike_${idx}`,
-          severity,
+          severity: 'danger',
           type: 'price_spike',
           lineIndex: idx,
           unit,
@@ -275,9 +308,38 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
           prevDate: prev.date,
           prevSupplier: prev.supplierName,
           prevInvoiceNumber: prev.invoiceNumber,
+          isOtherSupplier,
           amount: totalImpact,
-          title: `ارتفاع سعر "${name}" (${unit}) +${priceChangePct}%`,
-          detail: `السعر السابق: ${formatMoneyPlain(prev.unitPrice, currency)} ← السعر الجديد: ${formatMoneyPlain(unitPrice, currency)} • الزيادة: ${formatMoneyPlain(unitPriceDiff, currency)} للوحدة (${priceChangePct}%+)${qty > 1 ? ` • إجمالي الفرق على الكمية: ${formatMoneyPlain(totalImpact, currency)}` : ''} • آخر فاتورة: ${prev.invoiceNumber ? `#${prev.invoiceNumber} ` : ''}${prev.date || ''} (${prev.supplierName}).`,
+          title: `ارتفاع سعر "${name}" (${unit}) +${formatMoneyPlain(unitPriceDiff, currency)} (${pctLabel})`,
+          detail: `السعر السابق: ${formatMoneyPlain(prev.unitPrice, currency)} (${supplierLabel}) ← السعر الجديد: ${formatMoneyPlain(unitPrice, currency)} • الفرق: +${formatMoneyPlain(unitPriceDiff, currency)} للوحدة (${pctLabel})${qty > 1 ? ` • إجمالي الزيادة: ${formatMoneyPlain(totalImpact, currency)}` : ''}${prevRefText ? ` • فاتورة ${prevRefText}` : ''}.`,
+        };
+        issues.push(issue);
+        lineIssues.push(issue);
+      } else if (unitPriceDiff <= -0.01) {
+        const absUnitSave = roundMoney(Math.abs(unitPriceDiff), decimals);
+        const totalSave = roundMoney(absUnitSave * qty, decimals);
+        const pctLabel = `${priceChangePct}%`;
+        const comparisonPhrase = isOtherSupplier
+          ? `مقارنة بمورد آخر (${prev.supplierName})`
+          : `مقارنة بسعر سابق من نفس المورد (${prev.supplierName})`;
+        const issue = {
+          id: `saving_${idx}`,
+          severity: 'ok',
+          type: 'price_saving',
+          lineIndex: idx,
+          unit,
+          prevPrice: prev.unitPrice,
+          newPrice: unitPrice,
+          unitSaving: absUnitSave,
+          totalSaving: totalSave,
+          pct: priceChangePct,
+          prevDate: prev.date,
+          prevSupplier: prev.supplierName,
+          prevInvoiceNumber: prev.invoiceNumber,
+          isOtherSupplier,
+          amount: -totalSave,
+          title: `انخفاض سعر "${name}" (${unit}) — وفر قدره ${formatMoneyPlain(absUnitSave, currency)}`,
+          detail: `وفر قدره ${formatMoneyPlain(absUnitSave, currency)} للوحدة (${pctLabel}) ${comparisonPhrase}${qty > 1 ? ` • إجمالي الوفر: ${formatMoneyPlain(totalSave, currency)}` : ''} • السعر السابق: ${formatMoneyPlain(prev.unitPrice, currency)} ← الجديد: ${formatMoneyPlain(unitPrice, currency)}${prevRefText ? ` • فاتورة ${prevRefText}` : ''}.`,
         };
         issues.push(issue);
         lineIssues.push(issue);
@@ -296,9 +358,11 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       prevDate,
       prevSupplier,
       prevInvoiceNumber,
+      isOtherSupplier,
       issues: lineIssues,
       hasError: lineIssues.some((i) => i.severity === 'danger'),
       hasWarn: lineIssues.some((i) => i.severity === 'warn'),
+      hasSaving: lineIssues.some((i) => i.severity === 'ok'),
     });
   });
 

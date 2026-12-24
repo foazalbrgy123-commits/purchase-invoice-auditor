@@ -145,17 +145,21 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
 
   const issuesHtml =
     (a.issues || []).length === 0
-      ? `<div class="alert-item ok">${icon('checkCircle')}<div><div class="alert-title">الفاتورة سليمة 100%</div><div class="alert-desc">جميع البنود والضرائب والإجمالي النهائي مطابقة تماماً دون أي تكرار أو قفزة سعرية.</div></div></div>`
+      ? `<div class="alert-item ok">${icon('checkCircle')}<div><div class="alert-title">الفاتورة سليمة 100%</div><div class="alert-desc">جميع البنود والضرائب والإجمالي النهائي مطابقة تماماً دون أي تكرار أو فرق سعر.</div></div></div>`
       : `<div class="stack-sm">${a.issues
           .map(
-            (iss) => `
-          <div class="alert-item ${iss.severity === 'danger' ? 'danger' : 'warn'}">
-            ${icon(iss.severity === 'danger' ? 'alertOctagon' : 'alertTriangle')}
+            (iss) => {
+              const cls = iss.severity === 'danger' ? 'danger' : iss.severity === 'ok' ? 'ok' : 'warn';
+              const ic = iss.severity === 'danger' ? 'alertOctagon' : iss.severity === 'ok' ? 'checkCircle' : 'alertTriangle';
+              return `
+          <div class="alert-item ${cls}">
+            ${icon(ic)}
             <div>
               <div class="alert-title">${escapeHtml(iss.title)}</div>
               <div class="alert-desc">${escapeHtml(iss.detail)}</div>
             </div>
-          </div>`
+          </div>`;
+            }
           )
           .join('')}</div>`;
 
@@ -168,21 +172,22 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
     .map((item, idx) => {
       const res = (a.lineResults || [])[idx] || {};
       const rowCls = res.hasError ? 'row-danger' : res.hasWarn ? 'row-warn' : '';
-      const isCriticalSpike =
-        res.priceChangePct !== null &&
-        res.priceChangePct >= Math.max((settings.priceSpikeThreshold || 10) * 2, 20);
-      const isSpike =
-        res.priceChangePct !== null &&
-        res.priceChangePct >= (settings.priceSpikeThreshold || 10);
+      const hasDiffPrice = res.unitPriceDiff !== null && res.unitPriceDiff !== undefined && Math.abs(res.unitPriceDiff) >= 0.01;
+      const isIncrease = hasDiffPrice && res.unitPriceDiff > 0;
+      const prevSup = res.prevSupplier ? ` (${escapeHtml(res.prevSupplier)})` : '';
       return `
         <tr class="${rowCls}">
           <td>
             <div class="fw-semi">${escapeHtml(item.name || `بند #${idx + 1}`)}</div>
             ${
-              isSpike
-                ? `<div class="text-xs" style="color:${isCriticalSpike ? 'var(--danger)' : 'var(--warn)'};">
-                    السابق ${formatMoney(res.lastPrice, cur, { showSymbol: false })} ← الجديد ${formatMoney(item.unitPrice, cur, { showSymbol: false })} (+${res.priceChangePct}%)
-                  </div>`
+              hasDiffPrice
+                ? isIncrease
+                  ? `<div class="text-xs" style="color:var(--danger);">
+                      ارتفاع: السابق ${formatMoney(res.lastPrice, cur, { showSymbol: false })}${prevSup} ← الجديد ${formatMoney(item.unitPrice, cur, { showSymbol: false })} (+${res.priceChangePct}%)
+                    </div>`
+                  : `<div class="text-xs" style="color:var(--ok);">
+                      وفر ${formatMoney(Math.abs(res.unitPriceDiff), cur)} ${res.isOtherSupplier ? `مقارنة بـ ${escapeHtml(res.prevSupplier || 'مورد آخر')}` : `عن السابق${prevSup}`} (${res.priceChangePct}%)
+                    </div>`
                 : ''
             }
           </td>

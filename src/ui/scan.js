@@ -77,17 +77,39 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
   const getAudit = () => auditInvoice(draft, existingInvoices, settings);
 
   function renderPriceSpikeBannerHtml(lr, cur) {
-    const spikeThreshold = Math.max(1, toNumber(settings.priceSpikeThreshold, 10));
-    if (!lr || lr.priceChangePct === null || lr.priceChangePct < spikeThreshold) return '';
-    const isCritical = lr.priceChangePct >= Math.max(spikeThreshold * 2, 20);
-    const cls = isCritical ? 'danger' : 'warn';
+    if (!lr || lr.unitPriceDiff === null || Math.abs(lr.unitPriceDiff) < 0.01) return '';
+    const newPrice = toNumber(draft.items[lr.index]?.unitPrice);
+    const prevSupText = lr.prevSupplier
+      ? `${lr.isOtherSupplier ? 'مورد آخر: ' : 'نفس المورد: '}${escapeHtml(lr.prevSupplier)}`
+      : '';
+    const prevRef = `${lr.prevInvoiceNumber ? `#${escapeHtml(lr.prevInvoiceNumber)} ` : ''}${lr.prevDate || ''}`.trim();
+
+    if (lr.unitPriceDiff > 0) {
+      const pctLabel = Math.abs(lr.priceChangePct) > 0 ? `+${lr.priceChangePct}%` : '+<0.1%';
+      return `
+        <div class="price-alert-pill danger">
+          ${icon('alertOctagon')}
+          <div class="price-alert-grid">
+            <span>السابق: <strong>${formatMoney(lr.lastPrice, cur)}</strong></span>
+            <span>الجديد: <strong>${formatMoney(newPrice, cur)}</strong></span>
+            <span>ارتفاع: <strong>${formatMoney(lr.unitPriceDiff, cur, { signed: true })}</strong> (<span class="num" dir="ltr">${pctLabel}</span>)</span>
+            ${prevSupText ? `<span style="width:100%;">المورد السابق: <strong>${prevSupText}</strong>${prevRef ? ` • ${prevRef}` : ''}</span>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    const absSaving = Math.abs(lr.unitPriceDiff);
+    const compareText = lr.isOtherSupplier
+      ? `مقارنة بمورد آخر (${escapeHtml(lr.prevSupplier)})`
+      : `مقارنة بسعر سابق من نفس المورد (${escapeHtml(lr.prevSupplier || '')})`;
     return `
-      <div class="price-alert-pill ${cls}">
-        ${icon(isCritical ? 'alertOctagon' : 'trendingUp')}
+      <div class="price-alert-pill ok">
+        ${icon('checkCircle')}
         <div class="price-alert-grid">
-          <span>السابق: <strong>${formatMoney(lr.lastPrice, cur)}</strong></span>
-          <span>الجديد: <strong>${formatMoney(toNumber(draft.items[lr.index]?.unitPrice), cur)}</strong></span>
-          <span>الزيادة: <strong>${formatMoney(lr.unitPriceDiff, cur, { signed: true })}</strong> (<span class="num" dir="ltr">+${lr.priceChangePct}%</span>)</span>
+          <span><strong>وفر قدره ${formatMoney(absSaving, cur)}</strong> للوحدة (<span class="num" dir="ltr">${lr.priceChangePct}%</span>)</span>
+          <span>السابق: <strong>${formatMoney(lr.lastPrice, cur)}</strong> ← الجديد: <strong>${formatMoney(newPrice, cur)}</strong></span>
+          <span style="width:100%;">${compareText}${prevRef ? ` • ${prevRef}` : ''}</span>
         </div>
       </div>
     `;
@@ -96,6 +118,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
   function renderScoreBarHtml(audit) {
     const cur = draft.currency || 'YER';
     const stCls = audit.status === 'discrepancy' ? 'danger' : audit.status === 'warning' ? 'warn' : 'ok';
+    const problemIssues = audit.issues.filter((i) => i.severity !== 'ok');
     const stLabel =
       audit.status === 'discrepancy'
         ? `${audit.dangerCount} تنبيه/فرق مكتشف`
@@ -110,9 +133,11 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
           <div class="flex-1" style="min-width:0;">
             <div class="fw-bold" style="font-size:0.92rem;">${stLabel}</div>
             <div class="text-xs text-muted">${
-              audit.issues.length
-                ? escapeHtml(audit.issues[0].title)
-                : 'جميع الأسطر والضرائب والأسعار مطابقة تماماً'
+              problemIssues.length
+                ? escapeHtml(problemIssues[0].title)
+                : audit.issues.length
+                  ? escapeHtml(audit.issues[0].title)
+                  : 'جميع الأسطر والضرائب والأسعار مطابقة تماماً'
             }</div>
           </div>
           ${
@@ -143,17 +168,21 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
                 ${audit.issues
                   .slice(0, 6)
                   .map(
-                    (iss) => `
-                  <div class="alert-item ${iss.severity === 'danger' ? 'danger' : 'warn'}" style="padding:8px 10px;">
-                    ${icon(iss.severity === 'danger' ? 'alertOctagon' : iss.type === 'price_spike' ? 'trendingUp' : 'alertTriangle')}
+                    (iss) => {
+                      const cls = iss.severity === 'danger' ? 'danger' : iss.severity === 'ok' ? 'ok' : 'warn';
+                      const ic = iss.severity === 'danger' ? 'alertOctagon' : iss.severity === 'ok' ? 'checkCircle' : 'alertTriangle';
+                      return `
+                  <div class="alert-item ${cls}" style="padding:8px 10px;">
+                    ${icon(ic)}
                     <div>
                       <div class="alert-title text-xs">${escapeHtml(iss.title)}</div>
                       <div class="alert-desc">${escapeHtml(iss.detail)}</div>
                     </div>
-                  </div>`
+                  </div>`;
+                    }
                   )
                   .join('')}
-                ${audit.issues.length > 6 ? `<div class="text-xs text-muted">+ ${audit.issues.length - 6} تنبيهات إضافية بعد الحفظ</div>` : ''}
+                ${audit.issues.length > 6 ? `<div class="text-xs text-muted">+ ${audit.issues.length - 6} تنبيهات/ملاحظات إضافية بعد الحفظ</div>` : ''}
               </div>`
             : ''
         }
@@ -163,7 +192,13 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
 
   function renderLineItemHtml(item, idx, lineResult) {
     const cur = draft.currency || 'YER';
-    const cardCls = lineResult?.hasError ? 'has-error' : lineResult?.hasWarn ? 'has-warn' : '';
+    const cardCls = lineResult?.hasError
+      ? 'has-error'
+      : lineResult?.hasWarn
+        ? 'has-warn'
+        : lineResult?.hasSaving
+          ? 'has-saving'
+          : '';
     const expected = lineResult?.expectedLine ?? toNumber(item.qty) * toNumber(item.unitPrice) - toNumber(item.discount);
     const hasDiff = lineResult && Math.abs(lineResult.lineDiff) > (settings.roundingTolerance || 5);
 
@@ -473,6 +508,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
         const lr = audit.lineResults[idx];
         card.classList.toggle('has-error', Boolean(lr?.hasError));
         card.classList.toggle('has-warn', Boolean(!lr?.hasError && lr?.hasWarn));
+        card.classList.toggle('has-saving', Boolean(!lr?.hasError && !lr?.hasWarn && lr?.hasSaving));
 
         const spikeSlot = card.querySelector('.line-spike-slot');
         if (spikeSlot) {
@@ -777,6 +813,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
 
       const preRecord = {
         id: draft.id,
+        createdAt: draft.createdAt || undefined,
         supplierName: draft.supplierName.trim(),
         invoiceNumber: draft.invoiceNumber.trim(),
         date: draft.date || todayISO(),

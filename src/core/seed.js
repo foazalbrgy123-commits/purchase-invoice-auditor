@@ -98,13 +98,13 @@ export function buildSeedInvoices(settings) {
 
   // Sequentially audit so later invoices compare prices against earlier ones!
   const results = [];
-  for (const inv of baseRaw) {
+  const baseTs = 1796688000000; // Deterministic base timestamp (ascending order)
+  for (let i = 0; i < baseRaw.length; i++) {
+    const inv = { ...baseRaw[i], createdAt: baseTs + i * 60000, updatedAt: baseTs + i * 60000 };
     const audit = auditInvoice(inv, results, settings);
     results.push({
       ...inv,
       audit,
-      createdAt: Date.now() - Math.floor(Math.random() * 1000000),
-      updatedAt: Date.now(),
     });
   }
   return results;

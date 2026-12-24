@@ -1999,6 +1999,16 @@ img {
   border-color: var(--warn-border);
 }
 
+.price-alert-pill.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+
+.line-item-card.has-saving {
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+
 .price-alert-grid {
   display: flex;
   flex-wrap: wrap;
