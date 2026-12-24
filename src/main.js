@@ -152,8 +152,34 @@ function openInvoiceById(id) {
   const settings = getSettings();
   openInvoiceDetailModal(inv, settings, {
     onEdit(target) {
+      const cloned = JSON.parse(JSON.stringify(target));
+      const parts = [];
+      if (cloned.imageUrl) {
+        parts.push({
+          id: uid('part'),
+          dataUrl: cloned.imageUrl,
+          base64: cloned.imageUrl.split(',')[1] || '',
+          mimeType: 'image/jpeg',
+          bytes: 0,
+          file: null,
+        });
+      }
+      if (Array.isArray(cloned.extraImages)) {
+        cloned.extraImages.forEach((url) => {
+          if (!url) return;
+          parts.push({
+            id: uid('part'),
+            dataUrl: url,
+            base64: url.split(',')[1] || '',
+            mimeType: 'image/jpeg',
+            bytes: 0,
+            file: null,
+          });
+        });
+      }
       draft = {
-        ...JSON.parse(JSON.stringify(target)),
+        ...cloned,
+        imageParts: parts,
         isEditing: true,
       };
       currentTab = 'scan';

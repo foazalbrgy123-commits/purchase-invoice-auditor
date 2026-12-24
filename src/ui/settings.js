@@ -92,7 +92,7 @@ export function renderSettingsView({
             placeholder="AIzaSy..."
             value="${escapeHtml(settings.geminiApiKey || '')}"
           />
-          <span class="text-xs text-muted">إذا نشرت التطبيق على Netlify، يفضّل ضبط <code>GEMINI_API_KEY</code> في متغيرات البيئة لحماية المفتاح.</span>
+          <span class="text-xs text-muted">يستخدم التطبيق الرابط الرسمي <code>v1beta/models/gemini-2.5-flash</code> مع تبديل تلقائي عند 404 إلى <code>2.0-flash</code> ثم <code>1.5-flash</code>. عند النشر على Netlify يفضّل ضبط <code>GEMINI_API_KEY</code> في متغيرات البيئة.</span>
         </div>
       </section>
 

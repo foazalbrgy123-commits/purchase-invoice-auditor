@@ -149,17 +149,30 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           )
           .join('')}</div>`;
 
+  const allImages = [
+    ...(invoice.imageUrl ? [invoice.imageUrl] : []),
+    ...(Array.isArray(invoice.extraImages) ? invoice.extraImages.filter(Boolean) : []),
+  ];
+
   const linesHtml = (invoice.items || [])
     .map((item, idx) => {
       const res = (a.lineResults || [])[idx] || {};
       const rowCls = res.hasError ? 'row-danger' : res.hasWarn ? 'row-warn' : '';
+      const isCriticalSpike =
+        res.priceChangePct !== null &&
+        res.priceChangePct >= Math.max((settings.priceSpikeThreshold || 10) * 2, 20);
+      const isSpike =
+        res.priceChangePct !== null &&
+        res.priceChangePct >= (settings.priceSpikeThreshold || 10);
       return `
         <tr class="${rowCls}">
           <td>
             <div class="fw-semi">${escapeHtml(item.name || `بند #${idx + 1}`)}</div>
             ${
-              res.priceChangePct !== null && res.priceChangePct >= (settings.priceSpikeThreshold || 10)
-                ? `<div class="text-xs" style="color:var(--warn);">+${res.priceChangePct}% عن آخر شراء</div>`
+              isSpike
+                ? `<div class="text-xs" style="color:${isCriticalSpike ? 'var(--danger)' : 'var(--warn)'};">
+                    السابق ${formatMoney(res.lastPrice, cur, { showSymbol: false })} ← الجديد ${formatMoney(item.unitPrice, cur, { showSymbol: false })} (+${res.priceChangePct}%)
+                  </div>`
                 : ''
             }
           </td>
@@ -206,11 +219,19 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
         </div>
       </div>
 
-      ${invoice.imageUrl ? `
-        <div class="no-print">
-          <button type="button" class="btn btn-secondary btn-sm btn-block" id="btn-view-img">
-            ${icon('image')} عرض صورة الفاتورة الأصلية
-          </button>
+      ${allImages.length ? `
+        <div class="no-print stack-sm">
+          <div class="parts-grid">
+            ${allImages
+              .map(
+                (url, i) => `
+              <button type="button" class="part-card" data-view-part="${i}" style="padding:0;">
+                <img src="${url}" alt="جزء ${i + 1} من الفاتورة" />
+                <span class="part-label">${allImages.length > 1 ? `جزء ${i + 1}` : 'صورة الفاتورة'}</span>
+              </button>`
+              )
+              .join('')}
+          </div>
         </div>
       ` : ''}
 
@@ -267,8 +288,19 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
     bodyHtml,
     footerHtml,
     onMount(root) {
-      root.querySelector('#btn-view-img')?.addEventListener('click', () => {
-        openImageLightbox(invoice.imageUrl, `فاتورة ${invoice.invoiceNumber || invoice.supplierName}`);
+      root.querySelectorAll('[data-view-part]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.viewPart);
+          const url = allImages[i];
+          if (url) {
+            openImageLightbox(
+              url,
+              allImages.length > 1
+                ? `فاتورة ${invoice.invoiceNumber || invoice.supplierName} — جزء ${i + 1}`
+                : `فاتورة ${invoice.invoiceNumber || invoice.supplierName}`
+            );
+          }
+        });
       });
       root.querySelector('#btn-detail-dispute')?.addEventListener('click', () => {
         openDisputeModal(invoice, settings);

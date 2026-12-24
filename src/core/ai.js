@@ -1,9 +1,17 @@
 // AI Vision & Smart Local Receipt Parsing Engine
-import { todayISO, toNumber } from './utils.js';
+import { normalizeArabic, todayISO, toNumber } from './utils.js';
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_PRIMARY_URL =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+
+export const GEMINI_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash',
+];
 
 const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. استخرج البيانات كما هي مطبوعة حرفياً دون تصحيح الأخطاء الحسابية للمورد.
+مهم جداً: لا تحذف بنداً مطبوعاً مرتين داخل الصورة نفسها، واستخرج وحدة الشراء (كرتون، شدة، حبة، كيس، جالون، علبة، درزن) إن وجدت.
 أعد كائن JSON فقط بالحقول التالية:
 {
   "supplierName": "اسم المورد",
@@ -14,12 +22,28 @@ const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. �
   "discount": number,
   "taxRate": number,
   "statedTax": number أو null,
-  "statedTotal": number,
+  "statedTotal": number أو null,
   "aiSummary": "ملاحظة مختصرة بالعربية عن وضوح الفاتورة أو أي رسوم إضافية",
   "items": [
     { "name": "اسم الصنف", "qty": number, "unit": "وحدة", "unitPrice": number, "discount": number, "lineTotal": number }
   ]
 }`;
+
+function getGeminiUrl(model) {
+  if (model === 'gemini-2.5-flash') {
+    return GEMINI_PRIMARY_URL;
+  }
+  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+}
+
+function extractGoogleErrorMessage(rawText) {
+  try {
+    const parsed = JSON.parse(rawText);
+    return parsed?.error?.message || parsed?.message || rawText;
+  } catch {
+    return rawText || 'Unknown error';
+  }
+}
 
 /**
  * Offline-first Smart Arabic/English Invoice Text Parser.
@@ -187,7 +211,10 @@ function normalizeExtracted(raw, defaultCurrency) {
           unit: String(it?.unit || 'وحدة').trim() || 'وحدة',
           unitPrice: toNumber(it?.unitPrice, 0),
           discount: Math.max(0, toNumber(it?.discount, 0)),
-          lineTotal: it?.lineTotal !== undefined && it?.lineTotal !== null ? toNumber(it.lineTotal) : '',
+          lineTotal:
+            it?.lineTotal !== undefined && it?.lineTotal !== null && it?.lineTotal !== ''
+              ? toNumber(it.lineTotal)
+              : '',
         }))
         .filter((it) => it.name || it.unitPrice > 0)
     : [];
@@ -195,7 +222,7 @@ function normalizeExtracted(raw, defaultCurrency) {
   return {
     supplierName: String(raw?.supplierName || '').trim(),
     invoiceNumber: String(raw?.invoiceNumber || '').trim(),
-    date: /^\d{4}-\d{2}-\d{2}$/.test(String(raw?.date || '')) ? raw.date : todayISO(),
+    date: /^\d{4}-\d{2}-\d{2}$/.test(String(raw?.date || '')) ? raw.date : '',
     currency,
     statedSubtotal:
       raw?.statedSubtotal !== undefined && raw?.statedSubtotal !== null && raw?.statedSubtotal !== ''
@@ -216,34 +243,224 @@ function normalizeExtracted(raw, defaultCurrency) {
   };
 }
 
-async function callDirectGemini({ apiKey, imageBase64, mimeType, rawText, defaultCurrency }) {
-  const parts = [{ text: `${DIRECT_PROMPT}\nالعملة الافتراضية: ${defaultCurrency}` }];
+/**
+ * Checks if two line items from adjacent thermal receipt photos represent the exact same printed line
+ * at the overlap edge between Part N and Part N+1.
+ */
+function itemsMatchAtOverlap(a, b) {
+  const nameA = normalizeArabic(a?.name || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const nameB = normalizeArabic(b?.name || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (!nameA || !nameB) return false;
+
+  const sameName = nameA === nameB || nameA.includes(nameB) || nameB.includes(nameA);
+  if (!sameName) return false;
+
+  const qtyA = toNumber(a?.qty, 0);
+  const qtyB = toNumber(b?.qty, 0);
+  const priceA = toNumber(a?.unitPrice, 0);
+  const priceB = toNumber(b?.unitPrice, 0);
+  if (Math.abs(qtyA - qtyB) > 0.001) return false;
+  if (Math.abs(priceA - priceB) > 0.05) return false;
+
+  const ltA = a?.lineTotal !== '' && a?.lineTotal !== undefined ? toNumber(a.lineTotal, null) : null;
+  const ltB = b?.lineTotal !== '' && b?.lineTotal !== undefined ? toNumber(b.lineTotal, null) : null;
+  if (ltA !== null && ltB !== null && Math.abs(ltA - ltB) > 1) return false;
+
+  return true;
+}
+
+/**
+ * Merges extracted invoices from multiple photographed parts of a long thermal receipt.
+ * - Header info (supplier, number, date, currency): prefers first non-empty (top of receipt).
+ * - Footer totals (subtotal, discount, tax, statedTotal): prefers last non-empty (bottom of receipt).
+ * - Overlap deduplication: compares ONLY the tail of merged items against the head of the next part
+ *   so legitimate duplicate lines printed twice inside the SAME image are preserved intact!
+ */
+export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
+  if (!Array.isArray(partInvoices) || partInvoices.length === 0) {
+    return { invoice: normalizeExtracted({}, defaultCurrency), removedDuplicatesCount: 0 };
+  }
+
+  const merged = {
+    supplierName: '',
+    invoiceNumber: '',
+    date: '',
+    currency: defaultCurrency,
+    statedSubtotal: '',
+    discount: 0,
+    taxRate: 0,
+    statedTax: '',
+    statedTotal: '',
+    items: [],
+    aiSummary: '',
+  };
+
+  let removedDuplicatesCount = 0;
+  const summaries = [];
+
+  for (let p = 0; p < partInvoices.length; p++) {
+    const part = normalizeExtracted(partInvoices[p], defaultCurrency);
+
+    // Header from earliest part that contains it
+    if (!merged.supplierName && part.supplierName) merged.supplierName = part.supplierName;
+    if (!merged.invoiceNumber && part.invoiceNumber) merged.invoiceNumber = part.invoiceNumber;
+    if (!merged.date && part.date) merged.date = part.date;
+    if (part.currency) merged.currency = merged.currency || part.currency;
+
+    // Totals from latest part that contains them (usually the bottom strip of a thermal receipt)
+    if (part.statedSubtotal !== '') merged.statedSubtotal = part.statedSubtotal;
+    if (part.discount > 0) merged.discount = part.discount;
+    if (part.taxRate > 0) merged.taxRate = part.taxRate;
+    if (part.statedTax !== '') merged.statedTax = part.statedTax;
+    if (part.statedTotal !== '') merged.statedTotal = part.statedTotal;
+
+    if (part.aiSummary) summaries.push(`جزء ${p + 1}: ${part.aiSummary}`);
+
+    if (p === 0) {
+      merged.items.push(...part.items);
+      continue;
+    }
+
+    // Detect overlap block at boundary between tail of merged.items and head of part.items
+    const maxOverlap = Math.min(merged.items.length, part.items.length, 12);
+    let bestOverlap = 0;
+
+    for (let k = maxOverlap; k >= 1; k--) {
+      let allMatch = true;
+      for (let i = 0; i < k; i++) {
+        const tailItem = merged.items[merged.items.length - k + i];
+        const headItem = part.items[i];
+        if (!itemsMatchAtOverlap(tailItem, headItem)) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        bestOverlap = k;
+        break;
+      }
+    }
+
+    if (bestOverlap > 0) {
+      removedDuplicatesCount += bestOverlap;
+      merged.items.push(...part.items.slice(bestOverlap));
+    } else {
+      // Secondary guard: remove individual leading duplicates appearing in the last 6 rows of previous part
+      const tailSlice = merged.items.slice(-6);
+      const filteredNext = [];
+      let stillAtBoundary = true;
+      for (const candidate of part.items) {
+        if (stillAtBoundary && tailSlice.some((prev) => itemsMatchAtOverlap(prev, candidate))) {
+          removedDuplicatesCount += 1;
+        } else {
+          stillAtBoundary = false;
+          filteredNext.push(candidate);
+        }
+      }
+      merged.items.push(...filteredNext);
+    }
+  }
+
+  if (!merged.date) merged.date = todayISO();
+
+  const dedupNote =
+    removedDuplicatesCount > 0
+      ? `تم دمج ${partInvoices.length} أجزاء وحذف ${removedDuplicatesCount} بند مكرر تلقائياً عند حواف التقاء الصور.`
+      : partInvoices.length > 1
+        ? `تم دمج ${partInvoices.length} أجزاء في فاتورة واحدة (${merged.items.length} بند).`
+        : '';
+
+  merged.aiSummary = [dedupNote, ...summaries].filter(Boolean).join(' • ');
+
+  return {
+    invoice: merged,
+    removedDuplicatesCount,
+  };
+}
+
+/**
+ * Direct client-side Gemini API call with automatic HTTP 404 model fallback:
+ * ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+ */
+async function callDirectGeminiWithFallback({
+  apiKey,
+  imageBase64,
+  mimeType,
+  rawText,
+  defaultCurrency,
+  partIndex = null,
+  totalParts = null,
+}) {
+  const partHint =
+    partIndex && totalParts && totalParts > 1
+      ? `\nملاحظة: هذه الصورة هي الجزء رقم (${partIndex}) من أصل (${totalParts}) أجزاء لنفس الفاتورة الحرارية الطويلة. استخرج فقط ما يظهر في هذا الجزء ولا تخمّن الإجمالي النهائي إن لم يكن ظاهراً هنا.`
+      : '';
+
+  const parts = [{ text: `${DIRECT_PROMPT}\nالعملة الافتراضية: ${defaultCurrency}${partHint}` }];
   if (rawText?.trim()) parts.push({ text: `نص الفاتورة:\n${rawText.trim()}` });
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
+  const attempts = [];
 
-  if (!res.ok) {
-    throw new Error(`خطأ من Gemini API (${res.status})`);
+  for (const model of GEMINI_FALLBACK_MODELS) {
+    const url = getGeminiUrl(model);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+    } catch (netErr) {
+      const err = new Error(`تعذر الاتصال بالنموذج (${model}): ${netErr.message}`);
+      err.model = model;
+      err.googleMessage = netErr.message;
+      throw err;
+    }
+
+    if (res.ok) {
+      const data = await res.json();
+      const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!txt) {
+        const err = new Error(`النموذج (${model}) لم يُرجع بيانات قابلة للقراءة.`);
+        err.model = model;
+        err.googleMessage = 'Empty candidates response';
+        throw err;
+      }
+      const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      return { model, raw: JSON.parse(cleaned), attempts };
+    }
+
+    const rawErr = await res.text();
+    const googleMessage = extractGoogleErrorMessage(rawErr);
+    attempts.push({ model, status: res.status, message: googleMessage });
+
+    // Continue automatic fallback ONLY on HTTP 404
+    if (res.status !== 404) {
+      const err = new Error(`النموذج المستخدم: ${model} (HTTP ${res.status})\nرسالة Google: ${googleMessage}`);
+      err.model = model;
+      err.status = res.status;
+      err.googleMessage = googleMessage;
+      throw err;
+    }
   }
-  const data = await res.json();
-  const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-  return JSON.parse(cleaned);
+
+  // All fallback models returned 404
+  const details = attempts.map((a) => `• ${a.model} [404]: ${a.message}`).join('\n');
+  const err = new Error(`فشلت جميع نماذج Gemini الاحتياطية (404):\n${details}`);
+  err.model = attempts[attempts.length - 1]?.model || GEMINI_FALLBACK_MODELS[0];
+  err.status = 404;
+  err.googleMessage = details;
+  throw err;
 }
 
 /**
@@ -253,7 +470,14 @@ async function callDirectGemini({ apiKey, imageBase64, mimeType, rawText, defaul
  * - direct: calls Gemini API directly using user's local key
  * - local: offline deterministic text parser
  */
-export async function extractInvoice({ imageBase64 = '', mimeType = 'image/jpeg', rawText = '', settings = {} }) {
+export async function extractInvoice({
+  imageBase64 = '',
+  mimeType = 'image/jpeg',
+  rawText = '',
+  settings = {},
+  partIndex = null,
+  totalParts = null,
+}) {
   const defaultCurrency = settings.defaultCurrency || 'YER';
   const mode = settings.aiMode || 'auto';
   const hasKey = Boolean(settings.geminiApiKey && settings.geminiApiKey.trim().length > 10);
@@ -284,24 +508,39 @@ export async function extractInvoice({ imageBase64 = '', mimeType = 'image/jpeg'
       };
     }
     try {
-      const raw = await callDirectGemini({
+      const { model, raw } = await callDirectGeminiWithFallback({
         apiKey: settings.geminiApiKey.trim(),
         imageBase64,
         mimeType,
         rawText,
         defaultCurrency,
+        partIndex,
+        totalParts,
       });
       return {
         ok: true,
         source: 'ai_gemini',
+        model,
         invoice: normalizeExtracted(raw, defaultCurrency),
       };
     } catch (err) {
-      if (mode === 'direct') {
+      const exactError = err.googleMessage
+        ? `تعذر التحليل عبر Gemini API:\n${err.message}`
+        : `تعذر التحليل عبر Gemini (${err.model || GEMINI_FALLBACK_MODELS[0]}): ${err.message}`;
+      if (mode === 'direct' || (mode === 'auto' && hasKey && !rawText.trim())) {
         return {
           ok: false,
           source: 'direct',
-          error: `تعذر التحليل عبر Gemini: ${err.message}`,
+          model: err.model,
+          error: exactError,
+        };
+      }
+      if (mode === 'auto' && rawText.trim()) {
+        return {
+          ok: true,
+          source: 'smart_text',
+          fallbackNotice: `${exactError} — تم التحليل بالمحلل المحلي الذكي.`,
+          invoice: parseInvoiceTextLocally(rawText, defaultCurrency),
         };
       }
     }
@@ -314,11 +553,18 @@ export async function extractInvoice({ imageBase64 = '', mimeType = 'image/jpeg'
   if ((mode === 'netlify' || (mode === 'auto' && !isLocalHost)) && navigator.onLine) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 28000);
+      const timeout = setTimeout(() => controller.abort(), 32000);
       const res = await fetch('/.netlify/functions/audit-invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64, mimeType, rawText, defaultCurrency }),
+        body: JSON.stringify({
+          imageBase64,
+          mimeType,
+          rawText,
+          defaultCurrency,
+          partIndex,
+          totalParts,
+        }),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -328,23 +574,32 @@ export async function extractInvoice({ imageBase64 = '', mimeType = 'image/jpeg'
         return {
           ok: true,
           source: 'ai_gemini_netlify',
+          model: data.model,
           invoice: normalizeExtracted(data.invoice, defaultCurrency),
         };
       }
-      if (mode === 'netlify') {
-        const errData = await res.json().catch(() => ({}));
+
+      const errData = await res.json().catch(() => ({}));
+      const modelLabel = errData.model || GEMINI_FALLBACK_MODELS[0];
+      const msgLabel = errData.errorMessage || errData.detail || errData.error || `HTTP ${res.status}`;
+      const formattedErr = errData.model
+        ? `فشل الاتصال بنموذج Gemini (${modelLabel}) [HTTP ${res.status}]:\n${msgLabel}`
+        : msgLabel;
+
+      if (mode === 'netlify' || (mode === 'auto' && !rawText.trim())) {
         return {
           ok: false,
           source: 'netlify',
-          error: errData.error || 'خادم Netlify للذكاء الاصطناعي غير متاح حالياً.',
+          model: modelLabel,
+          error: formattedErr,
         };
       }
-    } catch {
+    } catch (err) {
       if (mode === 'netlify') {
         return {
           ok: false,
           source: 'netlify',
-          error: 'تعذر الوصول إلى دالة Netlify (/.netlify/functions/audit-invoice).',
+          error: `تعذر الوصول إلى دالة Netlify (/.netlify/functions/audit-invoice): ${err.message}`,
         };
       }
     }
@@ -368,5 +623,60 @@ export async function extractInvoice({ imageBase64 = '', mimeType = 'image/jpeg'
     error: navigator.onLine
       ? 'لاستخراج البيانات تلقائياً من صورة الفاتورة، أضف مفتاح Gemini API في صفحة الإعدادات (أو كمتغير بيئة GEMINI_API_KEY على Netlify). يمكنك الآن الإدخال اليدوي أو لصق النص بينما تبقى الصورة مرفقة بالفاتورة.'
       : 'أنت غير متصل بالإنترنت حالياً. تم إرفاق الصورة محلياً ويمكنك إدخال البنود يدوياً أو إعادة التحليل بالذكاء الاصطناعي عند عودة الاتصال.',
+  };
+}
+
+/**
+ * Extracts multiple photographed strips of a long thermal receipt sequentially
+ * and merges them into one invoice while removing duplicate overlap lines at boundaries.
+ */
+export async function extractMultiPartInvoice({ parts, settings = {}, onProgress = () => {} }) {
+  const validParts = (parts || []).filter((p) => p && p.base64);
+  if (validParts.length === 0) {
+    return { ok: false, error: 'لا توجد صور مرفقة للتحليل.' };
+  }
+
+  const extractedList = [];
+  const modelsUsed = new Set();
+  let finalSource = 'ai_gemini';
+
+  for (let i = 0; i < validParts.length; i++) {
+    onProgress({ current: i + 1, total: validParts.length });
+    const part = validParts[i];
+    const res = await extractInvoice({
+      imageBase64: part.base64,
+      mimeType: part.mimeType || 'image/jpeg',
+      settings,
+      partIndex: i + 1,
+      totalParts: validParts.length,
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        failedPart: i + 1,
+        model: res.model,
+        source: res.source,
+        error: validParts.length > 1 ? `خطأ في تحليل الجزء (${i + 1} من ${validParts.length}):\n${res.error}` : res.error,
+      };
+    }
+
+    extractedList.push(res.invoice);
+    if (res.model) modelsUsed.add(res.model);
+    if (res.source) finalSource = res.source;
+  }
+
+  const { invoice, removedDuplicatesCount } = mergeInvoiceParts(
+    extractedList,
+    settings.defaultCurrency || 'YER'
+  );
+
+  return {
+    ok: true,
+    source: finalSource,
+    models: Array.from(modelsUsed),
+    partsCount: validParts.length,
+    removedDuplicatesCount,
+    invoice,
   };
 }

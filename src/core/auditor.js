@@ -1,32 +1,117 @@
 // Instant Offline-First Accounting & Anomaly Audit Engine
 import { CURRENCIES, formatMoneyPlain, normalizeArabic, roundMoney, toNumber } from './utils.js';
 
+function itemUnitKey(name, unit, currency) {
+  const nName = normalizeArabic(name);
+  const nUnit = normalizeArabic(unit || 'وحدة');
+  return `${nName}__${nUnit}__${currency || 'YER'}`;
+}
+
+function compareInvoicesAsc(a, b) {
+  const d = String(a.date || '').localeCompare(String(b.date || ''));
+  if (d !== 0) return d;
+  return (a.updatedAt || 0) - (b.updatedAt || 0);
+}
+
+function compareInvoicesDesc(a, b) {
+  const d = String(b.date || '').localeCompare(String(a.date || ''));
+  if (d !== 0) return d;
+  return (b.updatedAt || 0) - (a.updatedAt || 0);
+}
+
 /**
  * Builds historical price map from existing invoices (excluding the invoice being audited).
- * Key: normalized item name. Value: latest purchase record { unitPrice, date, supplierName, currency }.
+ * Key: normalized item name + normalized unit + currency (strictly same item & same unit).
+ * Value: latest purchase record { name, unit, unitPrice, date, supplierName, invoiceNumber, invoiceId, currency }.
  */
 export function buildPriceHistory(existingInvoices, excludeId = null) {
   const map = new Map();
   const sorted = [...existingInvoices]
     .filter((inv) => inv.id !== excludeId)
-    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    .sort(compareInvoicesAsc);
 
   for (const inv of sorted) {
     const cur = inv.currency || 'YER';
     for (const item of inv.items || []) {
-      const key = normalizeArabic(item.name);
+      const nName = normalizeArabic(item.name);
       const price = toNumber(item.unitPrice);
-      if (!key || price <= 0) continue;
-      map.set(`${key}__${cur}`, {
+      if (!nName || price <= 0) continue;
+      const unit = String(item.unit || 'وحدة').trim() || 'وحدة';
+      map.set(itemUnitKey(item.name, unit, cur), {
         name: item.name,
+        unit,
         unitPrice: price,
-        date: inv.date,
-        supplierName: inv.supplierName,
+        date: inv.date || '',
+        supplierName: inv.supplierName || 'مورد غير محدد',
+        invoiceNumber: inv.invoiceNumber || '',
+        invoiceId: inv.id,
         currency: cur,
       });
     }
   }
   return map;
+}
+
+/**
+ * Fast local Quick Price Lookup for the Home screen.
+ * Searches all stored invoices sorted by newest date first, returning for each matching
+ * (item + unit + currency): latest purchase price, unit, supplier, invoice number, date,
+ * and optional previous price delta.
+ */
+export function searchLatestPrices(invoices = [], query = '', { limit = 20 } = {}) {
+  const nq = normalizeArabic(query);
+  if (!nq) return [];
+
+  const sortedDesc = [...invoices].sort(compareInvoicesDesc);
+  const latestMap = new Map();
+
+  for (const inv of sortedDesc) {
+    const cur = inv.currency || 'YER';
+    for (const item of inv.items || []) {
+      const price = toNumber(item.unitPrice);
+      const name = String(item.name || '').trim();
+      if (!name || price <= 0) continue;
+      const unit = String(item.unit || 'وحدة').trim() || 'وحدة';
+      const hay = normalizeArabic(`${name} ${unit} ${inv.supplierName || ''} ${inv.invoiceNumber || ''}`);
+      if (!hay.includes(nq)) continue;
+
+      const key = itemUnitKey(name, unit, cur);
+      if (!latestMap.has(key)) {
+        latestMap.set(key, {
+          name,
+          unit,
+          unitPrice: price,
+          currency: cur,
+          supplierName: inv.supplierName || 'مورد غير محدد',
+          invoiceNumber: inv.invoiceNumber || '',
+          invoiceId: inv.id,
+          date: inv.date || '',
+          updatedAt: inv.updatedAt || 0,
+          prevPrice: null,
+          priceDiff: null,
+          priceChangePct: null,
+          occurrences: 1,
+        });
+      } else {
+        const existing = latestMap.get(key);
+        existing.occurrences += 1;
+        // Record the immediately preceding purchase price (from an older invoice)
+        if (existing.prevPrice === null && inv.id !== existing.invoiceId) {
+          existing.prevPrice = price;
+          existing.priceDiff = roundMoney(existing.unitPrice - price, 2);
+          existing.priceChangePct = price > 0 ? roundMoney(((existing.unitPrice - price) / price) * 100, 1) : null;
+        }
+      }
+    }
+  }
+
+  return Array.from(latestMap.values())
+    .sort((a, b) => {
+      const d = String(b.date || '').localeCompare(String(a.date || ''));
+      if (d !== 0) return d;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    })
+    .slice(0, limit);
 }
 
 /**
@@ -36,7 +121,7 @@ export function buildPriceHistory(existingInvoices, excludeId = null) {
  * 3) Global discount & tax calculation (exclusive or inclusive)
  * 4) Grand total vs stated invoice total (with configurable rounding tolerance)
  * 5) Duplicate invoice detection (supplier + invoiceNumber OR supplier + date + total)
- * 6) Historical unit price spikes (compared to previous recorded purchase)
+ * 6) Historical unit price increases (strictly SAME item AND SAME unit & currency)
  * 7) Unusual values (negative qty, zero price, discount > 30%)
  */
 export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
@@ -45,6 +130,7 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
   const decimals = Math.max(curMeta.decimals, 2);
   const tolerance = Math.max(0, toNumber(settings.roundingTolerance, 5));
   const spikeThreshold = Math.max(1, toNumber(settings.priceSpikeThreshold, 10));
+  const criticalSpikeThreshold = Math.max(spikeThreshold * 2, 20);
 
   const items = Array.isArray(invoice.items) ? invoice.items : [];
   const priceHistory = buildPriceHistory(existingInvoices, invoice.id);
@@ -55,6 +141,7 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
 
   items.forEach((raw, idx) => {
     const name = String(raw.name || '').trim() || `بند #${idx + 1}`;
+    const unit = String(raw.unit || 'وحدة').trim() || 'وحدة';
     const qty = toNumber(raw.qty, 0);
     const unitPrice = toNumber(raw.unitPrice, 0);
     const lineDiscount = Math.max(0, toNumber(raw.discount, 0));
@@ -126,24 +213,44 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       }
     }
 
-    // Historical price anomaly check
+    // Historical price increase check (STRICTLY same item name AND same unit AND same currency)
     let priceChangePct = null;
     let lastPrice = null;
-    const normKey = `${normalizeArabic(raw.name)}__${currency}`;
+    let unitPriceDiff = null;
+    let prevDate = null;
+    let prevSupplier = null;
+    let prevInvoiceNumber = null;
+    const normKey = itemUnitKey(raw.name, unit, currency);
+
     if (unitPrice > 0 && priceHistory.has(normKey)) {
       const prev = priceHistory.get(normKey);
       lastPrice = prev.unitPrice;
+      prevDate = prev.date;
+      prevSupplier = prev.supplierName;
+      prevInvoiceNumber = prev.invoiceNumber;
+      unitPriceDiff = roundMoney(unitPrice - prev.unitPrice, decimals);
       const pct = ((unitPrice - prev.unitPrice) / prev.unitPrice) * 100;
       priceChangePct = roundMoney(pct, 1);
+
       if (pct >= spikeThreshold) {
+        const severity = pct >= criticalSpikeThreshold ? 'danger' : 'warn';
+        const totalImpact = roundMoney(unitPriceDiff * qty, decimals);
         const issue = {
           id: `spike_${idx}`,
-          severity: 'warn',
+          severity,
           type: 'price_spike',
           lineIndex: idx,
-          amount: roundMoney((unitPrice - prev.unitPrice) * qty, decimals),
-          title: `ارتفاع سعر "${name}" (+${priceChangePct}%)`,
-          detail: `السعر الحالي ${formatMoneyPlain(unitPrice, currency)} مقابل آخر شراء ${formatMoneyPlain(prev.unitPrice, currency)} بتاريخ ${prev.date || 'سابق'} (زيادة ${formatMoneyPlain((unitPrice - prev.unitPrice) * qty, currency)} على الكمية).`,
+          unit,
+          prevPrice: prev.unitPrice,
+          newPrice: unitPrice,
+          unitIncrease: unitPriceDiff,
+          pct: priceChangePct,
+          prevDate: prev.date,
+          prevSupplier: prev.supplierName,
+          prevInvoiceNumber: prev.invoiceNumber,
+          amount: totalImpact,
+          title: `ارتفاع سعر "${name}" (${unit}) +${priceChangePct}%`,
+          detail: `السعر السابق: ${formatMoneyPlain(prev.unitPrice, currency)} ← السعر الجديد: ${formatMoneyPlain(unitPrice, currency)} • الزيادة: ${formatMoneyPlain(unitPriceDiff, currency)} للوحدة (${priceChangePct}%+)${qty > 1 ? ` • إجمالي الفرق على الكمية: ${formatMoneyPlain(totalImpact, currency)}` : ''} • آخر فاتورة: ${prev.invoiceNumber ? `#${prev.invoiceNumber} ` : ''}${prev.date || ''} (${prev.supplierName}).`,
         };
         issues.push(issue);
         lineIssues.push(issue);
@@ -152,11 +259,16 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
 
     lineResults.push({
       index: idx,
+      unit,
       expectedLine,
       statedLine: statedLine ?? expectedLine,
       lineDiff,
       priceChangePct,
       lastPrice,
+      unitPriceDiff,
+      prevDate,
+      prevSupplier,
+      prevInvoiceNumber,
       issues: lineIssues,
       hasError: lineIssues.some((i) => i.severity === 'danger'),
       hasWarn: lineIssues.some((i) => i.severity === 'warn'),
@@ -183,9 +295,10 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
   }
 
   // Check stated tax if provided
-  const statedTax = invoice.statedTax !== '' && invoice.statedTax !== null && invoice.statedTax !== undefined
-    ? toNumber(invoice.statedTax, null)
-    : null;
+  const statedTax =
+    invoice.statedTax !== '' && invoice.statedTax !== null && invoice.statedTax !== undefined
+      ? toNumber(invoice.statedTax, null)
+      : null;
   if (statedTax !== null && taxRate > 0) {
     const taxDiff = roundMoney(statedTax - computedTax, decimals);
     if (Math.abs(taxDiff) > tolerance) {
@@ -201,9 +314,10 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
   }
 
   // Check stated subtotal if provided
-  const statedSubtotal = invoice.statedSubtotal !== '' && invoice.statedSubtotal !== null && invoice.statedSubtotal !== undefined
-    ? toNumber(invoice.statedSubtotal, null)
-    : null;
+  const statedSubtotal =
+    invoice.statedSubtotal !== '' && invoice.statedSubtotal !== null && invoice.statedSubtotal !== undefined
+      ? toNumber(invoice.statedSubtotal, null)
+      : null;
   if (statedSubtotal !== null && Math.abs(statedSubtotal - computedSubtotal) > tolerance) {
     const subDiff = roundMoney(statedSubtotal - computedSubtotal, decimals);
     issues.push({
@@ -217,7 +331,8 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
   }
 
   // Check stated grand total
-  const hasStatedTotal = invoice.statedTotal !== '' && invoice.statedTotal !== null && invoice.statedTotal !== undefined;
+  const hasStatedTotal =
+    invoice.statedTotal !== '' && invoice.statedTotal !== null && invoice.statedTotal !== undefined;
   const statedTotal = hasStatedTotal ? toNumber(invoice.statedTotal, computedTotal) : computedTotal;
   const totalDiff = roundMoney(statedTotal - computedTotal, decimals);
 

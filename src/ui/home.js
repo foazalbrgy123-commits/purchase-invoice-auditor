@@ -1,4 +1,5 @@
-// Home Overview View — Hero scan CTA, KPI strip, urgent alerts, recent invoices
+// Home Overview View — Hero scan CTA, Quick Price Lookup, KPI strip, urgent alerts, recent invoices
+import { searchLatestPrices } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
 import { escapeHtml, formatDateArabic, formatMoney } from '../core/utils.js';
 
@@ -37,6 +38,37 @@ export function renderInvoiceRow(inv) {
   `;
 }
 
+function renderPriceResultCard(row) {
+  const hasDelta = row.priceChangePct !== null && Math.abs(row.priceChangePct) >= 0.1;
+  const deltaCls = row.priceChangePct > 0 ? 'badge-danger' : 'badge-ok';
+
+  return `
+    <button type="button" class="price-result-item" data-open-invoice="${escapeHtml(row.invoiceId)}">
+      <div class="price-result-main">
+        <div class="row-between" style="align-items:flex-start;gap:8px;">
+          <strong class="price-item-name">${escapeHtml(row.name)}</strong>
+          <span class="price-item-value">${formatMoney(row.unitPrice, row.currency)} <span class="price-unit">/ ${escapeHtml(row.unit)}</span></span>
+        </div>
+        <div class="price-result-meta">
+          <span>${escapeHtml(row.supplierName)}</span>
+          ${row.invoiceNumber ? `• <span class="num">#${escapeHtml(row.invoiceNumber)}</span>` : ''}
+          • <span>${formatDateArabic(row.date)}</span>
+        </div>
+        ${
+          hasDelta
+            ? `<div class="mt-1">
+                <span class="badge ${deltaCls}">
+                  ${row.priceChangePct > 0 ? icon('trendingUp') : icon('checkCircle')}
+                  السابق ${formatMoney(row.prevPrice, row.currency)} (<span class="num" dir="ltr">${row.priceChangePct > 0 ? '+' : ''}${row.priceChangePct}%</span>)
+                </span>
+              </div>`
+            : ''
+        }
+      </div>
+    </button>
+  `;
+}
+
 export function renderHomeView({ invoices, settings, updater, onNavigate, onOpenInvoice, onApplyUpdate, onQuickCapture }) {
   const defaultCur = settings.defaultCurrency || 'YER';
   const totalCount = invoices.length;
@@ -44,7 +76,6 @@ export function renderHomeView({ invoices, settings, updater, onNavigate, onOpen
   const discrepancyInvoices = invoices.filter((i) => i.audit?.status === 'discrepancy');
   const warningCount = invoices.filter((i) => i.audit?.status === 'warning').length;
 
-  // Totals in default currency (for clean sum; multi-currency badge shown if mixed)
   const primaryInvs = invoices.filter((i) => (i.currency || defaultCur) === defaultCur);
   const totalSpend = primaryInvs.reduce((s, i) => s + (Number(i.audit?.computedTotal ?? i.statedTotal) || 0), 0);
   const totalOvercharge = primaryInvs.reduce((s, i) => {
@@ -52,16 +83,16 @@ export function renderHomeView({ invoices, settings, updater, onNavigate, onOpen
     return s + (diff > 0 ? diff : 0);
   }, 0);
 
-  // Urgent alerts (max 3)
+  // Urgent alerts (max 4, prioritizing discrepancies & price increases)
   const urgentAlerts = [];
   for (const inv of invoices) {
     for (const iss of inv.audit?.issues || []) {
       if (iss.severity === 'danger' || iss.type === 'price_spike') {
         urgentAlerts.push({ inv, iss });
-        if (urgentAlerts.length >= 3) break;
+        if (urgentAlerts.length >= 4) break;
       }
     }
-    if (urgentAlerts.length >= 3) break;
+    if (urgentAlerts.length >= 4) break;
   }
 
   const recent = invoices.slice(0, 5);
@@ -92,6 +123,25 @@ export function renderHomeView({ invoices, settings, updater, onNavigate, onOpen
             ${icon('plus')} يدوي
           </button>
         </div>
+      </section>
+
+      <!-- Quick Price Lookup Card -->
+      <section class="card price-lookup-card" aria-label="البحث السريع عن الأسعار">
+        <div class="row-between" style="margin-bottom:8px;">
+          <h2 class="section-title">${icon('search')} البحث السريع عن الأسعار</h2>
+          <span class="text-xs text-muted" id="price-lookup-count">الأحدث أولاً</span>
+        </div>
+        <div class="search-box">
+          ${icon('search')}
+          <input
+            type="search"
+            id="home-price-search"
+            class="input"
+            placeholder="ابحث باسم الصنف، الوحدة، أو المورد (مثال: أرز، زيت، سكر)..."
+            autocomplete="off"
+          />
+        </div>
+        <div id="home-price-results" class="price-results-list" aria-live="polite"></div>
       </section>
 
       <section class="kpi-grid" aria-label="ملخص التدقيق">
@@ -178,6 +228,33 @@ export function renderHomeView({ invoices, settings, updater, onNavigate, onOpen
       root.querySelectorAll('[data-open-invoice]').forEach((el) => {
         el.addEventListener('click', () => onOpenInvoice(el.dataset.openInvoice));
       });
+
+      // Instant Quick Price Lookup
+      const searchInput = root.querySelector('#home-price-search');
+      const resultsEl = root.querySelector('#home-price-results');
+      const countEl = root.querySelector('#price-lookup-count');
+
+      const updatePriceResults = () => {
+        const q = (searchInput?.value || '').trim();
+        if (!resultsEl || !countEl) return;
+        if (!q) {
+          resultsEl.innerHTML = '';
+          countEl.textContent = 'الأحدث أولاً';
+          return;
+        }
+        const rows = searchLatestPrices(invoices, q, { limit: 15 });
+        countEl.textContent = rows.length ? `${rows.length} صنف` : 'لا توجد نتائج';
+        if (rows.length === 0) {
+          resultsEl.innerHTML = `<div class="text-xs text-muted" style="padding:10px 4px;text-align:center;">لم يتم العثور على "${escapeHtml(q)}" في الفواتير المحفوظة.</div>`;
+          return;
+        }
+        resultsEl.innerHTML = rows.map(renderPriceResultCard).join('');
+        resultsEl.querySelectorAll('[data-open-invoice]').forEach((el) => {
+          el.addEventListener('click', () => onOpenInvoice(el.dataset.openInvoice));
+        });
+      };
+
+      searchInput?.addEventListener('input', updatePriceResults);
     },
   };
 }

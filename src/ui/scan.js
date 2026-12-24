@@ -1,5 +1,5 @@
-// Scan & Live Audit View — Camera/AI Vision, Smart Text Paste, Manual Entry, & Real-Time Reconciliation
-import { extractInvoice } from '../core/ai.js';
+// Scan & Live Audit View — Multi-Part Thermal Receipt Capture, AI Vision (404 fallback), Smart Text Paste, & Real-Time Price Alerts
+import { extractInvoice, extractMultiPartInvoice } from '../core/ai.js';
 import { auditInvoice } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
 import {
@@ -13,6 +13,8 @@ import {
   uid,
 } from '../core/utils.js';
 import { openDisputeModal, openImageLightbox, showToast } from './modals.js';
+
+const COMMON_UNITS = ['كيس', 'كرتون', 'شدة', 'حبة', 'جالون', 'علبة', 'درزن', 'تنكة', 'كيلو', 'لتر', 'باكت', 'ربطة'];
 
 const SAMPLE_TEXT = `المورد: مؤسسة البركة للجملة
 رقم الفاتورة: BRK-9021
@@ -40,6 +42,7 @@ export function createEmptyDraft(settings) {
     source: 'manual',
     imageUrl: '',
     imageBytes: 0,
+    imageParts: [], // [{ id, dataUrl, base64, mimeType, bytes, file }]
     aiSummary: '',
     items: [
       { name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' },
@@ -50,21 +53,52 @@ export function createEmptyDraft(settings) {
 export function renderScanView({ draft, mode = 'image', existingInvoices, suppliers, settings, onSave, onChangeMode, onResetDraft }) {
   let activeMode = mode;
   let aiBusy = false;
+  let aiProgressText = '';
   let aiError = '';
   let aiNotice = '';
   let rawText = '';
   let enhanceContrast = false;
-  let lastImageFile = null;
-  let base64Cache = draft.imageUrl ? draft.imageUrl.split(',')[1] || '' : '';
+
+  // Normalize imageParts if editing an older single-image invoice
+  if (!Array.isArray(draft.imageParts)) {
+    draft.imageParts = [];
+  }
+  if (draft.imageParts.length === 0 && draft.imageUrl) {
+    draft.imageParts.push({
+      id: uid('part'),
+      dataUrl: draft.imageUrl,
+      base64: draft.imageUrl.split(',')[1] || '',
+      mimeType: 'image/jpeg',
+      bytes: draft.imageBytes || 0,
+      file: null,
+    });
+  }
 
   const getAudit = () => auditInvoice(draft, existingInvoices, settings);
+
+  function renderPriceSpikeBannerHtml(lr, cur) {
+    const spikeThreshold = Math.max(1, toNumber(settings.priceSpikeThreshold, 10));
+    if (!lr || lr.priceChangePct === null || lr.priceChangePct < spikeThreshold) return '';
+    const isCritical = lr.priceChangePct >= Math.max(spikeThreshold * 2, 20);
+    const cls = isCritical ? 'danger' : 'warn';
+    return `
+      <div class="price-alert-pill ${cls}">
+        ${icon(isCritical ? 'alertOctagon' : 'trendingUp')}
+        <div class="price-alert-grid">
+          <span>السابق: <strong>${formatMoney(lr.lastPrice, cur)}</strong></span>
+          <span>الجديد: <strong>${formatMoney(toNumber(draft.items[lr.index]?.unitPrice), cur)}</strong></span>
+          <span>الزيادة: <strong>${formatMoney(lr.unitPriceDiff, cur, { signed: true })}</strong> (<span class="num" dir="ltr">+${lr.priceChangePct}%</span>)</span>
+        </div>
+      </div>
+    `;
+  }
 
   function renderScoreBarHtml(audit) {
     const cur = draft.currency || 'YER';
     const stCls = audit.status === 'discrepancy' ? 'danger' : audit.status === 'warning' ? 'warn' : 'ok';
     const stLabel =
       audit.status === 'discrepancy'
-        ? `${audit.dangerCount} فرق حسابي مكتشف`
+        ? `${audit.dangerCount} تنبيه/فرق مكتشف`
         : audit.status === 'warning'
           ? `${audit.warnCount} تنبيه للمراجعة`
           : 'الفاتورة مطابقة حسابياً';
@@ -78,7 +112,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
             <div class="text-xs text-muted">${
               audit.issues.length
                 ? escapeHtml(audit.issues[0].title)
-                : 'جميع الأسطر والضرائب متوافقة تماماً'
+                : 'جميع الأسطر والضرائب والأسعار مطابقة تماماً'
             }</div>
           </div>
           ${
@@ -107,11 +141,11 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
           audit.issues.length > 0
             ? `<div class="stack-sm mt-2">
                 ${audit.issues
-                  .slice(0, 4)
+                  .slice(0, 6)
                   .map(
                     (iss) => `
                   <div class="alert-item ${iss.severity === 'danger' ? 'danger' : 'warn'}" style="padding:8px 10px;">
-                    ${icon(iss.severity === 'danger' ? 'alertOctagon' : 'alertTriangle')}
+                    ${icon(iss.severity === 'danger' ? 'alertOctagon' : iss.type === 'price_spike' ? 'trendingUp' : 'alertTriangle')}
                     <div>
                       <div class="alert-title text-xs">${escapeHtml(iss.title)}</div>
                       <div class="alert-desc">${escapeHtml(iss.detail)}</div>
@@ -119,7 +153,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
                   </div>`
                   )
                   .join('')}
-                ${audit.issues.length > 4 ? `<div class="text-xs text-muted">+ ${audit.issues.length - 4} تنبيهات إضافية بعد الحفظ</div>` : ''}
+                ${audit.issues.length > 6 ? `<div class="text-xs text-muted">+ ${audit.issues.length - 6} تنبيهات إضافية بعد الحفظ</div>` : ''}
               </div>`
             : ''
         }
@@ -132,7 +166,6 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
     const cardCls = lineResult?.hasError ? 'has-error' : lineResult?.hasWarn ? 'has-warn' : '';
     const expected = lineResult?.expectedLine ?? toNumber(item.qty) * toNumber(item.unitPrice) - toNumber(item.discount);
     const hasDiff = lineResult && Math.abs(lineResult.lineDiff) > (settings.roundingTolerance || 5);
-    const hasSpike = lineResult && lineResult.priceChangePct !== null && lineResult.priceChangePct >= (settings.priceSpikeThreshold || 10);
 
     return `
       <div class="line-item-card ${cardCls}" data-line-idx="${idx}">
@@ -149,44 +182,124 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
             ${icon('trash')}
           </button>
         </div>
-        <div class="form-grid-3">
+        <div class="form-grid-4">
           <div class="field">
             <label>الكمية</label>
             <input type="number" step="any" inputmode="decimal" class="input" data-field="qty" value="${escapeHtml(item.qty)}" />
+          </div>
+          <div class="field">
+            <label>الوحدة</label>
+            <input type="text" list="units-list" class="input" data-field="unit" placeholder="حبة" value="${escapeHtml(item.unit || 'وحدة')}" />
           </div>
           <div class="field">
             <label>سعر الوحدة</label>
             <input type="number" step="any" inputmode="decimal" class="input" data-field="unitPrice" placeholder="0" value="${escapeHtml(item.unitPrice)}" />
           </div>
           <div class="field">
-            <label>المسجل بالسطر</label>
+            <label>المسجل</label>
             <input type="number" step="any" inputmode="decimal" class="input" data-field="lineTotal" placeholder="${Math.round(expected)}" value="${escapeHtml(item.lineTotal)}" />
           </div>
         </div>
-        <div class="line-item-hint ${hasDiff ? 'danger' : hasSpike ? 'warn' : 'ok'}">
+        <div class="line-spike-slot">${renderPriceSpikeBannerHtml(lineResult, cur)}</div>
+        <div class="line-item-hint ${hasDiff ? 'danger' : 'ok'}">
           <span>المحسوب: ${formatMoney(expected, cur)}</span>
-          ${
-            hasDiff
-              ? `<span>فرق ${formatMoney(lineResult.lineDiff, cur, { signed: true })}</span>`
-              : hasSpike
-                ? `<span>+${lineResult.priceChangePct}% عن آخر شراء (${formatMoney(lineResult.lastPrice, cur)})</span>`
-                : `<span>مطابق</span>`
-          }
+          ${hasDiff ? `<span>فرق ${formatMoney(lineResult.lineDiff, cur, { signed: true })}</span>` : `<span>مطابق حسابياً</span>`}
         </div>
       </div>
+    `;
+  }
+
+  function renderCaptureSectionHtml() {
+    const parts = draft.imageParts || [];
+    const totalBytes = parts.reduce((sum, p) => sum + (p.bytes || 0), 0);
+
+    if (parts.length === 0) {
+      return `
+        <div class="capture-zone">
+          <div class="capture-icon">${icon('camera')}</div>
+          <div>
+            <div class="fw-bold">صوّر فاتورة المشتريات (أو الجزء الأول من فاتورة حرارية طويلة)</div>
+            <div class="text-xs text-muted mt-1">يمكنك إضافة عدة أجزاء متتالية لنفس الفاتورة ليتم دمجها وحذف البنود المكررة تلقائياً عند الحواف</div>
+          </div>
+          <div class="row wrap" style="justify-content:center;">
+            <label class="btn btn-primary" for="input-camera">
+              ${icon('camera')} فتح الكاميرا
+            </label>
+            <label class="btn btn-secondary" for="input-gallery">
+              ${icon('image')} اختيار صورة
+            </label>
+          </div>
+          <input id="input-camera" type="file" accept="image/*" capture="environment" class="sr-only" />
+          <input id="input-gallery" type="file" accept="image/*" multiple class="sr-only" />
+        </div>
+      `;
+    }
+
+    return `
+      <div class="row-between wrap">
+        <span class="badge badge-info">${icon('image')} أجزاء الفاتورة: <span class="num">${parts.length}</span></span>
+        <span class="text-xs text-muted">الإجمالي المضغوط: <strong class="num">${formatBytes(totalBytes)}</strong></span>
+      </div>
+
+      <div class="parts-grid">
+        ${parts
+          .map(
+            (part, idx) => `
+          <div class="part-card">
+            <img src="${part.dataUrl}" alt="جزء ${idx + 1} من الفاتورة" data-zoom-part="${idx}" />
+            <span class="part-label">جزء <span class="num">${idx + 1}</span></span>
+            <div class="part-actions">
+              <button type="button" class="icon-btn" data-zoom-part="${idx}" aria-label="تكبير جزء ${idx + 1}">${icon('search')}</button>
+              <button type="button" class="icon-btn" data-remove-part="${idx}" aria-label="حذف جزء ${idx + 1}">${icon('close')}</button>
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>
+
+      <div class="form-grid-2">
+        <label class="btn btn-soft" for="input-add-part-cam" style="cursor:pointer;">
+          ${icon('camera')} + إضافة جزء آخر للفاتورة
+        </label>
+        <label class="btn btn-secondary" for="input-add-part-gal" style="cursor:pointer;">
+          ${icon('image')} رفع أجزاء من المعرض
+        </label>
+        <input id="input-add-part-cam" type="file" accept="image/*" capture="environment" class="sr-only" />
+        <input id="input-add-part-gal" type="file" accept="image/*" multiple class="sr-only" />
+      </div>
+
+      <label class="row text-xs text-muted" style="gap:6px;cursor:pointer;">
+        <input type="checkbox" id="chk-enhance" ${enhanceContrast ? 'checked' : ''} />
+        <span>تحسين التباين للفواتير الحرارية الباهتة</span>
+      </label>
+
+      <button type="button" class="btn btn-primary btn-block" id="btn-run-ai-image" ${aiBusy ? 'disabled' : ''}>
+        ${
+          aiBusy
+            ? `<span class="spinner"></span> ${escapeHtml(aiProgressText || 'جاري التحليل بالذكاء الاصطناعي...')}`
+            : `${icon('sparkles')} ${
+                parts.length > 1
+                  ? `تحليل ودمج ${parts.length} أجزاء بـ Gemini AI`
+                  : 'استخراج البيانات والتدقيق بـ Gemini AI'
+              }`
+        }
+      </button>
     `;
   }
 
   function buildHtml() {
     const audit = getAudit();
     const datalistOpts = suppliers.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('');
+    const unitOpts = COMMON_UNITS.map((u) => `<option value="${u}"></option>`).join('');
 
     return `
       <div class="stack view-enter" id="scan-root">
+        <datalist id="units-list">${unitOpts}</datalist>
+
         <div class="row-between">
           <div>
             <h2 class="section-title" style="font-size:1.08rem;">${draft.isEditing ? 'تعديل وتدقيق فاتورة' : 'تدقيق فاتورة جديدة'}</h2>
-            <p class="text-xs text-muted" style="margin:2px 0 0;">يتحقق المحرك المحلي فوراً من كل رقم وضريبة وتغير سعر أثناء الإدخال.</p>
+            <p class="text-xs text-muted" style="margin:2px 0 0;">يتحقق المحرك المحلي فوراً من كل رقم وضريبة وأي ارتفاع في السعر لنفس الصنف والوحدة.</p>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-draft">
             ${icon('refresh')} تفريغ
@@ -212,48 +325,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
 
         ${
           activeMode === 'image' && !draft.isEditing
-            ? `
-          <section class="card stack-sm">
-            ${
-              draft.imageUrl
-                ? `
-              <div class="capture-preview">
-                <img src="${draft.imageUrl}" alt="معاينة الفاتورة" id="preview-img" />
-                <div class="capture-preview-actions">
-                  <button type="button" class="icon-btn" id="btn-zoom-img" aria-label="تكبير">${icon('search')}</button>
-                  <button type="button" class="icon-btn" id="btn-clear-img" aria-label="إزالة الصورة">${icon('close')}</button>
-                </div>
-              </div>
-              <div class="row-between wrap text-xs text-muted">
-                <span>حجم الصورة المضغوطة: <strong class="num">${formatBytes(draft.imageBytes)}</strong></span>
-                <label class="row" style="gap:6px;cursor:pointer;">
-                  <input type="checkbox" id="chk-enhance" ${enhanceContrast ? 'checked' : ''} />
-                  <span>تحسين التباين للفواتير الباهتة</span>
-                </label>
-              </div>
-              <button type="button" class="btn btn-primary btn-block" id="btn-run-ai-image" ${aiBusy ? 'disabled' : ''}>
-                ${aiBusy ? '<span class="spinner"></span> جاري التحليل بالذكاء الاصطناعي...' : `${icon('sparkles')} استخراج البيانات والتدقيق بـ Gemini AI`}
-              </button>`
-                : `
-              <div class="capture-zone">
-                <div class="capture-icon">${icon('camera')}</div>
-                <div>
-                  <div class="fw-bold">صوّر فاتورة المشتريات أو اخترها من المعرض</div>
-                  <div class="text-xs text-muted mt-1">تُضغط الصورة تلقائياً لتوفير المساحة والبيانات على أندرويد</div>
-                </div>
-                <div class="row wrap" style="justify-content:center;">
-                  <label class="btn btn-primary" for="input-camera">
-                    ${icon('camera')} فتح الكاميرا
-                  </label>
-                  <label class="btn btn-secondary" for="input-gallery">
-                    ${icon('image')} اختيار صورة
-                  </label>
-                </div>
-                <input id="input-camera" type="file" accept="image/*" capture="environment" class="sr-only" />
-                <input id="input-gallery" type="file" accept="image/*" class="sr-only" />
-              </div>`
-            }
-          </section>`
+            ? `<section class="card stack-sm">${renderCaptureSectionHtml()}</section>`
             : ''
         }
 
@@ -277,10 +349,14 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
             : ''
         }
 
-        ${aiBusy ? `<div class="ai-progress"><span class="spinner"></span><span>جاري قراءة الفاتورة واستخراج الأرقام بدقة...</span></div>` : ''}
-        ${aiError ? `<div class="alert-item warn">${icon('alertTriangle')}<div><div class="alert-title">تنبيه الاستخراج</div><div class="alert-desc">${escapeHtml(aiError)}</div></div></div>` : ''}
+        ${aiBusy ? `<div class="ai-progress"><span class="spinner"></span><span>${escapeHtml(aiProgressText || 'جاري قراءة الفاتورة واستخراج الأرقام بدقة...')}</span></div>` : ''}
+        ${
+          aiError
+            ? `<div class="alert-item danger">${icon('alertOctagon')}<div><div class="alert-title">تفاصيل خطأ الاستخراج</div><div class="alert-desc" style="white-space:pre-wrap;direction:auto;word-break:break-word;">${escapeHtml(aiError)}</div></div></div>`
+            : ''
+        }
         ${aiNotice ? `<div class="alert-item info">${icon('info')}<div><div class="alert-title">ملاحظة المحلل</div><div class="alert-desc">${escapeHtml(aiNotice)}</div></div></div>` : ''}
-        ${draft.aiSummary ? `<div class="alert-item ok">${icon('sparkles')}<div><div class="alert-title">ملخص الاستخراج</div><div class="alert-desc">${escapeHtml(draft.aiSummary)}</div></div></div>` : ''}
+        ${draft.aiSummary ? `<div class="alert-item ok">${icon('sparkles')}<div><div class="alert-title">ملخص الاستخراج والدمج</div><div class="alert-desc">${escapeHtml(draft.aiSummary)}</div></div></div>` : ''}
 
         <!-- Header Fields -->
         <section class="card stack-sm">
@@ -366,13 +442,27 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
     `;
   }
 
+  function syncDraftPrimaryImage() {
+    if (draft.imageParts.length > 0) {
+      draft.imageUrl = draft.imageParts[0].dataUrl;
+      draft.imageBytes = draft.imageParts.reduce((s, p) => s + (p.bytes || 0), 0);
+    } else {
+      draft.imageUrl = '';
+      draft.imageBytes = 0;
+    }
+  }
+
   function refreshLiveAuditOnly(root) {
     const audit = getAudit();
+    const cur = draft.currency || 'YER';
     const slot = root.querySelector('#live-audit-slot');
     if (slot) {
       slot.innerHTML = renderScoreBarHtml(audit);
       slot.querySelector('#btn-live-dispute')?.addEventListener('click', () => {
-        openDisputeModal({ ...draft, statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : audit.computedTotal, audit }, settings);
+        openDisputeModal(
+          { ...draft, statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : audit.computedTotal, audit },
+          settings
+        );
       });
     }
     const itemsContainer = root.querySelector('#lines-container');
@@ -383,21 +473,19 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
         const lr = audit.lineResults[idx];
         card.classList.toggle('has-error', Boolean(lr?.hasError));
         card.classList.toggle('has-warn', Boolean(!lr?.hasError && lr?.hasWarn));
+
+        const spikeSlot = card.querySelector('.line-spike-slot');
+        if (spikeSlot) {
+          spikeSlot.innerHTML = renderPriceSpikeBannerHtml(lr, cur);
+        }
+
         const hint = card.querySelector('.line-item-hint');
         if (hint) {
-          const cur = draft.currency || 'YER';
           const hasDiff = lr && Math.abs(lr.lineDiff) > (settings.roundingTolerance || 5);
-          const hasSpike = lr && lr.priceChangePct !== null && lr.priceChangePct >= (settings.priceSpikeThreshold || 10);
-          hint.className = `line-item-hint ${hasDiff ? 'danger' : hasSpike ? 'warn' : 'ok'}`;
+          hint.className = `line-item-hint ${hasDiff ? 'danger' : 'ok'}`;
           hint.innerHTML = `
             <span>المحسوب: ${formatMoney(lr?.expectedLine ?? 0, cur)}</span>
-            ${
-              hasDiff
-                ? `<span>فرق ${formatMoney(lr.lineDiff, cur, { signed: true })}</span>`
-                : hasSpike
-                  ? `<span>+${lr.priceChangePct}% عن آخر شراء (${formatMoney(lr.lastPrice, cur)})</span>`
-                  : `<span>مطابق</span>`
-            }
+            ${hasDiff ? `<span>فرق ${formatMoney(lr.lineDiff, cur, { signed: true })}</span>` : `<span>مطابق حسابياً</span>`}
           `;
         }
         const ltInput = card.querySelector('[data-field="lineTotal"]');
@@ -428,7 +516,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
   }
 
   function rerender(root) {
-    const parent = root.parentElement;
+    const parent = root?.parentElement;
     if (!parent) return;
     parent.innerHTML = buildHtml();
     bind(parent);
@@ -449,63 +537,126 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
       onResetDraft?.();
     });
 
-    // Camera / gallery file pickers
-    const handleFile = async (file) => {
-      if (!file) return;
-      lastImageFile = file;
+    // Multi-part camera / gallery file pickers
+    const handleFiles = async (fileList) => {
+      const files = Array.from(fileList || []).filter(Boolean);
+      if (files.length === 0) return;
+      aiError = '';
+      aiNotice = '';
       try {
-        const res = await compressInvoiceImage(file, { enhanceContrast });
-        draft.imageUrl = res.dataUrl;
-        draft.imageBytes = res.bytes;
-        base64Cache = res.base64;
-        aiError = '';
-        aiNotice = '';
+        for (const file of files) {
+          const res = await compressInvoiceImage(file, { enhanceContrast });
+          draft.imageParts.push({
+            id: uid('part'),
+            dataUrl: res.dataUrl,
+            base64: res.base64,
+            mimeType: res.mimeType,
+            bytes: res.bytes,
+            file,
+          });
+        }
+        syncDraftPrimaryImage();
         rerender(root.querySelector('#scan-root'));
-        showToast('تم ضغط الصورة بنجاح وجاهزة للتحليل', 'ok');
+        showToast(
+          draft.imageParts.length > 1
+            ? `تمت إضافة الصورة (إجمالي الأجزاء: ${draft.imageParts.length})`
+            : 'تم ضغط الصورة بنجاح وجاهزة للتحليل',
+          'ok'
+        );
       } catch (err) {
         showToast(err.message || 'تعذر تحميل الصورة', 'danger');
       }
     };
 
-    root.querySelector('#input-camera')?.addEventListener('change', (e) => handleFile(e.target.files?.[0]));
-    root.querySelector('#input-gallery')?.addEventListener('change', (e) => handleFile(e.target.files?.[0]));
-    root.querySelector('#chk-enhance')?.addEventListener('change', async (e) => {
-      enhanceContrast = e.target.checked;
-      if (lastImageFile) {
-        const res = await compressInvoiceImage(lastImageFile, { enhanceContrast });
-        draft.imageUrl = res.dataUrl;
-        draft.imageBytes = res.bytes;
-        base64Cache = res.base64;
-        rerender(root.querySelector('#scan-root'));
-      }
+    root.querySelector('#input-camera')?.addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
     });
-    root.querySelector('#btn-clear-img')?.addEventListener('click', () => {
-      draft.imageUrl = '';
-      draft.imageBytes = 0;
-      base64Cache = '';
-      lastImageFile = null;
-      rerender(root.querySelector('#scan-root'));
+    root.querySelector('#input-gallery')?.addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
     });
-    root.querySelector('#btn-zoom-img')?.addEventListener('click', () => {
-      if (draft.imageUrl) openImageLightbox(draft.imageUrl);
+    root.querySelector('#input-add-part-cam')?.addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
+    });
+    root.querySelector('#input-add-part-gal')?.addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
     });
 
-    // Run AI Vision extraction
+    root.querySelector('#chk-enhance')?.addEventListener('change', async (e) => {
+      enhanceContrast = e.target.checked;
+      for (const part of draft.imageParts) {
+        if (!part.file) continue;
+        const res = await compressInvoiceImage(part.file, { enhanceContrast });
+        part.dataUrl = res.dataUrl;
+        part.base64 = res.base64;
+        part.bytes = res.bytes;
+      }
+      syncDraftPrimaryImage();
+      rerender(root.querySelector('#scan-root'));
+    });
+
+    root.querySelectorAll('[data-remove-part]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.removePart);
+        draft.imageParts.splice(idx, 1);
+        syncDraftPrimaryImage();
+        rerender(root.querySelector('#scan-root'));
+      });
+    });
+
+    root.querySelectorAll('[data-zoom-part]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.dataset.zoomPart);
+        const part = draft.imageParts[idx];
+        if (part?.dataUrl) openImageLightbox(part.dataUrl, `جزء ${idx + 1} من الفاتورة`);
+      });
+    });
+
+    // Run Multi-Part AI Vision extraction
     root.querySelector('#btn-run-ai-image')?.addEventListener('click', async () => {
-      if (!base64Cache) return;
+      if (!draft.imageParts.length) return;
       aiBusy = true;
       aiError = '';
       aiNotice = '';
+      aiProgressText =
+        draft.imageParts.length > 1
+          ? `جاري تحليل الجزء 1 من ${draft.imageParts.length}...`
+          : 'جاري التحليل عبر Gemini API...';
       rerender(root.querySelector('#scan-root'));
-      const res = await extractInvoice({
-        imageBase64: base64Cache,
-        mimeType: 'image/jpeg',
+
+      const res = await extractMultiPartInvoice({
+        parts: draft.imageParts,
         settings,
+        onProgress({ current, total }) {
+          aiProgressText =
+            total > 1
+              ? `جاري تحليل الجزء ${current} من ${total}...`
+              : 'جاري التحليل عبر Gemini API...';
+          const p = root.querySelector('.ai-progress span:last-child');
+          if (p) p.textContent = aiProgressText;
+        },
       });
+
       aiBusy = false;
+      aiProgressText = '';
+
       if (res.ok) {
         applyExtractedToDraft(res.invoice, res.source);
-        showToast('تم استخراج بيانات الفاتورة بنجاح', 'ok');
+        const modelInfo = res.models?.length ? ` (النموذج: ${res.models.join(' / ')})` : '';
+        if (res.removedDuplicatesCount > 0) {
+          aiNotice = `تم دمج ${res.partsCount} أجزاء وحذف ${res.removedDuplicatesCount} بند مكرر تلقائياً عند حواف التقاء الصور${modelInfo}.`;
+        } else if (res.models?.length) {
+          aiNotice = `تم الاستخراج بنجاح عبر ${res.models.join(' / ')}.`;
+        }
+        showToast(
+          res.removedDuplicatesCount > 0
+            ? `تم الدمج وحذف ${res.removedDuplicatesCount} بند مكرر`
+            : `تم استخراج ${draft.items.length} بنود بنجاح`,
+          'ok'
+        );
       } else {
         aiError = res.error;
       }
@@ -531,9 +682,11 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
       aiBusy = true;
       aiError = '';
       aiNotice = '';
+      aiProgressText = 'جاري تحليل النص واستخراج البنود...';
       rerender(root.querySelector('#scan-root'));
       const res = await extractInvoice({ rawText: txt, settings });
       aiBusy = false;
+      aiProgressText = '';
       if (res.ok) {
         applyExtractedToDraft(res.invoice, res.source);
         if (res.fallbackNotice) aiNotice = res.fallbackNotice;
@@ -545,9 +698,9 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
     });
 
     // Header field bindings
-    const bindInput = (id, key, isNum = false) => {
+    const bindInput = (id, key) => {
       root.querySelector(`#${id}`)?.addEventListener('input', (e) => {
-        draft[key] = isNum ? e.target.value : e.target.value;
+        draft[key] = e.target.value;
         refreshLiveAuditOnly(root);
       });
     };
@@ -555,10 +708,10 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
     bindInput('f-inv-num', 'invoiceNumber');
     bindInput('f-date', 'date');
     bindInput('f-currency', 'currency');
-    bindInput('f-discount', 'discount', true);
-    bindInput('f-tax-rate', 'taxRate', true);
-    bindInput('f-stated-tax', 'statedTax', true);
-    bindInput('f-stated-total', 'statedTotal', true);
+    bindInput('f-discount', 'discount');
+    bindInput('f-tax-rate', 'taxRate');
+    bindInput('f-stated-tax', 'statedTax');
+    bindInput('f-stated-total', 'statedTotal');
     bindInput('f-notes', 'notes');
 
     root.querySelector('#f-tax-inc')?.addEventListener('change', (e) => {
@@ -597,7 +750,10 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
 
     root.querySelector('#btn-live-dispute')?.addEventListener('click', () => {
       const audit = getAudit();
-      openDisputeModal({ ...draft, statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : audit.computedTotal, audit }, settings);
+      openDisputeModal(
+        { ...draft, statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : audit.computedTotal, audit },
+        settings
+      );
     });
 
     // Save invoice
@@ -606,7 +762,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
         .map((it) => ({
           name: String(it.name || '').trim(),
           qty: toNumber(it.qty, 0),
-          unit: String(it.unit || 'وحدة').trim(),
+          unit: String(it.unit || 'وحدة').trim() || 'وحدة',
           unitPrice: toNumber(it.unitPrice, 0),
           discount: Math.max(0, toNumber(it.discount, 0)),
           lineTotal: it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined ? toNumber(it.lineTotal) : '',
@@ -633,8 +789,11 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
         statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : undefined,
         notes: draft.notes.trim(),
         source: draft.source || 'manual',
-        imageUrl: draft.imageUrl || '',
-        imageBytes: draft.imageBytes || 0,
+        imageUrl: draft.imageParts[0]?.dataUrl || draft.imageUrl || '',
+        imageBytes: draft.imageParts.reduce((s, p) => s + (p.bytes || 0), 0) || draft.imageBytes || 0,
+        imagePartsCount: draft.imageParts.length || (draft.imageUrl ? 1 : 0),
+        // Persist extra parts' dataUrls cleanly (stripped of non-serializable File object)
+        extraImages: draft.imageParts.slice(1).map((p) => p.dataUrl),
         items: cleanItems,
       };
 
