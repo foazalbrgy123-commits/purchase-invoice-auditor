@@ -130,7 +130,7 @@ function getShellHtml() {
           </div>
         </div>
         <div class="header-actions">
-          <button type="button" class="icon-btn" id="hdr-search-btn" title="البحث السريع عن الأسعار" aria-label="البحث السريع">
+          <button type="button" class="icon-btn icon-btn-search" id="hdr-search-btn" title="البحث السريع عن الأسعار" aria-label="البحث السريع عن الأسعار">
             ${icon('search')}
           </button>
           <button type="button" class="icon-btn" id="hdr-bell-btn" title="التنبيهات غير المعالجة" aria-label="جرس التنبيهات">

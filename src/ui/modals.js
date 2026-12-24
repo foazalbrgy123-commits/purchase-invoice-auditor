@@ -1,6 +1,13 @@
 // Modals, Toast, Invoice Detail / Print Report, WhatsApp Dispute Sheet, & Lightbox
 import { searchLatestPrices } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
+import {
+  buildThermalReceiptHtml,
+  canSharePdfFile,
+  downloadPdfBlob,
+  generateInvoicePdfBlob,
+  printThermalReceipt,
+} from '../core/printer.js';
 import { buildSupplierDisputeMessage, getUnresolvedAlerts } from '../core/suppliers.js';
 import {
   buildDisputeMessage,
@@ -273,16 +280,27 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
         </div>
       ` : ''}
 
+      <!-- Quick Print & PDF Export Actions -->
+      <div class="no-print form-grid-2">
+        <button type="button" class="btn btn-secondary" id="btn-detail-thermal">
+          ${icon('printer')} طباعة حرارية
+        </button>
+        <button type="button" class="btn btn-soft" id="btn-detail-pdf">
+          ${icon('download')} تصدير PDF
+        </button>
+      </div>
+
       ${invoice.notes ? `<div class="card-subtle text-sm"><strong>ملاحظات:</strong> ${escapeHtml(invoice.notes)}</div>` : ''}
     </div>
   `;
 
   const footerHtml = `
-    ${a.status !== 'verified' ? `<button type="button" class="btn btn-whatsapp flex-1" id="btn-detail-dispute">${icon('whatsapp')} مخاطبة المورد</button>` : ''}
-    <button type="button" class="btn btn-primary" id="btn-detail-edit">${icon('edit')} تعديل</button>
-    <button type="button" class="btn btn-secondary" id="btn-detail-print" aria-label="طباعة">${icon('printer')}</button>
-    <button type="button" class="btn btn-secondary" id="btn-detail-dup" aria-label="تكرار" title="نسخ كفاتورة جديدة">${icon('copy')}</button>
-    <button type="button" class="btn btn-danger" id="btn-detail-delete" aria-label="حذف">${icon('trash')}</button>
+    <div style="display:flex;align-items:center;gap:6px;width:100%;">
+      ${a.status !== 'verified' ? `<button type="button" class="btn btn-whatsapp flex-1" id="btn-detail-dispute" style="padding:0 10px;font-size:0.82rem;min-width:0;">${icon('whatsapp')} مخاطبة المورد</button>` : ''}
+      <button type="button" class="btn btn-primary ${a.status === 'verified' ? 'flex-1' : ''}" id="btn-detail-edit" style="padding:0 12px;font-size:0.82rem;">${icon('edit')} تعديل</button>
+      <button type="button" class="btn btn-secondary" id="btn-detail-dup" style="width:42px;padding:0;flex-shrink:0;" aria-label="تكرار" title="نسخ كفاتورة جديدة">${icon('copy')}</button>
+      <button type="button" class="btn btn-danger" id="btn-detail-delete" style="width:42px;padding:0;flex-shrink:0;" aria-label="حذف" title="حذف">${icon('trash')}</button>
+    </div>
   `;
 
   openModal({
@@ -304,15 +322,18 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           }
         });
       });
+      root.querySelector('#btn-detail-thermal')?.addEventListener('click', () => {
+        openThermalPrintModal(invoice, settings);
+      });
+      root.querySelector('#btn-detail-pdf')?.addEventListener('click', () => {
+        openPdfExportModal(invoice, settings);
+      });
       root.querySelector('#btn-detail-dispute')?.addEventListener('click', () => {
         openDisputeModal(invoice, settings);
       });
       root.querySelector('#btn-detail-edit')?.addEventListener('click', () => {
         closeModal();
         onEdit?.(invoice);
-      });
-      root.querySelector('#btn-detail-print')?.addEventListener('click', () => {
-        window.print();
       });
       root.querySelector('#btn-detail-dup')?.addEventListener('click', () => {
         closeModal();
@@ -324,6 +345,141 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           onDelete?.(invoice.id);
         }
       });
+    },
+  });
+}
+
+export function openThermalPrintModal(invoice, settings) {
+  let widthMm = '80';
+
+  const renderPreview = () => buildThermalReceiptHtml(invoice, settings, widthMm);
+
+  openModal({
+    title: 'معاينة الطباعة الحرارية',
+    bodyHtml: `
+      <div class="stack-sm">
+        <div class="segmented segmented-2" role="tablist" aria-label="عرض الورق الحراري">
+          <button type="button" class="seg-btn active" data-th-width="80" role="tab">ورق 80mm (قياسي)</button>
+          <button type="button" class="seg-btn" data-th-width="58" role="tab">ورق 58mm (صغير)</button>
+        </div>
+        <div class="thermal-preview-stage" id="thermal-preview-stage">
+          ${renderPreview()}
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-primary flex-1" id="btn-do-thermal-print">
+        ${icon('printer')} طباعة الآن (<span id="th-width-label">80mm</span>)
+      </button>
+      <button type="button" class="btn btn-secondary" data-modal-close>إغلاق</button>
+    `,
+    onMount(root) {
+      const stage = root.querySelector('#thermal-preview-stage');
+      const label = root.querySelector('#th-width-label');
+      root.querySelectorAll('[data-th-width]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          widthMm = btn.dataset.thWidth;
+          root.querySelectorAll('[data-th-width]').forEach((b) => b.classList.toggle('active', b === btn));
+          if (stage) stage.innerHTML = renderPreview();
+          if (label) label.textContent = `${widthMm}mm`;
+        });
+      });
+      root.querySelector('#btn-do-thermal-print')?.addEventListener('click', () => {
+        printThermalReceipt(invoice, settings, widthMm);
+      });
+    },
+  });
+}
+
+export function openPdfExportModal(invoice, settings) {
+  let generated = null;
+
+  openModal({
+    title: 'تصدير تقرير PDF (A4 عربي)',
+    bodyHtml: `
+      <div class="stack-sm" id="pdf-export-state">
+        <div class="ai-progress">
+          <span class="spinner"></span>
+          <span>جاري تجهيز ملف PDF احترافي بمقاس A4 عربي...</span>
+        </div>
+        <p class="text-xs text-muted" style="margin:0;text-align:center;">
+          يتضمن كامل بيانات الفاتورة وجدول البنود وتنبيهات ارتفاع الأسعار والفروقات.
+        </p>
+      </div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-secondary btn-block" data-modal-close>إغلاق</button>`,
+    async onMount(root) {
+      const stateEl = root.querySelector('#pdf-export-state');
+      const footerEl = root.querySelector('.modal-footer');
+      try {
+        generated = await generateInvoicePdfBlob(invoice, settings);
+        const canShare = canSharePdfFile(generated.file);
+        const kb = (generated.blob.size / 1024).toFixed(0);
+
+        if (stateEl) {
+          stateEl.innerHTML = `
+            <div class="alert-item ok">
+              ${icon('checkCircle')}
+              <div>
+                <div class="alert-title">ملف PDF جاهز للتنزيل والمشاركة</div>
+                <div class="alert-desc" style="word-break:break-word;">
+                  ${escapeHtml(generated.filename)} • الحجم: <span class="num">${kb} KB</span> • مقاس A4 عربي (RTL)
+                </div>
+              </div>
+            </div>
+            <div class="card-subtle text-xs text-muted" style="line-height:1.6;">
+              يشمل التقرير شعار <strong>تموينات التعاون</strong>، بيانات المورد والفاتورة، مطابقة الإجماليات، جدول البنود الكامل، وجميع تنبيهات الأسعار والفروقات بألوان التطبيق.
+            </div>
+          `;
+        }
+
+        if (footerEl) {
+          footerEl.innerHTML = `
+            <button type="button" class="btn btn-primary flex-1" id="btn-pdf-download">
+              ${icon('download')} تنزيل PDF
+            </button>
+            ${
+              canShare
+                ? `<button type="button" class="btn btn-whatsapp flex-1" id="btn-pdf-share">
+                    ${icon('share')} مشاركة من الجوال
+                  </button>`
+                : ''
+            }
+            <button type="button" class="btn btn-secondary" data-modal-close>إغلاق</button>
+          `;
+
+          footerEl.querySelector('#btn-pdf-download')?.addEventListener('click', () => {
+            downloadPdfBlob(generated.blob, generated.filename);
+            showToast('تم تنزيل ملف PDF بنجاح', 'ok');
+          });
+          footerEl.querySelector('#btn-pdf-share')?.addEventListener('click', async () => {
+            try {
+              await navigator.share({
+                title: `تقرير تدقيق — ${invoice.supplierName || ''}`,
+                text: `تقرير تدقيق فاتورة مشتريات #${invoice.invoiceNumber || ''}`,
+                files: [generated.file],
+              });
+            } catch (err) {
+              if (err?.name !== 'AbortError') {
+                downloadPdfBlob(generated.blob, generated.filename);
+                showToast('تعذرت المشاركة المباشرة — تم تنزيل الملف بدلاً من ذلك', 'warn');
+              }
+            }
+          });
+        }
+      } catch (err) {
+        if (stateEl) {
+          stateEl.innerHTML = `
+            <div class="alert-item danger">
+              ${icon('alertOctagon')}
+              <div>
+                <div class="alert-title">تعذر إنشاء ملف PDF</div>
+                <div class="alert-desc">${escapeHtml(err?.message || 'حدث خطأ غير متوقع.')}</div>
+              </div>
+            </div>
+          `;
+        }
+      }
     },
   });
 }

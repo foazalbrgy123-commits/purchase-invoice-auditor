@@ -1,6 +1,5 @@
-// Home Overview View — Accounting App Style:
-// 2x3 Green/Orange Shortcut Grid, Instant Quick Price Lookup, & 2-Column Supplier Cards Grid
-import { searchLatestPrices } from '../core/auditor.js';
+// Home Overview View — Clean Accounting App Style:
+// 2x3 Green/Orange Shortcut Grid + 2-Column Supplier Cards Grid directly beneath
 import { icon } from '../core/icons.js';
 import { buildSupplierGroups } from '../core/suppliers.js';
 import {
@@ -56,37 +55,6 @@ export function renderInvoiceRow(inv) {
   `;
 }
 
-function renderPriceResultCard(row) {
-  const hasDelta = row.priceChangePct !== null && Math.abs(row.priceChangePct) >= 0.1;
-  const deltaCls = row.priceChangePct > 0 ? 'badge-danger' : 'badge-ok';
-
-  return `
-    <button type="button" class="price-result-item" data-open-invoice="${escapeHtml(row.invoiceId)}">
-      <div class="price-result-main">
-        <div class="row-between" style="align-items:flex-start;gap:8px;">
-          <strong class="price-item-name">${escapeHtml(row.name)}</strong>
-          <span class="price-item-value">${formatMoney(row.unitPrice, row.currency)} <span class="price-unit">/ ${escapeHtml(row.unit)}</span></span>
-        </div>
-        <div class="price-result-meta">
-          <span>${escapeHtml(row.supplierName)}</span>
-          ${row.invoiceNumber ? `• <span class="num">#${escapeHtml(row.invoiceNumber)}</span>` : ''}
-          • <span>${formatDateArabic(row.date)}</span>
-        </div>
-        ${
-          hasDelta
-            ? `<div class="mt-1">
-                <span class="badge ${deltaCls}">
-                  ${row.priceChangePct > 0 ? icon('trendingUp') : icon('checkCircle')}
-                  السابق ${formatMoney(row.prevPrice, row.currency)} (<span class="num" dir="ltr">${row.priceChangePct > 0 ? '+' : ''}${row.priceChangePct}%</span>)
-                </span>
-              </div>`
-            : ''
-        }
-      </div>
-    </button>
-  `;
-}
-
 function renderSupplierCard(sup, defaultCurrency) {
   const statusCls = sup.hasDanger ? 'danger' : sup.hasWarn ? 'warn' : 'ok';
   const alertCount = sup.unresolvedAlerts.length;
@@ -129,7 +97,6 @@ export function renderHomeView({
   settings,
   updater,
   onOpenSupplier,
-  onOpenInvoice,
   onOpenAlerts,
   onOpenQuickSearch,
   onApplyUpdate,
@@ -186,26 +153,7 @@ export function renderHomeView({
         </button>
       </section>
 
-      <!-- Instant Quick Price Lookup Bar -->
-      <section class="card price-lookup-card" aria-label="البحث السريع عن الأسعار">
-        <div class="row-between" style="margin-bottom:7px;">
-          <h2 class="section-title" style="font-size:0.88rem;">${icon('search')} البحث السريع عن الأسعار</h2>
-          <span class="text-xs text-muted" id="price-lookup-count">الأحدث أولاً</span>
-        </div>
-        <div class="search-box">
-          ${icon('search')}
-          <input
-            type="search"
-            id="home-price-search"
-            class="input"
-            placeholder="ابحث باسم الصنف، الوحدة، أو المورد..."
-            autocomplete="off"
-          />
-        </div>
-        <div id="home-price-results" class="price-results-list" aria-live="polite"></div>
-      </section>
-
-      <!-- 2-Column Supplier Cards Grid -->
+      <!-- 2-Column Supplier Cards Grid (directly below shortcuts) -->
       <section>
         <div class="section-head">
           <h2 class="section-title">${icon('store')} الموردين (<span class="num">${suppliers.length}</span>)</h2>
@@ -236,15 +184,7 @@ export function renderHomeView({
       root.querySelector('#sc-scan-ai')?.addEventListener('click', () => onQuickCapture?.('image'));
       root.querySelector('#sc-manual')?.addEventListener('click', () => onQuickCapture?.('manual'));
       root.querySelector('#btn-empty-scan')?.addEventListener('click', () => onQuickCapture?.('image'));
-      root.querySelector('#sc-search')?.addEventListener('click', () => {
-        const input = root.querySelector('#home-price-search');
-        if (input) {
-          input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          setTimeout(() => input.focus(), 120);
-        } else {
-          onOpenQuickSearch?.();
-        }
-      });
+      root.querySelector('#sc-search')?.addEventListener('click', () => onOpenQuickSearch?.());
       root.querySelector('#sc-spikes')?.addEventListener('click', () => onOpenAlerts?.('price_spike'));
       root.querySelector('#sc-diffs')?.addEventListener('click', () => onOpenAlerts?.('discrepancy'));
       root.querySelector('#sc-excel')?.addEventListener('click', () => {
@@ -259,33 +199,6 @@ export function renderHomeView({
       root.querySelectorAll('[data-open-supplier]').forEach((card) => {
         card.addEventListener('click', () => onOpenSupplier?.(card.dataset.openSupplier));
       });
-
-      // Instant Quick Price Lookup on Home
-      const searchInput = root.querySelector('#home-price-search');
-      const resultsEl = root.querySelector('#home-price-results');
-      const countEl = root.querySelector('#price-lookup-count');
-
-      const updatePriceResults = () => {
-        const q = (searchInput?.value || '').trim();
-        if (!resultsEl || !countEl) return;
-        if (!q) {
-          resultsEl.innerHTML = '';
-          countEl.textContent = 'الأحدث أولاً';
-          return;
-        }
-        const rows = searchLatestPrices(invoices, q, { limit: 15 });
-        countEl.textContent = rows.length ? `${rows.length} صنف` : 'لا توجد نتائج';
-        if (rows.length === 0) {
-          resultsEl.innerHTML = `<div class="text-xs text-muted" style="padding:10px 4px;text-align:center;">لم يتم العثور على "${escapeHtml(q)}" في الفواتير المحفوظة.</div>`;
-          return;
-        }
-        resultsEl.innerHTML = rows.map(renderPriceResultCard).join('');
-        resultsEl.querySelectorAll('[data-open-invoice]').forEach((el) => {
-          el.addEventListener('click', () => onOpenInvoice(el.dataset.openInvoice));
-        });
-      };
-
-      searchInput?.addEventListener('input', updatePriceResults);
     },
   };
 }

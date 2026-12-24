@@ -2576,3 +2576,249 @@ img {
     display: none !important;
   }
 }
+
+/* ============================================================================
+   Prominent Header Search Button & Thermal Receipt Print (80mm / 58mm)
+   ============================================================================ */
+
+.icon-btn.icon-btn-search {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #f2741f 0%, #d45309 100%);
+  color: #ffffff;
+  border: 0;
+  box-shadow: 0 4px 12px rgba(212, 83, 9, 0.32);
+}
+
+.icon-btn.icon-btn-search:hover {
+  background: linear-gradient(145deg, #fb8332 0%, #dc5a0c 100%);
+  color: #ffffff;
+  filter: brightness(1.03);
+}
+
+.icon-btn.icon-btn-search svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 2.3;
+}
+
+/* Thermal Receipt Preview Stage inside Modal */
+.thermal-preview-stage {
+  background: #e9ece4;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 14px 8px;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+:root[data-theme='dark'] .thermal-preview-stage {
+  background: #0d1210;
+}
+
+.thermal-receipt {
+  background: #ffffff;
+  color: #000000;
+  font-family: 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+  padding: 10px 8px;
+  box-sizing: border-box;
+  line-height: 1.38;
+  border-radius: 2px;
+}
+
+.thermal-receipt.thermal-80 {
+  width: 76mm;
+  font-size: 11px;
+}
+
+.thermal-receipt.thermal-58 {
+  width: 54mm;
+  font-size: 9.5px;
+  padding: 8px 6px;
+}
+
+.th-header {
+  text-align: center;
+}
+
+.th-brand {
+  font-size: 1.18em;
+  font-weight: 700;
+  color: #000;
+}
+
+.th-sub {
+  font-size: 0.88em;
+  font-weight: 600;
+  color: #000;
+  margin-top: 2px;
+}
+
+.th-sep {
+  border-top: 1.5px dashed #000;
+  margin: 6px 0;
+}
+
+.th-meta,
+.th-totals {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.th-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.th-meta-row strong {
+  color: #000;
+}
+
+.th-grand {
+  font-size: 1.12em;
+  font-weight: 700;
+  border-top: 1px solid #000;
+  margin-top: 3px;
+  padding-top: 3px;
+}
+
+.th-diff {
+  font-weight: 700;
+}
+
+.th-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: #000;
+}
+
+.th-table th {
+  border-bottom: 1.5px solid #000;
+  padding: 3px 2px;
+  font-weight: 700;
+  font-size: 0.92em;
+  text-align: right;
+}
+
+.th-table td {
+  border-bottom: 1px dotted #444;
+  padding: 4px 2px;
+  vertical-align: top;
+}
+
+.th-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.th-col-name {
+  text-align: right;
+  word-break: break-word;
+}
+
+.th-col-qty {
+  text-align: center;
+  white-space: nowrap;
+  padding-inline: 3px;
+}
+
+.th-col-num {
+  text-align: left;
+  direction: ltr;
+  white-space: nowrap;
+}
+
+.th-unit {
+  font-size: 0.85em;
+  font-weight: 500;
+}
+
+.th-flag {
+  font-size: 0.82em;
+}
+
+.th-status-box {
+  text-align: center;
+  border: 1.5px solid #000;
+  padding: 5px 6px;
+  margin: 4px 0;
+  font-size: 1em;
+}
+
+.th-score {
+  font-size: 0.88em;
+  font-weight: 600;
+  margin-top: 1px;
+}
+
+.th-alerts-title {
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.th-alert-line {
+  font-size: 0.88em;
+  line-height: 1.35;
+  margin-bottom: 2px;
+}
+
+.th-footer {
+  text-align: center;
+  font-size: 0.82em;
+  color: #000;
+  line-height: 1.4;
+}
+
+/* Offscreen by default */
+.print-stage {
+  display: none;
+}
+
+/* Dedicated Thermal Print Mode */
+@media print {
+  body[data-print-mode^='thermal-'] #app,
+  body[data-print-mode^='thermal-'] .modal-backdrop,
+  body[data-print-mode^='thermal-'] .toast-container,
+  body[data-print-mode^='thermal-'] .fab-container,
+  body[data-print-mode^='thermal-'] .fab-backdrop {
+    display: none !important;
+  }
+
+  body[data-print-mode^='thermal-'] {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body[data-print-mode^='thermal-'] .print-stage {
+    display: block !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body[data-print-mode^='thermal-'] .thermal-receipt {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    border-radius: 0 !important;
+    color: #000000 !important;
+    background: #ffffff !important;
+  }
+
+  body[data-print-mode='thermal-80'] .thermal-receipt {
+    width: 76mm !important;
+    font-size: 10.5pt !important;
+  }
+
+  body[data-print-mode='thermal-58'] .thermal-receipt {
+    width: 54mm !important;
+    font-size: 8.5pt !important;
+  }
+}
