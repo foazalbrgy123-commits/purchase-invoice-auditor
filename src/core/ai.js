@@ -1,13 +1,16 @@
 // AI Vision & Smart Local Receipt Parsing Engine
 import { normalizeArabic, todayISO, toNumber } from './utils.js';
 
+export const GEMINI_MODELS_BASE =
+  'https://generativelanguage.googleapis.com/v1beta/models';
+
 export const GEMINI_PRIMARY_URL =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
 
 export const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
   'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-1.5-flash',
 ];
 
 const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. استخرج البيانات كما هي مطبوعة حرفياً دون تصحيح الأخطاء الحسابية للمورد.
@@ -30,10 +33,50 @@ const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. �
 }`;
 
 function getGeminiUrl(model) {
-  if (model === 'gemini-2.5-flash') {
+  if (model === 'gemini-3.5-flash-lite') {
     return GEMINI_PRIMARY_URL;
   }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  return `${GEMINI_MODELS_BASE}/${model}:generateContent`;
+}
+
+function scoreModelForInvoice(name) {
+  const n = name.toLowerCase();
+  if (/embed|tts|image|imagen|veo|audio|aqa|robotics|live|computer-use|bison|gecko/.test(n)) {
+    return -100;
+  }
+  let score = 0;
+  if (n.includes('gemini')) score += 50;
+  if (n.includes('flash')) score += 30;
+  if (n.includes('flash-lite')) score += 10;
+  if (n.includes('pro')) score += 15;
+  const verMatch = n.match(/gemini-(\d+(?:\.\d+)?)/);
+  if (verMatch) score += parseFloat(verMatch[1]) * 10;
+  if (n.includes('preview') || n.includes('exp')) score -= 5;
+  return score;
+}
+
+async function discoverAvailableModels(apiKey, alreadyTried) {
+  try {
+    const res = await fetch(GEMINI_MODELS_BASE, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    return models
+      .filter(
+        (m) =>
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent')
+      )
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((id) => id && !alreadyTried.has(id) && scoreModelForInvoice(id) > 0)
+      .sort((a, b) => scoreModelForInvoice(b) - scoreModelForInvoice(a))
+      .slice(0, 4);
+  } catch {
+    return [];
+  }
 }
 
 function extractGoogleErrorMessage(rawText) {
@@ -380,7 +423,8 @@ export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
 
 /**
  * Direct client-side Gemini API call with automatic HTTP 404 model fallback:
- * ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+ * 1) ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
+ * 2) If all return 404, auto-discovers working generateContent models via ListModels.
  */
 async function callDirectGeminiWithFallback({
   apiKey,
@@ -390,6 +434,7 @@ async function callDirectGeminiWithFallback({
   defaultCurrency,
   partIndex = null,
   totalParts = null,
+  preferredModel = '',
 }) {
   const partHint =
     partIndex && totalParts && totalParts > 1
@@ -400,9 +445,21 @@ async function callDirectGeminiWithFallback({
   if (rawText?.trim()) parts.push({ text: `نص الفاتورة:\n${rawText.trim()}` });
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
 
-  const attempts = [];
+  const queue = [];
+  if (preferredModel) queue.push(preferredModel);
+  for (const m of GEMINI_FALLBACK_MODELS) {
+    if (!queue.includes(m)) queue.push(m);
+  }
 
-  for (const model of GEMINI_FALLBACK_MODELS) {
+  const tried = new Set();
+  const attempts = [];
+  let discovered = false;
+
+  while (queue.length > 0) {
+    const model = queue.shift();
+    if (!model || tried.has(model)) continue;
+    tried.add(model);
+
     const url = getGeminiUrl(model);
     let res;
     try {
@@ -446,15 +503,22 @@ async function callDirectGeminiWithFallback({
 
     // Continue automatic fallback ONLY on HTTP 404
     if (res.status !== 404) {
-      const err = new Error(`النموذج المستخدم: ${model} (HTTP ${res.status})\nرسالة Google: ${googleMessage}`);
+      const err = new Error(`النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`);
       err.model = model;
       err.status = res.status;
       err.googleMessage = googleMessage;
       throw err;
     }
+
+    // If static fallback list exhausted with 404, query ListModels once to auto-discover working models!
+    if (queue.length === 0 && !discovered) {
+      discovered = true;
+      const autoModels = await discoverAvailableModels(apiKey, tried);
+      queue.push(...autoModels);
+    }
   }
 
-  // All fallback models returned 404
+  // All fallback + discovered models returned 404
   const details = attempts.map((a) => `• ${a.model} [404]: ${a.message}`).join('\n');
   const err = new Error(`فشلت جميع نماذج Gemini الاحتياطية (404):\n${details}`);
   err.model = attempts[attempts.length - 1]?.model || GEMINI_FALLBACK_MODELS[0];
@@ -477,6 +541,7 @@ export async function extractInvoice({
   settings = {},
   partIndex = null,
   totalParts = null,
+  preferredModel = '',
 }) {
   const defaultCurrency = settings.defaultCurrency || 'YER';
   const mode = settings.aiMode || 'auto';
@@ -516,6 +581,7 @@ export async function extractInvoice({
         defaultCurrency,
         partIndex,
         totalParts,
+        preferredModel,
       });
       return {
         ok: true,
@@ -564,6 +630,7 @@ export async function extractInvoice({
           defaultCurrency,
           partIndex,
           totalParts,
+          preferredModel,
         }),
         signal: controller.signal,
       });
@@ -638,6 +705,7 @@ export async function extractMultiPartInvoice({ parts, settings = {}, onProgress
 
   const extractedList = [];
   const modelsUsed = new Set();
+  let preferredModel = '';
   let finalSource = 'ai_gemini';
 
   for (let i = 0; i < validParts.length; i++) {
@@ -649,6 +717,7 @@ export async function extractMultiPartInvoice({ parts, settings = {}, onProgress
       settings,
       partIndex: i + 1,
       totalParts: validParts.length,
+      preferredModel,
     });
 
     if (!res.ok) {
@@ -662,7 +731,10 @@ export async function extractMultiPartInvoice({ parts, settings = {}, onProgress
     }
 
     extractedList.push(res.invoice);
-    if (res.model) modelsUsed.add(res.model);
+    if (res.model) {
+      modelsUsed.add(res.model);
+      preferredModel = res.model;
+    }
     if (res.source) finalSource = res.source;
   }
 

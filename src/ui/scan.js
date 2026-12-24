@@ -352,7 +352,7 @@ export function renderScanView({ draft, mode = 'image', existingInvoices, suppli
         ${aiBusy ? `<div class="ai-progress"><span class="spinner"></span><span>${escapeHtml(aiProgressText || 'جاري قراءة الفاتورة واستخراج الأرقام بدقة...')}</span></div>` : ''}
         ${
           aiError
-            ? `<div class="alert-item danger">${icon('alertOctagon')}<div><div class="alert-title">تفاصيل خطأ الاستخراج</div><div class="alert-desc" style="white-space:pre-wrap;direction:auto;word-break:break-word;">${escapeHtml(aiError)}</div></div></div>`
+            ? `<div class="alert-item danger">${icon('alertOctagon')}<div style="min-width:0;flex:1;"><div class="alert-title">تفاصيل خطأ الاستخراج</div><div class="alert-desc" style="white-space:pre-wrap;unicode-bidi:plaintext;text-align:start;word-break:break-word;margin-top:4px;font-size:0.78rem;line-height:1.55;">${escapeHtml(aiError)}</div></div></div>`
             : ''
         }
         ${aiNotice ? `<div class="alert-item info">${icon('info')}<div><div class="alert-title">ملاحظة المحلل</div><div class="alert-desc">${escapeHtml(aiNotice)}</div></div></div>` : ''}

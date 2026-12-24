@@ -2,7 +2,11 @@
 // Environment variable required on Netlify: GEMINI_API_KEY
 // Endpoint: /.netlify/functions/audit-invoice
 
-const GEMINI_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+];
 const GEMINI_ENDPOINT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 const EXTRACTION_PROMPT = `أنت مدقق فواتير مشتريات خبير ومختص في قراءة الفواتير العربية والإنجليزية المطبوعة والحرارية الطويلة والمكتوبة بخط اليد.
@@ -65,26 +69,94 @@ function extractGoogleErrorMessage(rawText) {
   }
 }
 
-async function requestGeminiWithFallback({ apiKey, parts }) {
-  const attempts = [];
+function scoreModelForInvoice(name) {
+  const n = name.toLowerCase();
+  if (/embed|tts|image|imagen|veo|audio|aqa|robotics|live|computer-use|bison|gecko/.test(n)) {
+    return -100;
+  }
+  let score = 0;
+  if (n.includes('gemini')) score += 50;
+  if (n.includes('flash')) score += 30;
+  if (n.includes('flash-lite')) score += 10;
+  if (n.includes('pro')) score += 15;
+  const verMatch = n.match(/gemini-(\d+(?:\.\d+)?)/);
+  if (verMatch) score += parseFloat(verMatch[1]) * 10;
+  if (n.includes('preview') || n.includes('exp')) score -= 5;
+  return score;
+}
 
-  for (const model of GEMINI_FALLBACK_MODELS) {
-    const url = `${GEMINI_ENDPOINT_BASE}/${model}:generateContent`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema: RESPONSE_SCHEMA,
-        },
-      }),
+async function discoverAvailableModels(apiKey, alreadyTried) {
+  try {
+    const res = await fetch(GEMINI_ENDPOINT_BASE, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
     });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    return models
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((id) => id && !alreadyTried.has(id) && scoreModelForInvoice(id) > 0)
+      .sort((a, b) => scoreModelForInvoice(b) - scoreModelForInvoice(a))
+      .slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
+async function callSingleModel({ apiKey, model, parts, useSchema = true }) {
+  const url = `${GEMINI_ENDPOINT_BASE}/${model}:generateContent`;
+  const generationConfig = {
+    temperature: 0.1,
+    responseMimeType: 'application/json',
+  };
+  if (useSchema) {
+    generationConfig.responseSchema = RESPONSE_SCHEMA;
+  }
+
+  return fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts }],
+      generationConfig,
+    }),
+  });
+}
+
+async function requestGeminiWithFallback({ apiKey, parts, preferredModel = '' }) {
+  const queue = [];
+  if (preferredModel) queue.push(preferredModel);
+  for (const m of GEMINI_FALLBACK_MODELS) {
+    if (!queue.includes(m)) queue.push(m);
+  }
+
+  const tried = new Set();
+  const attempts = [];
+  let discovered = false;
+
+  while (queue.length > 0) {
+    const model = queue.shift();
+    if (!model || tried.has(model)) continue;
+    tried.add(model);
+
+    let response = await callSingleModel({ apiKey, model, parts, useSchema: true });
+
+    // If a model rejects responseSchema specifically, retry once with plain JSON mime type
+    if (response.status === 400) {
+      const firstErr = await response.text();
+      if (/schema|response_schema|responseSchema/i.test(firstErr)) {
+        response = await callSingleModel({ apiKey, model, parts, useSchema: false });
+      } else {
+        const googleMessage = extractGoogleErrorMessage(firstErr);
+        attempts.push({ model, status: 400, message: googleMessage });
+        return { ok: false, status: 400, model, googleMessage, attempts };
+      }
+    }
 
     if (response.ok) {
       const result = await response.json();
@@ -105,6 +177,13 @@ async function requestGeminiWithFallback({ apiKey, parts }) {
         attempts,
       };
     }
+
+    // If static list exhausted with 404, query ListModels once to auto-discover working models!
+    if (queue.length === 0 && !discovered) {
+      discovered = true;
+      const autoModels = await discoverAvailableModels(apiKey, tried);
+      queue.push(...autoModels);
+    }
   }
 
   const last = attempts[attempts.length - 1];
@@ -112,7 +191,7 @@ async function requestGeminiWithFallback({ apiKey, parts }) {
     ok: false,
     status: last?.status || 404,
     model: last?.model || GEMINI_FALLBACK_MODELS[0],
-    googleMessage: attempts.map((a) => `[${a.model}: ${a.status}] ${a.message}`).join(' | '),
+    googleMessage: attempts.map((a) => `[${a.model}: ${a.status}] ${a.message}`).join('\n'),
     attempts,
   };
 }
@@ -151,6 +230,7 @@ export async function handler(event) {
       defaultCurrency = 'YER',
       partIndex = null,
       totalParts = null,
+      preferredModel = '',
     } = body;
 
     if (!imageBase64 && !rawText.trim()) {
@@ -181,7 +261,7 @@ export async function handler(event) {
       });
     }
 
-    const outcome = await requestGeminiWithFallback({ apiKey, parts });
+    const outcome = await requestGeminiWithFallback({ apiKey, parts, preferredModel });
 
     if (!outcome.ok) {
       return {

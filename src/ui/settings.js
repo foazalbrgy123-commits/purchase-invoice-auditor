@@ -92,7 +92,7 @@ export function renderSettingsView({
             placeholder="AIzaSy..."
             value="${escapeHtml(settings.geminiApiKey || '')}"
           />
-          <span class="text-xs text-muted">يستخدم التطبيق الرابط الرسمي <code>v1beta/models/gemini-2.5-flash</code> مع تبديل تلقائي عند 404 إلى <code>2.0-flash</code> ثم <code>1.5-flash</code>. عند النشر على Netlify يفضّل ضبط <code>GEMINI_API_KEY</code> في متغيرات البيئة.</span>
+          <span class="text-xs text-muted">يبدأ التطبيق بـ <code dir="ltr" style="white-space:nowrap;">gemini-3.5-flash-lite</code> ثم <code dir="ltr" style="white-space:nowrap;">gemini-3.8-flash</code> ثم <code dir="ltr" style="white-space:nowrap;">gemini-2.5-flash</code> مع اكتشاف تلقائي عبر <code dir="ltr">ListModels</code> عند حدوث 404. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
         </div>
       </section>
 
