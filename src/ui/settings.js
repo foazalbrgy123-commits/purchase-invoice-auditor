@@ -1,0 +1,219 @@
+// Settings View — AI configuration, Audit rules, Instant PWA updates, Install Android App, & Local Storage Manager
+import { icon } from '../core/icons.js';
+import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
+import { CURRENCIES, escapeHtml, formatBytes } from '../core/utils.js';
+import { showToast } from './modals.js';
+
+export function renderSettingsView({
+  settings,
+  updater,
+  storageStats,
+  onSaveSettings,
+  onLoadDemo,
+  onClearAll,
+}) {
+  const usagePct =
+    storageStats.quotaBytes > 0
+      ? Math.min(100, Math.max(1, (storageStats.usageBytes / storageStats.quotaBytes) * 100))
+      : 1;
+
+  const html = `
+    <div class="stack view-enter">
+      <div>
+        <h2 class="section-title" style="font-size:1.08rem;">الإعدادات والتحديثات</h2>
+        <p class="text-xs text-muted" style="margin:2px 0 0;">إدارة الذكاء الاصطناعي، قواعد التدقيق، والتخزين المحلي</p>
+      </div>
+
+      <!-- PWA Install & Instant Updates -->
+      <section class="card stack-sm">
+        <div class="row-between">
+          <h3 class="section-title">${icon('smartphone')} تطبيق الأندرويد والتحديثات الفورية</h3>
+          <span class="badge ${updater.online ? 'badge-ok' : 'badge-warn'}">${updater.online ? 'متصل' : 'دون اتصال'}</span>
+        </div>
+        <div class="card-subtle stack-sm text-sm">
+          <div class="row-between">
+            <span class="text-muted">إصدار التطبيق الحالي</span>
+            <strong class="num">${escapeHtml(updater.currentVersion)}</strong>
+          </div>
+          <div class="row-between">
+            <span class="text-muted">حالة Service Worker</span>
+            <span class="fw-semi" style="color:${updater.swActive ? 'var(--ok)' : 'var(--ink-muted)'};">
+              ${updater.swActive ? 'نشط (تخزين فوري)' : 'وضع التطوير / جاري التهيئة'}
+            </span>
+          </div>
+          <div class="row-between">
+            <span class="text-muted">وضع التثبيت</span>
+            <span class="fw-semi">${updater.isInstalled ? 'مثبت كتطبيق مستقل' : 'متاح للتثبيت كـ PWA'}</span>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <div class="toggle-title">التحديث الفوري التلقائي</div>
+            <div class="toggle-desc">تطبيق أي إصدار جديد يُنشر على Netlify فوراً دون تدخل</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="s-auto-update" ${settings.autoUpdate ? 'checked' : ''} />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+
+        <div class="form-grid-2">
+          <button type="button" class="btn btn-soft" id="btn-check-update">
+            ${icon('refresh')} ${updater.checking ? 'جاري الفحص...' : 'فحص التحديثات الآن'}
+          </button>
+          ${
+            updater.canInstall
+              ? `<button type="button" class="btn btn-primary" id="btn-install-pwa">${icon('download')} تثبيت التطبيق</button>`
+              : `<button type="button" class="btn btn-secondary" id="btn-force-reload">${icon('zap')} تحديث الكاش فوراً</button>`
+          }
+        </div>
+      </section>
+
+      <!-- AI Configuration -->
+      <section class="card stack-sm">
+        <h3 class="section-title">${icon('sparkles')} تكامل الذكاء الاصطناعي (Gemini Vision)</h3>
+        <div class="field">
+          <label for="s-ai-mode">وضع التحليل الذكي</label>
+          <select id="s-ai-mode" class="select">
+            <option value="auto" ${settings.aiMode === 'auto' ? 'selected' : ''}>تلقائي ذكي (مفتاح الجهاز / Netlify / محلل محلي)</option>
+            <option value="netlify" ${settings.aiMode === 'netlify' ? 'selected' : ''}>خادم Netlify الآمن (GEMINI_API_KEY)</option>
+            <option value="direct" ${settings.aiMode === 'direct' ? 'selected' : ''}>مفتاح Gemini مباشر على هذا الجهاز</option>
+            <option value="local" ${settings.aiMode === 'local' ? 'selected' : ''}>محلي 100% دون إنترنت (نص / يدوي)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="s-gemini-key">مفتاح Gemini API (اختياري — يُحفظ محلياً فقط)</label>
+          <input
+            type="password"
+            id="s-gemini-key"
+            class="input"
+            dir="ltr"
+            placeholder="AIzaSy..."
+            value="${escapeHtml(settings.geminiApiKey || '')}"
+          />
+          <span class="text-xs text-muted">إذا نشرت التطبيق على Netlify، يفضّل ضبط <code>GEMINI_API_KEY</code> في متغيرات البيئة لحماية المفتاح.</span>
+        </div>
+      </section>
+
+      <!-- Store & Audit Rules -->
+      <section class="card stack-sm">
+        <h3 class="section-title">${icon('shield')} قواعد التدقيق الافتراضية</h3>
+        <div class="field">
+          <label for="s-store">اسم المنشأة / المتجر (يظهر في رسائل الموردين)</label>
+          <input id="s-store" class="input" value="${escapeHtml(settings.storeName || '')}" />
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="s-currency">العملة الافتراضية</label>
+            <select id="s-currency" class="select">
+              ${Object.values(CURRENCIES)
+                .map((c) => `<option value="${c.code}" ${settings.defaultCurrency === c.code ? 'selected' : ''}>${c.name} (${c.symbol})</option>`)
+                .join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="s-tax">الضريبة الافتراضية %</label>
+            <input id="s-tax" type="number" step="any" class="input" value="${escapeHtml(settings.defaultTaxRate ?? 0)}" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="s-tol">هامش التقريب المسموح</label>
+            <input id="s-tol" type="number" step="any" class="input" value="${escapeHtml(settings.roundingTolerance ?? 5)}" />
+          </div>
+          <div class="field">
+            <label for="s-spike">تنبيه ارتفاع السعر (%)</label>
+            <input id="s-spike" type="number" step="any" class="input" value="${escapeHtml(settings.priceSpikeThreshold ?? 10)}" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="s-theme">المظهر</label>
+          <select id="s-theme" class="select">
+            <option value="light" ${settings.theme === 'light' ? 'selected' : ''}>نهاري واضح (موصى به)</option>
+            <option value="dark" ${settings.theme === 'dark' ? 'selected' : ''}>ليلي مريح للعين</option>
+            <option value="auto" ${settings.theme === 'auto' ? 'selected' : ''}>تلقائي حسب الجهاز</option>
+          </select>
+        </div>
+        <button type="button" class="btn btn-primary btn-block mt-1" id="btn-save-settings">
+          ${icon('checkCircle')} حفظ الإعدادات
+        </button>
+      </section>
+
+      <!-- Ultra-fast Local Storage Meter -->
+      <section class="card stack-sm">
+        <div class="row-between">
+          <h3 class="section-title">${icon('database')} التخزين المحلي (IndexedDB)</h3>
+          <span class="badge badge-neutral"><span class="num">${storageStats.count}</span> فاتورة</span>
+        </div>
+        <div class="meter"><span style="width:${usagePct}%;"></span></div>
+        <div class="row-between text-xs text-muted">
+          <span>حجم البيانات: <strong class="num">${formatBytes(storageStats.approxJsonBytes)}</strong></span>
+          <span>${storageStats.quotaBytes ? `المساحة المتاحة: ${formatBytes(storageStats.quotaBytes)}` : 'سريعة ومحلية بالكامل'}</span>
+        </div>
+        <div class="form-grid-2 mt-1">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-load-demo">${icon('plus')} تحميل فواتير تجريبية</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-clear-all">${icon('trash')} مسح جميع الفواتير</button>
+        </div>
+      </section>
+    </div>
+  `;
+
+  return {
+    html,
+    bind(root) {
+      root.querySelector('#s-auto-update')?.addEventListener('change', (e) => {
+        onSaveSettings({ autoUpdate: e.target.checked });
+      });
+
+      root.querySelector('#btn-check-update')?.addEventListener('click', async () => {
+        const res = await checkForUpdates({ manual: true, autoApply: false });
+        if (res.status === 'update_available') {
+          showToast('تم العثور على إصدار جديد! اضغط تحديث الكاش لتطبيقه.', 'ok');
+        } else if (res.status === 'up_to_date' || res.status === 'ok') {
+          showToast('أنت تستخدم أحدث إصدار من التطبيق', 'ok');
+        } else if (res.status === 'offline') {
+          showToast('لا يوجد اتصال بالإنترنت لفحص التحديثات', 'warn');
+        } else {
+          showToast('تم التحقق — التطبيق يعمل بأحدث نسخة محلية', 'ok');
+        }
+      });
+
+      root.querySelector('#btn-force-reload')?.addEventListener('click', () => {
+        showToast('جاري تحديث ذاكرة التخزين المؤقت...', 'ok');
+        setTimeout(() => applyInstantUpdate(), 300);
+      });
+
+      root.querySelector('#btn-install-pwa')?.addEventListener('click', async () => {
+        const res = await triggerInstallPrompt();
+        if (res.outcome === 'accepted') {
+          showToast('جاري تثبيت التطبيق على شاشة جهازك...', 'ok');
+        }
+      });
+
+      root.querySelector('#btn-save-settings')?.addEventListener('click', () => {
+        onSaveSettings({
+          aiMode: root.querySelector('#s-ai-mode').value,
+          geminiApiKey: root.querySelector('#s-gemini-key').value.trim(),
+          storeName: root.querySelector('#s-store').value.trim() || 'متجرنا',
+          defaultCurrency: root.querySelector('#s-currency').value,
+          defaultTaxRate: Number(root.querySelector('#s-tax').value) || 0,
+          roundingTolerance: Math.max(0, Number(root.querySelector('#s-tol').value) || 0),
+          priceSpikeThreshold: Math.max(1, Number(root.querySelector('#s-spike').value) || 10),
+          theme: root.querySelector('#s-theme').value,
+        });
+        showToast('تم حفظ الإعدادات بنجاح', 'ok');
+      });
+
+      root.querySelector('#btn-load-demo')?.addEventListener('click', () => {
+        onLoadDemo?.();
+      });
+
+      root.querySelector('#btn-clear-all')?.addEventListener('click', () => {
+        if (confirm('تحذير: سيتم مسح جميع الفواتير المحفوظة محلياً. هل تريد المتابعة؟')) {
+          onClearAll?.();
+        }
+      });
+    },
+  };
+}

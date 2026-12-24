@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>مدقق فواتير المشتريات — تدقيق ذكي فوري</title>
+    <meta
+      name="description"
+      content="تطبيق ويب تقدمي (PWA) ذكي لتدقيق فواتير المشتريات واكتشاف الفروقات الحسابية وتغيرات الأسعار باستخدام الذكاء الاصطناعي والتخزين المحلي فائق السرعة."
+    />
+
+    <!-- Android / PWA Theme & Install -->
+    <meta name="theme-color" content="#0B6E4F" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0F1412" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="مدقق الفواتير" />
+    <meta name="format-detection" content="telephone=no" />
+
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+
+    <!-- IBM Plex Sans Arabic for crisp financial numerals & Arabic UI legibility -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Apply saved theme before first paint to prevent flash -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('pia_theme');
+          if (t === 'dark' || (t === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.dataset.theme = 'dark';
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <div class="boot-splash" aria-live="polite">
+        <img src="/icons/icon-192.png" alt="مدقق فواتير المشتريات" width="72" height="72" class="boot-logo" />
+        <p class="boot-title">مدقق فواتير المشتريات</p>
+        <div class="boot-bar"><span></span></div>
+      </div>
+    </div>
+    <noscript>
+      <div style="padding: 2rem; text-align: center; font-family: system-ui, sans-serif; direction: rtl;">
+        يرجى تفعيل JavaScript لتشغيل تطبيق مدقق فواتير المشتريات.
+      </div>
+    </noscript>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

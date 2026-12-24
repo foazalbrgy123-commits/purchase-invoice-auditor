@@ -1,0 +1,5 @@
+# Preserve Netlify Functions endpoints
+/.netlify/functions/*  /.netlify/functions/:splat  200
+
+# SPA fallback for deep links & shortcuts
+/*  /index.html  200

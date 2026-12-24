@@ -1,0 +1,59 @@
+{
+  "name": "مدقق فواتير المشتريات",
+  "short_name": "مدقق الفواتير",
+  "description": "تدقيق ذكي وفوري لفواتير المشتريات واكتشاف الفروقات الحسابية وتغيرات الأسعار باستخدام الذكاء الاصطناعي والتخزين المحلي فائق السرعة.",
+  "id": "/",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "lang": "ar",
+  "dir": "rtl",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#F4F5F1",
+  "theme_color": "#0B6E4F",
+  "categories": ["business", "finance", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "فحص فاتورة جديدة",
+      "short_name": "فحص جديد",
+      "description": "افتح الكاميرا أو الذكاء الاصطناعي لتدقيق فاتورة فوراً",
+      "url": "/?tab=scan&mode=image",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "سجل الفواتير",
+      "short_name": "السجل",
+      "description": "استعراض والبحث في جميع الفواتير المدققة",
+      "url": "/?tab=history",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "التقارير والموردين",
+      "short_name": "التقارير",
+      "description": "ملخص المشتريات وترتيب الموردين حسب الأخطاء",
+      "url": "/?tab=reports",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
