@@ -301,6 +301,7 @@ export function renderCashierView({
               data-idx="${idx}"
               value="${escapeHtml(it.name || '')}"
               placeholder="اسم الصنف..."
+              enterkeyhint="next"
               ${NO_AUTOFILL_ATTRS}
             />
             <div class="ac-slot" data-ac-slot="${idx}"></div>
@@ -331,6 +332,7 @@ export function renderCashierView({
               data-idx="${idx}"
               value="${escapeHtml(it.qty ?? 1)}"
               aria-label="الكمية"
+              enterkeyhint="next"
               ${NO_AUTOFILL_ATTRS}
             />
             <button
@@ -356,6 +358,7 @@ export function renderCashierView({
             value="${escapeHtml(it.unitPrice ?? '')}"
             placeholder="0"
             aria-label="السعر"
+            enterkeyhint="next"
             ${NO_AUTOFILL_ATTRS}
           />
           <div class="cashier-purchase-hint" data-hint-slot="${idx}">${escapeHtml(hintText)}</div>
@@ -1311,6 +1314,52 @@ export function renderCashierView({
       }, 30);
     });
 
+    const focusAndSelect = (el) => {
+      if (!el) return;
+      el.focus();
+      try {
+        el.select();
+      } catch {
+        // ignore selection errors on restricted numeric inputs
+      }
+    };
+
+    const focusNameRowWithScroll = (targetIdx) => {
+      const targetInput = root.querySelector(`[data-cfield="name"][data-idx="${targetIdx}"]`);
+      if (!targetInput) return;
+      // Scroll smoothly so the row appears clearly above the soft keyboard
+      try {
+        targetInput.closest('tr')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch {
+        targetInput.scrollIntoView();
+      }
+      targetInput.focus({ preventScroll: true });
+      // Keep floating autocomplete card aligned once smooth scroll settles
+      requestAnimationFrame(() => {
+        if (acState.portalEl && acState.inputEl === targetInput) {
+          positionAutocompleteCard(acState.portalEl, targetInput);
+        }
+      });
+      setTimeout(() => {
+        if (acState.portalEl && acState.inputEl === targetInput) {
+          positionAutocompleteCard(acState.portalEl, targetInput);
+        }
+      }, 280);
+    };
+
+    const advanceFromPriceRow = (idx) => {
+      const nextIdx = idx + 1;
+      if (nextIdx < saleDraft.items.length) {
+        focusNameRowWithScroll(nextIdx);
+        return;
+      }
+      // Last row: auto-append a brand-new empty row (same as "+ إضافة صنف")
+      saleDraft.items.push({ name: '', unit: 'حبة', qty: 1, unitPrice: '' });
+      rerender(root.querySelector('#cashier-root'));
+      // Focus synchronously so Android keeps the soft keyboard open smoothly
+      focusNameRowWithScroll(saleDraft.items.length - 1);
+    };
+
     // Row bindings
     root.querySelectorAll('[data-remove-row]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1334,6 +1383,21 @@ export function renderCashierView({
         saleDraft.items[idx].name = input.value;
         renderAutocomplete(root, idx, input.value);
         updateRowDom(root, idx);
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+          e.preventDefault();
+          // Keep manual text intact and close autocomplete immediately (even when showing no matches)
+          if (saleDraft.items[idx]) {
+            saleDraft.items[idx].name = input.value;
+            if (String(input.value || '').trim() && !toNumber(saleDraft.items[idx].unitPrice, 0)) {
+              applyAutoSalePrice(idx, root);
+            }
+          }
+          closeAllAutocomplete(root);
+          const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
+          focusAndSelect(qtyInput);
+        }
       });
       input.addEventListener('blur', () => {
         setTimeout(() => {
@@ -1372,6 +1436,13 @@ export function renderCashierView({
         saleDraft.items[idx].qty = input.value;
         updateRowDom(root, idx);
       });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+          e.preventDefault();
+          const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+          focusAndSelect(priceInput);
+        }
+      });
     });
 
     root.querySelectorAll('[data-cfield="unitPrice"]').forEach((input) => {
@@ -1380,6 +1451,15 @@ export function renderCashierView({
         if (!saleDraft.items[idx]) return;
         saleDraft.items[idx].unitPrice = input.value;
         updateRowDom(root, idx);
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+          e.preventDefault();
+          if (saleDraft.items[idx]) {
+            saleDraft.items[idx].unitPrice = input.value;
+          }
+          advanceFromPriceRow(idx);
+        }
       });
     });
 
