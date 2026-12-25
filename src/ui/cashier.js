@@ -702,13 +702,6 @@ export function renderCashierView({
     document.addEventListener('pointerdown', popoverDocListener, true);
   }
 
-  function closeAllAutocomplete(root) {
-    document.getElementById('cashier-floating-ac')?.remove();
-    root?.querySelectorAll?.('.ac-slot').forEach((slot) => {
-      slot.innerHTML = '';
-    });
-  }
-
   function positionPopover(popover, anchorEl, { preferredWidth = 220, maxHeight = 250 } = {}) {
     const rect = anchorEl.getBoundingClientRect();
     const width = Math.min(preferredWidth, window.innerWidth - 20);
@@ -853,91 +846,202 @@ export function renderCashierView({
     bindPopoverOutsideClose(root, anchorEl, popover);
   }
 
+  let acState = {
+    idx: null,
+    inputEl: null,
+    backdropEl: null,
+    portalEl: null,
+    repositionFn: null,
+  };
+  let acBaselineHeight = typeof window !== 'undefined' ? window.innerHeight || 0 : 0;
+
+  function closeAllAutocomplete(root) {
+    if (acState.repositionFn) {
+      window.visualViewport?.removeEventListener('resize', acState.repositionFn);
+      window.visualViewport?.removeEventListener('scroll', acState.repositionFn);
+      window.removeEventListener('resize', acState.repositionFn);
+      window.removeEventListener('scroll', acState.repositionFn, true);
+      acState.repositionFn = null;
+    }
+    document.getElementById('cashier-floating-ac')?.remove();
+    document.getElementById('cashier-ac-backdrop')?.remove();
+    document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
+    document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
+    root?.querySelectorAll?.('.ac-slot').forEach((slot) => {
+      slot.innerHTML = '';
+    });
+    acState = { idx: null, inputEl: null, backdropEl: null, portalEl: null, repositionFn: null };
+  }
+
+  function positionAutocompleteCard(portal, inputEl) {
+    if (!portal || !inputEl || !inputEl.isConnected) return;
+    const rect = inputEl.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const vvHeight = vv ? vv.height : window.innerHeight;
+    const vvOffsetTop = vv ? vv.offsetTop : 0;
+    const vvWidth = vv ? vv.width : window.innerWidth;
+
+    if ((window.innerHeight || 0) > acBaselineHeight) {
+      acBaselineHeight = window.innerHeight || acBaselineHeight;
+    }
+
+    const keyboardOpen =
+      (window.innerHeight - vvHeight > 120) ||
+      (acBaselineHeight > 0 && acBaselineHeight - vvHeight > 120);
+
+    const spaceBelow = vvOffsetTop + vvHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - vvOffsetTop - 10;
+    const openAbove = keyboardOpen || spaceBelow < 220;
+
+    // Smart width matching mobile card proportions without leaving viewport
+    const cardWidth = Math.min(Math.max(rect.width + 180, 300), vvWidth - 20);
+    const rightEdge = Math.min(vvWidth - 10, Math.max(cardWidth + 10, rect.right + 4));
+    const leftPos = Math.max(10, rightEdge - cardWidth);
+
+    portal.style.width = `${Math.round(cardWidth)}px`;
+    portal.style.left = `${Math.round(leftPos)}px`;
+
+    if (openAbove) {
+      const maxH = Math.max(110, Math.min(340, spaceAbove - 6));
+      portal.style.top = 'auto';
+      portal.style.bottom = `${Math.round(Math.max(8, window.innerHeight - rect.top + 8))}px`;
+      portal.style.maxHeight = `${Math.round(maxH)}px`;
+      portal.dataset.placement = 'above';
+    } else {
+      const maxH = Math.max(140, Math.min(340, spaceBelow - 6));
+      portal.style.bottom = 'auto';
+      portal.style.top = `${Math.round(Math.max(8, rect.bottom + 8))}px`;
+      portal.style.maxHeight = `${Math.round(maxH)}px`;
+      portal.dataset.placement = 'below';
+    }
+  }
+
   function renderAutocomplete(root, idx, queryText) {
     closeFloatingPopover(root);
-    closeAllAutocomplete(root);
     const inputEl = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
     if (!inputEl) return;
 
     const nq = normalizeArabic(queryText || '');
     const matches = nq
-      ? suggestions.filter((s) => s.normName.includes(nq)).slice(0, 7)
-      : suggestions.slice(0, 6);
+      ? suggestions.filter((s) => s.normName.includes(nq)).slice(0, 20)
+      : suggestions.slice(0, 20);
 
-    if (!matches.length) return;
+    // Ensure backdrop + portal exist (reuse when filtering same row to eliminate flicker)
+    let backdrop = acState.backdropEl;
+    let portal = acState.portalEl;
 
-    const rect = inputEl.getBoundingClientRect();
-    const menuWidth = Math.min(Math.max(rect.width + 110, 260), window.innerWidth - 24);
-    const rightEdge = Math.min(window.innerWidth - 12, Math.max(menuWidth + 12, rect.right));
-    const leftPos = Math.max(12, rightEdge - menuWidth);
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const openAbove = spaceBelow < 210 && rect.top > 210;
+    if (!backdrop || !portal || acState.idx !== idx || !portal.isConnected) {
+      closeAllAutocomplete(root);
 
-    const portal = document.createElement('div');
-    portal.id = 'cashier-floating-ac';
-    portal.className = 'cashier-floating-ac';
-    portal.setAttribute('role', 'listbox');
-    portal.style.width = `${Math.round(menuWidth)}px`;
-    portal.style.left = `${Math.round(leftPos)}px`;
-    if (openAbove) {
-      portal.style.bottom = `${Math.round(window.innerHeight - rect.top + 4)}px`;
-    } else {
-      portal.style.top = `${Math.round(rect.bottom + 4)}px`;
+      backdrop = document.createElement('div');
+      backdrop.id = 'cashier-ac-backdrop';
+      backdrop.className = 'cashier-ac-backdrop';
+      backdrop.setAttribute('aria-hidden', 'true');
+      const onBackdropDismiss = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAllAutocomplete(root);
+        inputEl.blur();
+      };
+      backdrop.addEventListener('pointerdown', onBackdropDismiss);
+      backdrop.addEventListener('click', onBackdropDismiss);
+      document.body.appendChild(backdrop);
+
+      portal = document.createElement('div');
+      portal.id = 'cashier-floating-ac';
+      portal.className = 'cashier-floating-ac cashier-ac-card';
+      portal.setAttribute('role', 'listbox');
+      portal.setAttribute('aria-label', 'مقترحات الأصناف');
+      document.body.appendChild(portal);
+
+      // Elevate the active input & wrapper cleanly above the focus backdrop
+      inputEl.classList.add('ac-active-input');
+      inputEl.closest('.ac-wrap')?.classList.add('ac-active-wrap');
+
+      const reposition = () => positionAutocompleteCard(portal, inputEl);
+      window.visualViewport?.addEventListener('resize', reposition);
+      window.visualViewport?.addEventListener('scroll', reposition);
+      window.addEventListener('resize', reposition);
+      window.addEventListener('scroll', reposition, true);
+
+      acState = { idx, inputEl, backdropEl: backdrop, portalEl: portal, repositionFn: reposition };
     }
 
-    portal.innerHTML = matches
-      .map((m, mi) => {
-        const metaParts = [];
-        if (m.lastSalePrice) {
-          const sNum = formatMoneyPlain(m.lastSalePrice, cur).replace(/\s+\S+$/, '');
-          metaParts.push(`<span class="ac-sale-tag">بيع ${escapeHtml(sNum)}</span>`);
-        }
-        if (m.lastPurchasePrice) {
-          const pNum = formatMoneyPlain(m.lastPurchasePrice, m.currency || cur).replace(/\s+\S+$/, '');
-          metaParts.push(`<span class="ac-unit">شراء ${escapeHtml(pNum)}/${escapeHtml(m.lastPurchaseUnit)}</span>`);
-        }
-        return `
-          <button type="button" class="ac-option" data-ac-pick="${idx}" data-ac-mi="${mi}" data-ac-name="${escapeHtml(m.name)}" data-ac-unit="${escapeHtml(m.defaultUnit)}">
-            <span class="ac-name">${escapeHtml(m.name)}</span>
-            <span class="ac-meta" style="display:flex;flex-direction:column;align-items:flex-end;gap:1px;">
-              ${metaParts.join('') || `<span class="ac-unit">${escapeHtml(m.defaultUnit)}</span>`}
-            </span>
-          </button>
-        `;
-      })
-      .join('');
+    if (!matches.length) {
+      portal.innerHTML = `
+        <div class="cashier-ac-empty">
+          لا توجد نتائج مطابقة — اضغط خارج القائمة للاحتفاظ بالاسم كصنف جديد
+        </div>
+      `;
+    } else {
+      portal.innerHTML = matches
+        .map((m, mi) => {
+          let priceHintHtml = '';
+          if (m.lastSalePrice) {
+            const sNum = formatMoneyPlain(m.lastSalePrice, cur).replace(/\s+\S+$/, '');
+            const sUnit = m.lastSaleUnit || m.defaultUnit || 'حبة';
+            priceHintHtml = `<span class="ac-row-price sale" dir="rtl"><span class="num">${escapeHtml(sNum)}</span> / ${escapeHtml(sUnit)}</span>`;
+          } else if (m.lastPurchasePrice) {
+            const pNum = formatMoneyPlain(m.lastPurchasePrice, m.currency || cur).replace(/\s+\S+$/, '');
+            const pUnit = m.lastPurchaseUnit || m.defaultUnit || 'حبة';
+            priceHintHtml = `<span class="ac-row-price purchase" dir="rtl">شراء: <span class="num">${escapeHtml(pNum)}</span> / ${escapeHtml(pUnit)}</span>`;
+          } else {
+            priceHintHtml = `<span class="ac-row-price purchase">${escapeHtml(m.defaultUnit || 'حبة')}</span>`;
+          }
 
-    portal.querySelectorAll('[data-ac-pick]').forEach((btn) => {
-      btn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        const pickedName = btn.dataset.acName;
-        const pickedUnit = btn.dataset.acUnit || 'حبة';
-        const it = saleDraft.items[idx];
-        if (!it) return;
-        it.name = pickedName;
-        it.unit = pickedUnit;
-        if (!activeUnits.includes(pickedUnit)) activeUnits.push(pickedUnit);
+          return `
+            <button
+              type="button"
+              class="cashier-ac-row"
+              role="option"
+              data-ac-pick="${idx}"
+              data-ac-mi="${mi}"
+              data-ac-name="${escapeHtml(m.name)}"
+              data-ac-unit="${escapeHtml(m.defaultUnit)}"
+            >
+              <span class="ac-row-name">${escapeHtml(m.name)}</span>
+              ${priceHintHtml}
+            </button>
+          `;
+        })
+        .join('');
 
-        const nameInput = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
-        if (nameInput) nameInput.value = pickedName;
+      portal.querySelectorAll('[data-ac-pick]').forEach((btn) => {
+        const pickHandler = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const pickedName = btn.dataset.acName;
+          const pickedUnit = btn.dataset.acUnit || 'حبة';
+          const it = saleDraft.items[idx];
+          if (!it) return;
+          it.name = pickedName;
+          it.unit = pickedUnit;
+          if (!activeUnits.includes(pickedUnit)) activeUnits.push(pickedUnit);
 
-        const labelEl = root.querySelector(`[data-unit-label="${idx}"]`);
-        if (labelEl) labelEl.textContent = getUnitDisplayLabel(pickedUnit);
+          const nameInput = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
+          if (nameInput) nameInput.value = pickedName;
 
-        // Auto-fill last saved sale price for (name, unit)
-        const savedPrice = getSalePriceSync(pickedName, pickedUnit);
-        if (savedPrice && savedPrice.price > 0) {
-          it.unitPrice = savedPrice.price;
-          const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
-          if (priceInput) priceInput.value = String(savedPrice.price);
-        }
+          const labelEl = root.querySelector(`[data-unit-label="${idx}"]`);
+          if (labelEl) labelEl.textContent = getUnitDisplayLabel(pickedUnit);
 
-        closeAllAutocomplete(root);
-        updateRowDom(root, idx);
+          // Auto-fill last saved sale price for (name, unit)
+          const savedPrice = getSalePriceSync(pickedName, pickedUnit);
+          if (savedPrice && savedPrice.price > 0) {
+            it.unitPrice = savedPrice.price;
+            const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+            if (priceInput) priceInput.value = String(savedPrice.price);
+          }
+
+          closeAllAutocomplete(root);
+          updateRowDom(root, idx);
+          nameInput?.blur();
+        };
+        btn.addEventListener('pointerdown', pickHandler);
+        btn.addEventListener('mousedown', (e) => e.preventDefault());
       });
-    });
+    }
 
-    document.body.appendChild(portal);
+    positionAutocompleteCard(portal, inputEl);
   }
 
   function appendParsedOrderItems(parsedItems, customerName, root) {
@@ -1233,7 +1337,9 @@ export function renderCashierView({
       });
       input.addEventListener('blur', () => {
         setTimeout(() => {
-          closeAllAutocomplete(root);
+          if (document.activeElement !== input && acState.inputEl === input) {
+            closeAllAutocomplete(root);
+          }
         }, 160);
         // Check if exact name matches saved sale price and price is empty
         const it = saleDraft.items[idx];

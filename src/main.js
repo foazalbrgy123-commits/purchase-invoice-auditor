@@ -353,7 +353,10 @@ function navigate(tab, opts = {}) {
   fabOpen = false;
   document.body.classList.remove('cashier-kb-open');
   document.getElementById('cashier-floating-ac')?.remove();
+  document.getElementById('cashier-ac-backdrop')?.remove();
   document.getElementById('cashier-floating-popover')?.remove();
+  document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
+  document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
   currentTab = tab;
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
@@ -447,6 +450,12 @@ function render() {
       },
       onChangeSubTab(nextSub) {
         cashierSubTab = nextSub === 'log' ? 'log' : 'new';
+        document.body.classList.remove('cashier-kb-open');
+        document.getElementById('cashier-floating-ac')?.remove();
+        document.getElementById('cashier-ac-backdrop')?.remove();
+        document.getElementById('cashier-floating-popover')?.remove();
+        document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
+        document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
         render();
         window.scrollTo({ top: 0, behavior: 'instant' });
       },
@@ -663,7 +672,10 @@ async function bootstrap() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       document.getElementById('cashier-floating-ac')?.remove();
+      document.getElementById('cashier-ac-backdrop')?.remove();
       document.getElementById('cashier-floating-popover')?.remove();
+      document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
+      document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
       if (fabOpen) {
         fabOpen = false;
         render();
