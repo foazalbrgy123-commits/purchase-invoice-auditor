@@ -11,6 +11,11 @@ import {
   sendEscPosBytes,
 } from '../core/bluetoothPrinter.js';
 import {
+  buildSampleThermalInvoice,
+  getThermalMetrics,
+  getThermalSettings,
+} from '../core/thermalSettings.js';
+import {
   canSharePdfFile,
   downloadPdfBlob,
   generateInvoicePdfBlob,
@@ -546,17 +551,74 @@ export async function handleThermalBluetoothPrint(invoice, settings) {
   });
 }
 
+export function openThermalPreviewModal(invoice, settings = {}, prefsOverride = null) {
+  const targetInvoice = invoice || buildSampleThermalInvoice(settings);
+  const m = getThermalMetrics(prefsOverride || getThermalSettings());
+  const paperLabel = m.is58 ? '58mm (384px)' : '80mm (576px)';
+
+  openModal({
+    title: `معاينة سريعة — ${paperLabel}`,
+    bodyHtml: `
+      <div class="stack-sm">
+        <div class="card-subtle text-xs text-muted" style="text-align:center;line-height:1.5;">
+          المقاس: <strong>${paperLabel}</strong> • الخط: <strong>${escapeHtml(m.fontFamily)}</strong> • الحجم: <strong>${m.prefs.fontSize}px</strong> • السماكة: <strong>${m.fontWeight}</strong><br />
+          <span class="text-xs">(العنوان: ${m.base80.title}px • التذييل: ${m.base80.footer}px${m.is58 ? ' — متناسب تلقائياً لورق 58mm' : ''})</span>
+        </div>
+        <div class="thermal-preview-stage" id="quick-thermal-preview-stage">
+          <div class="ai-progress" style="width:100%;">
+            <span class="spinner"></span>
+            <span>جاري تجهيز المعاينة السريعة...</span>
+          </div>
+        </div>
+      </div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-primary btn-block" data-modal-close>إغلاق المعاينة</button>`,
+    async onMount(root) {
+      const stage = root.querySelector('#quick-thermal-preview-stage');
+      try {
+        const canvas = await renderThermalReceiptCanvas(targetInvoice, settings, {
+          threshold: 190,
+          thermalSettings: m.prefs,
+        });
+        const dataUrl = canvas.toDataURL('image/png');
+        if (stage) {
+          stage.innerHTML = `
+            <img
+              src="${dataUrl}"
+              alt="معاينة الفاتورة الحرارية ${paperLabel}"
+              style="display:block;width:100%;max-width:${m.is58 ? '250px' : '340px'};height:auto;background:#ffffff;border:1px solid #000000;"
+            />
+          `;
+        }
+      } catch (err) {
+        if (stage) {
+          stage.innerHTML = `
+            <div class="alert-item danger" style="width:100%;">
+              ${icon('alertOctagon')}
+              <div>
+                <div class="alert-title">تعذر عرض المعاينة</div>
+                <div class="alert-desc">${escapeHtml(err?.message || 'حدث خطأ غير متوقع.')}</div>
+              </div>
+            </div>
+          `;
+        }
+      }
+    },
+  });
+}
+
 export function openThermalPdfModal(invoice, settings) {
+  const m = getThermalMetrics(getThermalSettings());
   let generated = null;
   let blobUrl = '';
 
   openModal({
-    title: 'طباعة حرارية — PDF مضغوط (72mm)',
+    title: `طباعة حرارية — PDF مضغوط (${m.pageWidthMm}mm)`,
     bodyHtml: `
       <div class="stack-sm" id="thermal-pdf-state">
         <div class="ai-progress">
           <span class="spinner"></span>
-          <span>جاري توليد ملف PDF حراري خفيف بمقاس 72mm (أبيض وأسود نقي)...</span>
+          <span>جاري توليد ملف PDF حراري خفيف بمقاس ${m.pageWidthMm}mm (أبيض وأسود نقي)...</span>
         </div>
         <p class="text-xs text-muted" style="margin:0;text-align:center;">
           مصمّم بأقل حجم ممكن لطابعة <strong>RONGTA RPP300</strong> وخدمة <strong>ESCPrint Service</strong>.
@@ -568,7 +630,7 @@ export function openThermalPdfModal(invoice, settings) {
       const stateEl = root.querySelector('#thermal-pdf-state');
       const footerEl = root.querySelector('.modal-footer');
       try {
-        generated = await generateThermalPdfBlob(invoice, settings);
+        generated = await generateThermalPdfBlob(invoice, settings, m.prefs);
         blobUrl = URL.createObjectURL(generated.blob);
         const canShare = canSharePdfFile(generated.file);
         const kb = (generated.blob.size / 1024).toFixed(1);

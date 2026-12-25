@@ -2414,6 +2414,16 @@ img {
   grid-template-columns: repeat(2, 1fr);
 }
 
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.segmented-3 .seg-btn {
+  padding-inline: 4px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
 /* Alerts Modal Cards */
 .alert-card {
   border-radius: var(--r-sm);

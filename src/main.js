@@ -499,6 +499,7 @@ function render() {
       settings,
       updater,
       storageStats,
+      sampleInvoice: invoices[0] || null,
       async onSaveSettings(patch) {
         const next = await updateSettings(patch);
         if (patch.theme !== undefined) applyTheme(next.theme);
