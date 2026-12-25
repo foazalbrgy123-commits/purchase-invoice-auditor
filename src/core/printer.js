@@ -56,9 +56,9 @@ function getSafeFilePart(str, fallback = 'invoice') {
 }
 
 /**
- * Generates a lightweight, pure black-and-white HTML/CSS receipt (384px, scale: 1)
- * with self-contained inline styles so html2canvas renders crisp bold Arabic ligatures
- * and JPEG 0.6 PDF stays well under 50 KB for RONGTA RPP300 / ESCPrint Service.
+ * Generates a crisp, full-width pure black-and-white thermal receipt (576px = 72mm @ 203 DPI)
+ * with margin: 0, padding: 4px, Cairo ExtraBold (800) pure #000000 text, 28/24/20/17px hierarchy,
+ * and generous line-height: 1.5 + padding: 6px 0 so separator lines never touch Arabic glyphs.
  */
 export function buildThermalReceiptHtml(invoice, settings = {}) {
   const cur = invoice.currency || settings.defaultCurrency || 'YER';
@@ -70,12 +70,19 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
     (i) => i.severity === 'danger' || i.type === 'price_spike' || i.severity === 'warn'
   );
 
-  const fontStack = "'Cairo','IBM Plex Sans Arabic',Tahoma,Arial,sans-serif";
-  const sepStyle = 'border-top:1.5px dashed #000000;margin:4px 0;width:100%;height:0;';
-  const kvRow = (label, valueHtml, { extraStyle = '', topBorder = false, valueDir = '', wrap = false } = {}) => `
+  const fontStack = "'Cairo',Tahoma,Arial,sans-serif";
+  const sepStyle = 'border-top:2px dashed #000000;margin:8px 0;width:100%;height:0;';
+  const solidRuleRow = `
     <tr>
-      <td align="right" style="text-align:right;vertical-align:top;white-space:nowrap;padding:${topBorder ? '5px' : '1px'} 0 3px 6px;color:#000000;font-weight:700;${topBorder ? 'border-top:1.5px solid #000000;' : ''}${extraStyle}">${label}</td>
-      <td align="left" ${valueDir ? `dir="${valueDir}"` : ''} style="text-align:left;vertical-align:top;padding:${topBorder ? '5px' : '1px'} 0 3px 0;color:#000000;font-weight:700;${topBorder ? 'border-top:1.5px solid #000000;' : ''}${wrap ? 'overflow-wrap:anywhere;' : 'white-space:nowrap;'}${extraStyle}">${valueHtml}</td>
+      <td colspan="2" style="padding:4px 0;margin:0;">
+        <div style="border-top:2.5px solid #000000;width:100%;height:0;"></div>
+      </td>
+    </tr>
+  `;
+  const kvRow = (label, valueHtml, { extraStyle = '', valueDir = '', wrap = false } = {}) => `
+    <tr>
+      <td align="right" style="text-align:right;vertical-align:top;white-space:nowrap;padding:6px 0 6px 8px;line-height:1.5;color:#000000;font-weight:800;${extraStyle}">${label}</td>
+      <td align="left" ${valueDir ? `dir="${valueDir}"` : ''} style="text-align:left;vertical-align:top;padding:6px 0;line-height:1.5;color:#000000;font-weight:800;${wrap ? 'overflow-wrap:anywhere;' : 'white-space:nowrap;'}${extraStyle}">${valueHtml}</td>
     </tr>
   `;
 
@@ -100,29 +107,29 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
                   ? ` [+${lr.priceChangePct}%]`
                   : ` [وفر ${Math.abs(lr.unitPriceDiff)}]`
                 : '';
-          const tdBorder = isLast ? 'border-bottom:0;' : 'border-bottom:1px dashed #000000;';
+          const tdBorder = isLast ? 'border-bottom:0;' : 'border-bottom:2px dashed #000000;';
           return `
             <tr class="th-item-row" style="page-break-inside:avoid;break-inside:avoid;">
-              <td class="th-col-name" style="padding:4px 2px 6px;vertical-align:top;text-align:right;overflow-wrap:anywhere;color:#000000;font-weight:700;line-height:1.42;${tdBorder}">${escapeHtml(it.name || `بند ${idx + 1}`)}${it.unit ? ` (${escapeHtml(it.unit)})` : ''}${flag ? ` ${escapeHtml(flag.trim())}` : ''}</td>
-              <td class="th-col-qty" style="padding:4px 2px 6px;vertical-align:top;text-align:center;white-space:nowrap;color:#000000;font-weight:700;line-height:1.42;${tdBorder}">${Number(it.qty) || 0}</td>
-              <td class="th-col-num" style="padding:4px 2px 6px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:700;line-height:1.42;${tdBorder}">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</td>
-              <td class="th-col-num" style="padding:4px 2px 6px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:700;line-height:1.42;${tdBorder}">${escapeHtml(formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, ''))}</td>
+              <td class="th-col-name" style="padding:6px 0 11px 4px;vertical-align:top;text-align:right;overflow-wrap:anywhere;color:#000000;font-weight:800;font-size:20px;line-height:1.5;${tdBorder}">${escapeHtml(it.name || `بند ${idx + 1}`)}${it.unit ? ` (${escapeHtml(it.unit)})` : ''}${flag ? ` ${escapeHtml(flag.trim())}` : ''}</td>
+              <td class="th-col-qty" style="padding:6px 2px 11px;vertical-align:top;text-align:center;white-space:nowrap;color:#000000;font-weight:800;font-size:20px;line-height:1.5;${tdBorder}">${Number(it.qty) || 0}</td>
+              <td class="th-col-num" style="padding:6px 2px 11px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:800;font-size:20px;line-height:1.5;${tdBorder}">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</td>
+              <td class="th-col-num" style="padding:6px 0 11px 2px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:800;font-size:20px;line-height:1.5;${tdBorder}">${escapeHtml(formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, ''))}</td>
             </tr>
           `;
         })
         .join('')
-    : `<tr class="th-item-row"><td colspan="4" style="text-align:center;padding:6px 0;color:#000000;font-weight:700;">لا توجد بنود تفصيلية</td></tr>`;
+    : `<tr class="th-item-row"><td colspan="4" style="text-align:center;padding:6px 0;font-size:20px;line-height:1.5;color:#000000;font-weight:800;">لا توجد بنود تفصيلية</td></tr>`;
 
   const alertsBlock =
     issues.length > 0
       ? `
         <div class="th-sep" style="${sepStyle}"></div>
-        <div class="th-alerts" style="width:100%;text-align:right;padding-bottom:3px;page-break-inside:avoid;break-inside:avoid;">
-          <div class="th-alerts-title" style="margin-bottom:2px;font-size:12px;color:#000000;font-weight:700;">التنبيهات (${issues.length}):</div>
+        <div class="th-alerts" style="width:100%;text-align:right;padding:6px 0;page-break-inside:avoid;break-inside:avoid;">
+          <div class="th-alerts-title" style="padding:4px 0;font-size:24px;line-height:1.5;color:#000000;font-weight:800;">التنبيهات (${issues.length}):</div>
           ${issues
             .map(
               (iss) =>
-                `<div class="th-alert-line" style="font-size:11px;line-height:1.38;margin-bottom:1.5px;color:#000000;font-weight:700;">- ${escapeHtml(iss.title)}</div>`
+                `<div class="th-alert-line" style="padding:4px 0;font-size:20px;line-height:1.5;color:#000000;font-weight:800;">- ${escapeHtml(iss.title)}</div>`
             )
             .join('')}
         </div>
@@ -142,16 +149,16 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
       class="thermal-receipt"
       dir="rtl"
       lang="ar"
-      style="width:384px;max-width:384px;padding:6px 8px 10px;margin:0;background:#ffffff;color:#000000;font-family:${fontStack};font-size:12.5px;font-weight:700;line-height:1.4;letter-spacing:0;box-sizing:border-box;text-align:right;"
+      style="width:576px;max-width:576px;margin:0;padding:4px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:20px;font-weight:800;line-height:1.5;letter-spacing:0;box-sizing:border-box;text-align:right;"
     >
-      <div class="th-header" style="text-align:center;padding-bottom:4px;">
-        <div class="th-brand" style="font-size:16px;line-height:1.3;color:#000000;font-weight:700;">تموينات التعاون - تدقيق مشتريات</div>
-        <div class="th-sub" style="font-size:11.5px;line-height:1.35;color:#000000;font-weight:700;margin-top:1px;">سند تدقيق فاتورة مشتريات (72mm)</div>
+      <div class="th-header" style="text-align:center;padding:6px 0;">
+        <div class="th-brand" style="font-size:28px;line-height:1.5;color:#000000;font-weight:800;">تموينات التعاون - تدقيق مشتريات</div>
+        <div class="th-sub" style="font-size:24px;line-height:1.5;color:#000000;font-weight:800;padding-top:2px;">سند تدقيق فاتورة مشتريات</div>
       </div>
 
       <div class="th-sep" style="${sepStyle}"></div>
 
-      <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:700;font-size:12px;">
+      <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:800;font-size:20px;">
         <tbody>
           ${kvRow('المورد:', escapeHtml(invoice.supplierName || 'غير محدد'), { wrap: true })}
           ${kvRow('رقم الفاتورة:', escapeHtml(invoice.invoiceNumber || 'بدون رقم'), { valueDir: 'ltr' })}
@@ -162,19 +169,19 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
 
       <div class="th-sep" style="${sepStyle}"></div>
 
-      <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:700;font-size:11.8px;">
+      <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:800;font-size:20px;">
         <colgroup>
-          <col style="width:42%;" />
-          <col style="width:14%;" />
-          <col style="width:20%;" />
-          <col style="width:24%;" />
+          <col style="width:41%;" />
+          <col style="width:13%;" />
+          <col style="width:21%;" />
+          <col style="width:25%;" />
         </colgroup>
         <thead>
           <tr>
-            <th class="th-col-name" style="border-bottom:1.5px solid #000000;padding:2px 2px 5px;font-size:11.5px;text-align:right;white-space:nowrap;color:#000000;font-weight:700;line-height:1.35;">الصنف</th>
-            <th class="th-col-qty" style="border-bottom:1.5px solid #000000;padding:2px 2px 5px;font-size:11.5px;text-align:center;white-space:nowrap;color:#000000;font-weight:700;line-height:1.35;">الكمية</th>
-            <th class="th-col-num" style="border-bottom:1.5px solid #000000;padding:2px 2px 5px;font-size:11.5px;text-align:left;white-space:nowrap;color:#000000;font-weight:700;line-height:1.35;">السعر</th>
-            <th class="th-col-num" style="border-bottom:1.5px solid #000000;padding:2px 2px 5px;font-size:11.5px;text-align:left;white-space:nowrap;color:#000000;font-weight:700;line-height:1.35;">الإجمالي</th>
+            <th class="th-col-name" style="border-bottom:2.5px solid #000000;padding:6px 0 10px;font-size:20px;text-align:right;white-space:nowrap;color:#000000;font-weight:800;line-height:1.5;">الصنف</th>
+            <th class="th-col-qty" style="border-bottom:2.5px solid #000000;padding:6px 0 10px;font-size:20px;text-align:center;white-space:nowrap;color:#000000;font-weight:800;line-height:1.5;">الكمية</th>
+            <th class="th-col-num" style="border-bottom:2.5px solid #000000;padding:6px 0 10px;font-size:20px;text-align:left;white-space:nowrap;color:#000000;font-weight:800;line-height:1.5;">السعر</th>
+            <th class="th-col-num" style="border-bottom:2.5px solid #000000;padding:6px 0 10px;font-size:20px;text-align:left;white-space:nowrap;color:#000000;font-weight:800;line-height:1.5;">الإجمالي</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -182,17 +189,18 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
 
       <div class="th-sep" style="${sepStyle}"></div>
 
-      <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:700;font-size:12px;">
+      <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:800;font-size:20px;">
         <tbody>
-          ${kvRow('المجموع الفرعي:', escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur)), { extraStyle: 'padding-bottom:4px;' })}
-          ${Number(invoice.discount) > 0 ? kvRow('الخصم:', `- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}`, { extraStyle: 'padding-bottom:4px;' }) : ''}
-          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${invoice.taxRate}%):`, escapeHtml(formatMoneyPlain(a.computedTax, cur)), { extraStyle: 'padding-bottom:4px;' }) : ''}
-          ${kvRow('الإجمالي النهائي:', escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur)), { topBorder: true, extraStyle: 'font-size:13.5px;padding-bottom:3px;' })}
+          ${kvRow('المجموع الفرعي:', escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur)), { extraStyle: 'font-size:20px;' })}
+          ${Number(invoice.discount) > 0 ? kvRow('الخصم:', `- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}`, { extraStyle: 'font-size:20px;' }) : ''}
+          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${invoice.taxRate}%):`, escapeHtml(formatMoneyPlain(a.computedTax, cur)), { extraStyle: 'font-size:20px;' }) : ''}
+          ${solidRuleRow}
+          ${kvRow('الإجمالي النهائي:', escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur)), { extraStyle: 'font-size:24px;' })}
           ${
             Math.abs(a.totalDiff || 0) > 0.01
               ? `
-            ${kvRow('المسجل بالفاتورة:', escapeHtml(formatMoneyPlain(invoice.statedTotal, cur)))}
-            ${kvRow('الفرق المكتشف:', `${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}`)}
+            ${kvRow('المسجل بالفاتورة:', escapeHtml(formatMoneyPlain(invoice.statedTotal, cur)), { extraStyle: 'font-size:20px;' })}
+            ${kvRow('الفرق المكتشف:', `${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}`, { extraStyle: 'font-size:20px;' })}
           `
               : ''
           }
@@ -201,14 +209,14 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
 
       <div class="th-sep" style="${sepStyle}"></div>
 
-      <div class="th-status-box" style="text-align:center;border:1.5px solid #000000;padding:4px 6px 6px;margin:2px 0;font-size:12.5px;line-height:1.35;color:#000000;font-weight:700;page-break-inside:avoid;break-inside:avoid;">
+      <div class="th-status-box" style="text-align:center;border:3px solid #000000;padding:8px 4px 13px;margin:6px 0;font-size:24px;line-height:1.5;color:#000000;font-weight:800;page-break-inside:avoid;break-inside:avoid;">
         حالة التدقيق: ${escapeHtml(st.short)} (${a.score ?? 100}/100)
       </div>
 
       ${alertsBlock}
 
       <div class="th-sep" style="${sepStyle}"></div>
-      <div class="th-footer" style="text-align:center;font-size:10.5px;color:#000000;font-weight:700;line-height:1.35;padding-top:1px;">
+      <div class="th-footer" style="text-align:center;font-size:17px;color:#000000;font-weight:800;line-height:1.5;padding:6px 0;">
         <div>${escapeHtml(printedAt)}</div>
         <div>مدقق فواتير المشتريات</div>
       </div>
@@ -217,10 +225,11 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
 }
 
 /**
- * Converts rendered canvas pixels strictly to pure #000000 or #FFFFFF
- * (eliminating gray anti-aliasing for sharp thermal printing).
+ * Strict 1-bit Monochrome Threshold filter:
+ * Any pixel darker than threshold (190) becomes pure #000000, lighter becomes pure #FFFFFF.
+ * Eliminates all gray anti-aliasing blur around Arabic letters for sharp thermal heads.
  */
-function applyThermalMonochromeThreshold(canvas, threshold = 185) {
+function applyThermalMonochromeThreshold(canvas, threshold = 190) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return canvas;
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -245,26 +254,28 @@ function applyThermalMonochromeThreshold(canvas, threshold = 185) {
 }
 
 /**
- * Renders the thermal receipt HTML template into a strict pure black-and-white canvas
- * (384px wide, scale: 1) shared by Web Bluetooth ESC/POS printing and receipt.pdf fallback.
+ * Renders the full-width 576px thermal receipt HTML template into a razor-sharp
+ * 1-bit monochrome canvas (threshold 190, scale: 1) shared by BLE ESC/POS and receipt.pdf.
  */
-export async function renderThermalReceiptCanvas(invoice, settings = {}, { threshold = 185 } = {}) {
-  const widthPx = 384; // compact thermal width (scale: 1)
+export async function renderThermalReceiptCanvas(invoice, settings = {}, { threshold = 190 } = {}) {
+  const widthPx = 576; // Full 72mm printable width @ 203 DPI for RONGTA RPP300 (80mm roll)
 
   if (document.fonts?.load) {
     try {
       await Promise.all([
-        document.fonts.load('700 16px "Cairo"'),
-        document.fonts.load('700 12px "Cairo"'),
+        document.fonts.load('800 28px "Cairo"'),
+        document.fonts.load('800 24px "Cairo"'),
+        document.fonts.load('800 20px "Cairo"'),
+        document.fonts.load('700 20px "Cairo"'),
       ]);
       await document.fonts.ready;
     } catch {
-      // fallback gracefully to system Arabic fonts offline
+      // fallback gracefully to Tahoma / Arial offline
     }
   }
 
   const host = document.createElement('div');
-  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${widthPx}px;background:#ffffff;z-index:-1;`;
+  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${widthPx}px;margin:0;padding:0;background:#ffffff;z-index:-1;`;
   host.innerHTML = buildThermalReceiptHtml(invoice, settings);
   document.body.appendChild(host);
 
@@ -298,14 +309,13 @@ export async function renderThermalReceiptCanvas(invoice, settings = {}, { thres
 }
 
 /**
- * Generates an ultra-light thermal PDF Blob (< 50 KB) sized exactly 72mm wide
- * with dynamic height matching the receipt content only (no trailing blank space).
- * Renders at 384px width with scale: 1, strict B&W threshold, JPEG 0.6, and FAST compression.
- * Downloaded filename: receipt.pdf.
+ * Generates a sharp, pure black-and-white thermal PDF Blob sized exactly 72mm wide
+ * (image spanning full 0..72mm with zero side margins) and dynamic height matching content.
+ * Saved as lossless PNG inside PDF after 1-bit threshold (190) for crisp zero-blur Arabic text.
  */
 export async function generateThermalPdfBlob(invoice, settings = {}) {
   const pageWidthMm = 72;
-  const canvas = await renderThermalReceiptCanvas(invoice, settings, { threshold: 185 });
+  const canvas = await renderThermalReceiptCanvas(invoice, settings, { threshold: 190 });
 
   const pdfHeight = Math.max(20, Number(((canvas.height * pageWidthMm) / canvas.width).toFixed(1)));
   const orientation = pdfHeight >= pageWidthMm ? 'portrait' : 'landscape';
@@ -317,8 +327,8 @@ export async function generateThermalPdfBlob(invoice, settings = {}) {
     compress: true,
   });
 
-  const imgData = canvas.toDataURL('image/jpeg', 0.6);
-  pdf.addImage(imgData, 'JPEG', 0, 0, pageWidthMm, pdfHeight, '', 'FAST');
+  const imgData = canvas.toDataURL('image/png');
+  pdf.addImage(imgData, 'PNG', 0, 0, pageWidthMm, pdfHeight, '', 'SLOW');
 
   const blob = pdf.output('blob');
   const filename = 'receipt.pdf';

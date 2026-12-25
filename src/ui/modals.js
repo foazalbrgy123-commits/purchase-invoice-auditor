@@ -466,11 +466,11 @@ export async function handleThermalBluetoothPrint(invoice, settings) {
 
       (async () => {
         try {
-          const canvas = await renderThermalReceiptCanvas(invoice, settings, { threshold: 185 });
+          const canvas = await renderThermalReceiptCanvas(invoice, settings, { threshold: 190 });
           if (cancelled) return;
 
           const escPosBytes = encodeCanvasToEscPosRaster(canvas, {
-            threshold: 185,
+            threshold: 190,
             bandHeight: 128,
             feedLines: 3,
           });

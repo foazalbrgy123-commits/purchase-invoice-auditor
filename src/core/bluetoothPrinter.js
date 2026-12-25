@@ -225,7 +225,7 @@ export function disconnectBluetoothPrinter() {
  */
 export function encodeImageDataToEscPosRaster(
   imageData,
-  { threshold = 185, bandHeight = 128, feedLines = 3 } = {}
+  { threshold = 190, bandHeight = 128, feedLines = 3 } = {}
 ) {
   const width = imageData.width;
   const height = imageData.height;
