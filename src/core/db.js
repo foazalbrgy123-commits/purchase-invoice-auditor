@@ -1,8 +1,9 @@
 // Ultra-fast Local Storage Engine: IndexedDB + In-Memory Reactive Cache
 // Sub-millisecond reads with durable offline persistence on Android Chrome.
+import { normalizeArabic, normalizeUnit } from './utils.js';
 
 const DB_NAME = 'purchase_invoice_auditor_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const DEFAULT_SETTINGS = {
   storeName: 'مؤسسة النور التجارية',
@@ -18,13 +19,25 @@ export const DEFAULT_SETTINGS = {
   seeded: false,
   customSuppliers: [],
   customUnits: [],
+  lastSaleSeq: 0,
 };
 
 let dbPromise = null;
 const invoiceCache = new Map();
+const salesCache = new Map();
+const salePricesCache = new Map();
+const customItemsCache = new Map();
 let settingsCache = { ...DEFAULT_SETTINGS };
 let initialized = false;
 const listeners = new Set();
+
+function salePriceKey(name, unit) {
+  return `${normalizeArabic(name)}__${normalizeUnit(unit || 'حبة')}`;
+}
+
+function customItemKey(name) {
+  return normalizeArabic(name);
+}
 
 function openDatabase() {
   if (dbPromise) return dbPromise;
@@ -44,6 +57,18 @@ function openDatabase() {
       }
       if (!db.objectStoreNames.contains('settings')) {
         db.createObjectStore('settings', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('sales')) {
+        const salesStore = db.createObjectStore('sales', { keyPath: 'id' });
+        salesStore.createIndex('date', 'date', { unique: false });
+        salesStore.createIndex('invoiceNumber', 'invoiceNumber', { unique: false });
+        salesStore.createIndex('updatedAt', 'updatedAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('salePrices')) {
+        db.createObjectStore('salePrices', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('customItems')) {
+        db.createObjectStore('customItems', { keyPath: 'key' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -78,15 +103,42 @@ export async function initDB() {
   if (initialized) return;
   try {
     const db = await openDatabase();
-    const tx = db.transaction(['invoices', 'settings'], 'readonly');
-    const [rawInvoices, rawSettings] = await Promise.all([
+    const storeNames = ['invoices', 'settings', 'sales', 'salePrices', 'customItems'].filter((n) =>
+      db.objectStoreNames.contains(n)
+    );
+    const tx = db.transaction(storeNames, 'readonly');
+    const [rawInvoices, rawSettings, rawSales, rawSalePrices, rawCustomItems] = await Promise.all([
       txRequest(tx.objectStore('invoices').getAll()),
       txRequest(tx.objectStore('settings').getAll()),
+      db.objectStoreNames.contains('sales')
+        ? txRequest(tx.objectStore('sales').getAll())
+        : Promise.resolve([]),
+      db.objectStoreNames.contains('salePrices')
+        ? txRequest(tx.objectStore('salePrices').getAll())
+        : Promise.resolve([]),
+      db.objectStoreNames.contains('customItems')
+        ? txRequest(tx.objectStore('customItems').getAll())
+        : Promise.resolve([]),
     ]);
 
     invoiceCache.clear();
     for (const inv of rawInvoices || []) {
       invoiceCache.set(inv.id, inv);
+    }
+
+    salesCache.clear();
+    for (const sale of rawSales || []) {
+      if (sale?.id) salesCache.set(sale.id, sale);
+    }
+
+    salePricesCache.clear();
+    for (const row of rawSalePrices || []) {
+      if (row?.key) salePricesCache.set(row.key, row);
+    }
+
+    customItemsCache.clear();
+    for (const row of rawCustomItems || []) {
+      if (row?.key) customItemsCache.set(row.key, row);
     }
 
     settingsCache = { ...DEFAULT_SETTINGS };
@@ -100,6 +152,12 @@ export async function initDB() {
     try {
       const saved = JSON.parse(localStorage.getItem('pia_fallback_invoices') || '[]');
       saved.forEach((inv) => invoiceCache.set(inv.id, inv));
+      const savedSales = JSON.parse(localStorage.getItem('pia_fallback_sales') || '[]');
+      savedSales.forEach((s) => s?.id && salesCache.set(s.id, s));
+      const savedPrices = JSON.parse(localStorage.getItem('pia_fallback_sale_prices') || '[]');
+      savedPrices.forEach((p) => p?.key && salePricesCache.set(p.key, p));
+      const savedItems = JSON.parse(localStorage.getItem('pia_fallback_custom_items') || '[]');
+      savedItems.forEach((i) => i?.key && customItemsCache.set(i.key, i));
       const savedSet = JSON.parse(localStorage.getItem('pia_fallback_settings') || '{}');
       settingsCache = { ...DEFAULT_SETTINGS, ...savedSet };
     } catch {
@@ -112,6 +170,15 @@ export async function initDB() {
 function persistFallback() {
   try {
     localStorage.setItem('pia_fallback_invoices', JSON.stringify(Array.from(invoiceCache.values())));
+    localStorage.setItem('pia_fallback_sales', JSON.stringify(Array.from(salesCache.values())));
+    localStorage.setItem(
+      'pia_fallback_sale_prices',
+      JSON.stringify(Array.from(salePricesCache.values()))
+    );
+    localStorage.setItem(
+      'pia_fallback_custom_items',
+      JSON.stringify(Array.from(customItemsCache.values()))
+    );
     localStorage.setItem('pia_fallback_settings', JSON.stringify(settingsCache));
   } catch {
     // quota full
@@ -334,8 +401,239 @@ export async function getStorageStats() {
   const approxJsonBytes = new Blob([JSON.stringify(Array.from(invoiceCache.values()))]).size;
   return {
     count: invoiceCache.size,
+    salesCount: salesCache.size,
     approxJsonBytes,
     usageBytes: Math.max(usageBytes, approxJsonBytes),
     quotaBytes,
   };
+}
+
+// ============================================================================
+// Quick Cashier («الكاشير السريع») — Strictly separate local IndexedDB stores
+// ============================================================================
+
+export function getSalesSync() {
+  return Array.from(salesCache.values()).sort((a, b) => {
+    const dateDiff = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dateDiff !== 0) return dateDiff;
+    const seqDiff = (Number(b.seq) || 0) - (Number(a.seq) || 0);
+    if (seqDiff !== 0) return seqDiff;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+}
+
+export function getSalesByDateSync(isoDate) {
+  const target = String(isoDate || '').slice(0, 10);
+  if (!target) return getSalesSync();
+  return getSalesSync().filter((s) => String(s.date || '').slice(0, 10) === target);
+}
+
+export function getSaleSync(id) {
+  return salesCache.get(id) || null;
+}
+
+export function getCurrentMaxSaleSeq() {
+  let maxSeq = Number(settingsCache.lastSaleSeq) || 0;
+  for (const s of salesCache.values()) {
+    const seq = Number(s.seq) || 0;
+    if (seq > maxSeq) maxSeq = seq;
+    const parsedNum = parseInt(String(s.invoiceNumber || '').replace(/\D+/g, ''), 10);
+    if (Number.isFinite(parsedNum) && parsedNum > maxSeq && parsedNum < 1000000) {
+      maxSeq = parsedNum;
+    }
+  }
+  return maxSeq;
+}
+
+export async function getNextSaleNumber() {
+  const nextSeq = getCurrentMaxSaleSeq() + 1;
+  await updateSettings({ lastSaleSeq: nextSeq });
+  return { seq: nextSeq, invoiceNumber: String(nextSeq).padStart(4, '0') };
+}
+
+export async function saveSale(sale) {
+  const now = Date.now();
+  const record = {
+    ...sale,
+    seq: Number(sale.seq) || getCurrentMaxSaleSeq() + 1,
+    invoiceNumber:
+      String(sale.invoiceNumber || '').trim() ||
+      String(Number(sale.seq) || getCurrentMaxSaleSeq() + 1).padStart(4, '0'),
+    createdAt: sale.createdAt || now,
+    updatedAt: now,
+  };
+  salesCache.set(record.id, record);
+  const seqVal = Math.max(Number(settingsCache.lastSaleSeq) || 0, Number(record.seq) || 0);
+  settingsCache = { ...settingsCache, lastSaleSeq: seqVal };
+
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction(['sales', 'settings'], 'readwrite');
+    tx.objectStore('sales').put(record);
+    tx.objectStore('settings').put({ key: 'lastSaleSeq', value: seqVal });
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  emit();
+  return record;
+}
+
+export async function deleteSale(id) {
+  salesCache.delete(id);
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('sales', 'readwrite');
+    tx.objectStore('sales').delete(id);
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  emit();
+}
+
+export function getSalePriceSync(name, unit) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return null;
+  const key = salePriceKey(cleanName, unit || 'حبة');
+  return salePricesCache.get(key) || null;
+}
+
+export function getAllSalePricesSync() {
+  return Array.from(salePricesCache.values()).sort(
+    (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+  );
+}
+
+export async function saveSalePrice(name, unit, price) {
+  const cleanName = String(name || '').trim();
+  const numPrice = Number(price);
+  if (!cleanName || !Number.isFinite(numPrice) || numPrice <= 0) return null;
+  const cleanUnit = String(unit || 'حبة').trim() || 'حبة';
+  const entry = {
+    key: salePriceKey(cleanName, cleanUnit),
+    name: cleanName,
+    unit: cleanUnit,
+    canonicalUnit: normalizeUnit(cleanUnit),
+    price: numPrice,
+    updatedAt: Date.now(),
+  };
+  salePricesCache.set(entry.key, entry);
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('salePrices', 'readwrite');
+    tx.objectStore('salePrices').put(entry);
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  return entry;
+}
+
+export async function saveSalePricesBulk(entries = []) {
+  const now = Date.now();
+  const records = [];
+  for (const it of entries) {
+    const cleanName = String(it?.name || '').trim();
+    const numPrice = Number(it?.price);
+    if (!cleanName || !Number.isFinite(numPrice) || numPrice <= 0) continue;
+    const cleanUnit = String(it?.unit || 'حبة').trim() || 'حبة';
+    const rec = {
+      key: salePriceKey(cleanName, cleanUnit),
+      name: cleanName,
+      unit: cleanUnit,
+      canonicalUnit: normalizeUnit(cleanUnit),
+      price: numPrice,
+      updatedAt: now,
+    };
+    salePricesCache.set(rec.key, rec);
+    records.push(rec);
+  }
+  if (!records.length) return [];
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('salePrices', 'readwrite');
+    const store = tx.objectStore('salePrices');
+    records.forEach((r) => store.put(r));
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  return records;
+}
+
+export function getCustomItemsSync() {
+  return Array.from(customItemsCache.values()).sort(
+    (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+  );
+}
+
+export async function addCustomItem(name, defaultUnit = 'حبة') {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return null;
+  const key = customItemKey(cleanName);
+  if (!key) return null;
+  const entry = {
+    key,
+    name: cleanName,
+    defaultUnit: String(defaultUnit || 'حبة').trim() || 'حبة',
+    updatedAt: Date.now(),
+  };
+  customItemsCache.set(key, entry);
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('customItems', 'readwrite');
+    tx.objectStore('customItems').put(entry);
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  return entry;
+}
+
+export async function addCustomItemsBulk(items = []) {
+  const now = Date.now();
+  const records = [];
+  for (const it of items) {
+    const cleanName = String(it?.name || '').trim();
+    const key = customItemKey(cleanName);
+    if (!cleanName || !key) continue;
+    const rec = {
+      key,
+      name: cleanName,
+      defaultUnit: String(it?.unit || it?.defaultUnit || 'حبة').trim() || 'حبة',
+      updatedAt: now,
+    };
+    customItemsCache.set(key, rec);
+    records.push(rec);
+  }
+  if (!records.length) return [];
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('customItems', 'readwrite');
+    const store = tx.objectStore('customItems');
+    records.forEach((r) => store.put(r));
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  return records;
 }

@@ -375,11 +375,12 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
   });
 }
 
-function showBleErrorModal(err, invoice, settings) {
+function showBleErrorModal(err, invoice, settings, options = {}) {
   const isNotFound = err?.code === 'not_found';
   const title = isNotFound ? 'لم تظهر الطابعة في البلوتوث (BLE)' : 'تعذرت الطباعة عبر البلوتوث';
   const message =
     err?.message || 'حدث خطأ أثناء الاتصال بالطابعة عبر البلوتوث (Web Bluetooth).';
+  const pdfLabel = options.filename || 'receipt.pdf';
 
   openModal({
     title,
@@ -394,7 +395,7 @@ function showBleErrorModal(err, invoice, settings) {
         </div>
         <div class="card-subtle text-xs text-muted" style="line-height:1.65;">
           • تأكد من تشغيل طابعة <strong>RONGTA RPP300</strong> واقترابها من الجوال، ومن استخدام <strong>Google Chrome</strong> على أندرويد.<br />
-          • إذا لم تظهر الطابعة أبداً في القائمة، فإصدارها غالباً <strong>Bluetooth Classic</strong> فقط ولا يدعم <strong>BLE</strong> — يمكنك عندها استخدام زر <strong>تنزيل receipt.pdf</strong> أدناه كبديل فوري.
+          • إذا لم تظهر الطابعة أبداً في القائمة، فإصدارها غالباً <strong>Bluetooth Classic</strong> فقط ولا يدعم <strong>BLE</strong> — يمكنك عندها استخدام زر <strong>تنزيل ${escapeHtml(pdfLabel)}</strong> أدناه كبديل فوري.
         </div>
       </div>
     `,
@@ -404,22 +405,22 @@ function showBleErrorModal(err, invoice, settings) {
           ${icon('printer')} <span>إعادة المحاولة (BLE)</span>
         </button>
         <button type="button" class="btn btn-secondary flex-1" id="btn-ble-pdf-fallback">
-          ${icon('download')} <span>تنزيل receipt.pdf</span>
+          ${icon('download')} <span>تنزيل ${escapeHtml(pdfLabel)}</span>
         </button>
       </div>
     `,
     onMount(root) {
       root.querySelector('#btn-ble-retry')?.addEventListener('click', () => {
-        handleThermalBluetoothPrint(invoice, settings);
+        handleThermalBluetoothPrint(invoice, settings, options);
       });
       root.querySelector('#btn-ble-pdf-fallback')?.addEventListener('click', () => {
-        openThermalPdfModal(invoice, settings);
+        openThermalPdfModal(invoice, settings, options);
       });
     },
   });
 }
 
-export async function handleThermalBluetoothPrint(invoice, settings) {
+export async function handleThermalBluetoothPrint(invoice, settings, options = {}) {
   const preInfo = getConnectedPrinterInfo();
   if (!preInfo.connected) {
     showToast('جاري البحث عن طابعة BLE حرارية...', 'default', 2200);
@@ -430,7 +431,7 @@ export async function handleThermalBluetoothPrint(invoice, settings) {
   try {
     connection = await connectBluetoothPrinter();
   } catch (err) {
-    showBleErrorModal(err, invoice, settings);
+    showBleErrorModal(err, invoice, settings, options);
     return;
   }
 
@@ -471,7 +472,10 @@ export async function handleThermalBluetoothPrint(invoice, settings) {
 
       (async () => {
         try {
-          const canvas = await renderThermalReceiptCanvas(invoice, settings, { threshold: 190 });
+          const canvas = await renderThermalReceiptCanvas(invoice, settings, {
+            threshold: 190,
+            htmlBuilder: options.htmlBuilder || null,
+          });
           if (cancelled) return;
 
           const escPosBytes = encodeCanvasToEscPosRaster(canvas, {
@@ -531,7 +535,7 @@ export async function handleThermalBluetoothPrint(invoice, settings) {
               </div>
             `;
             footerEl.querySelector('#btn-ble-print-again')?.addEventListener('click', () => {
-              handleThermalBluetoothPrint(invoice, settings);
+              handleThermalBluetoothPrint(invoice, settings, options);
             });
             footerEl.querySelector('#btn-ble-disconnect-done')?.addEventListener('click', () => {
               disconnectBluetoothPrinter();
@@ -541,7 +545,7 @@ export async function handleThermalBluetoothPrint(invoice, settings) {
           }
         } catch (err) {
           if (cancelled) return;
-          showBleErrorModal(err, invoice, settings);
+          showBleErrorModal(err, invoice, settings, options);
         }
       })();
     },
@@ -551,13 +555,19 @@ export async function handleThermalBluetoothPrint(invoice, settings) {
   });
 }
 
-export function openThermalPreviewModal(invoice, settings = {}, prefsOverride = null) {
+export function openThermalPreviewModal(
+  invoice,
+  settings = {},
+  prefsOverride = null,
+  options = {}
+) {
   const targetInvoice = invoice || buildSampleThermalInvoice(settings);
   const m = getThermalMetrics(prefsOverride || getThermalSettings());
   const paperLabel = m.is58 ? '58mm (384px)' : '80mm (576px)';
+  const modalTitle = options.title || `معاينة سريعة — ${paperLabel}`;
 
   openModal({
-    title: `معاينة سريعة — ${paperLabel}`,
+    title: modalTitle,
     bodyHtml: `
       <div class="stack-sm">
         <div class="card-subtle text-xs text-muted" style="text-align:center;line-height:1.5;">
@@ -572,13 +582,26 @@ export function openThermalPreviewModal(invoice, settings = {}, prefsOverride = 
         </div>
       </div>
     `,
-    footerHtml: `<button type="button" class="btn btn-primary btn-block" data-modal-close>إغلاق المعاينة</button>`,
+    footerHtml: options.showPrintActions
+      ? `<div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+          <button type="button" class="btn btn-primary flex-1" id="btn-prev-ble-print">${icon('printer')} <span>طباعة BLE</span></button>
+          <button type="button" class="btn btn-secondary flex-1" id="btn-prev-pdf-dl">${icon('download')} <span>PDF حراري</span></button>
+        </div>`
+      : `<button type="button" class="btn btn-primary btn-block" data-modal-close>إغلاق المعاينة</button>`,
     async onMount(root) {
+      root.querySelector('#btn-prev-ble-print')?.addEventListener('click', () => {
+        handleThermalBluetoothPrint(targetInvoice, settings, options);
+      });
+      root.querySelector('#btn-prev-pdf-dl')?.addEventListener('click', () => {
+        openThermalPdfModal(targetInvoice, settings, options);
+      });
+
       const stage = root.querySelector('#quick-thermal-preview-stage');
       try {
         const canvas = await renderThermalReceiptCanvas(targetInvoice, settings, {
           threshold: 190,
           thermalSettings: m.prefs,
+          htmlBuilder: options.htmlBuilder || null,
         });
         const dataUrl = canvas.toDataURL('image/png');
         if (stage) {
@@ -607,13 +630,13 @@ export function openThermalPreviewModal(invoice, settings = {}, prefsOverride = 
   });
 }
 
-export function openThermalPdfModal(invoice, settings) {
+export function openThermalPdfModal(invoice, settings, options = {}) {
   const m = getThermalMetrics(getThermalSettings());
   let generated = null;
   let blobUrl = '';
 
   openModal({
-    title: `طباعة حرارية — PDF مضغوط (${m.pageWidthMm}mm)`,
+    title: options.pdfTitle || `طباعة حرارية — PDF مضغوط (${m.pageWidthMm}mm)`,
     bodyHtml: `
       <div class="stack-sm" id="thermal-pdf-state">
         <div class="ai-progress">
@@ -630,7 +653,10 @@ export function openThermalPdfModal(invoice, settings) {
       const stateEl = root.querySelector('#thermal-pdf-state');
       const footerEl = root.querySelector('.modal-footer');
       try {
-        generated = await generateThermalPdfBlob(invoice, settings, m.prefs);
+        generated = await generateThermalPdfBlob(invoice, settings, m.prefs, {
+          htmlBuilder: options.htmlBuilder || null,
+          filename: options.filename || 'receipt.pdf',
+        });
         blobUrl = URL.createObjectURL(generated.blob);
         const canShare = canSharePdfFile(generated.file);
         const kb = (generated.blob.size / 1024).toFixed(1);

@@ -1,0 +1,1165 @@
+// «الكاشير السريع» — Offline-First POS Sales Invoices & Daily Sales Log
+// Strictly separate from supplier purchase invoices (read-only access to purchase catalog for autocomplete & faint "آخر شراء" hint).
+import { buildItemCatalog } from '../core/auditor.js';
+import { parseSalesOrderWithAI } from '../core/cashierAi.js';
+import {
+  addCustomItemsBulk,
+  deleteSale,
+  getAllSalePricesSync,
+  getCustomItemsSync,
+  getNextSaleNumber,
+  getSalePriceSync,
+  getSalesByDateSync,
+  saveSale,
+  saveSalePricesBulk,
+} from '../core/db.js';
+import { icon } from '../core/icons.js';
+import { buildSalesReceiptHtml } from '../core/printer.js';
+import {
+  COMMON_UNITS,
+  compressInvoiceImage,
+  escapeHtml,
+  formatDateArabic,
+  formatMoney,
+  formatMoneyPlain,
+  normalizeArabic,
+  normalizeUnit,
+  roundMoney,
+  todayISO,
+  toNumber,
+  uid,
+} from '../core/utils.js';
+import {
+  closeModal,
+  handleThermalBluetoothPrint,
+  openModal,
+  openThermalPdfModal,
+  openThermalPreviewModal,
+  showToast,
+} from './modals.js';
+
+const ADD_UNIT_SENTINEL = '__ADD_CASHIER_UNIT__';
+const BASE_CASHIER_UNITS = [...COMMON_UNITS, 'عروسة', 'كيلو'];
+
+export function createEmptySaleDraft(settings = {}) {
+  return {
+    id: uid('sale'),
+    seq: null,
+    invoiceNumber: '',
+    isEditing: false,
+    createdAt: null,
+    date: todayISO(),
+    customerName: 'عميل نقدي',
+    paymentType: 'cash', // 'cash' | 'credit'
+    currency: settings.defaultCurrency || 'YER',
+    discount: 0,
+    items: [{ name: '', unit: 'حبة', qty: 1, unitPrice: '' }],
+  };
+}
+
+function getSalesPrintOptions(sale) {
+  const numLabel = sale?.invoiceNumber ? `#${sale.invoiceNumber}` : '';
+  return {
+    htmlBuilder: (doc, s, p) => buildSalesReceiptHtml(doc, s, p),
+    title: `معاينة فاتورة مبيعات ${numLabel}`.trim(),
+    pdfTitle: `PDF حراري — فاتورة مبيعات ${numLabel}`.trim(),
+    filename: `sales-${sale?.invoiceNumber || 'receipt'}.pdf`,
+    showPrintActions: true,
+  };
+}
+
+function buildMergedSuggestions(purchaseCatalog, customItems, salePrices) {
+  const byNormName = new Map();
+
+  // 1. Purchase invoice items (read-only)
+  for (const entry of purchaseCatalog) {
+    const norm = entry.normName || normalizeArabic(entry.name);
+    if (!norm) continue;
+    if (!byNormName.has(norm)) {
+      byNormName.set(norm, {
+        name: entry.name,
+        normName: norm,
+        defaultUnit: entry.unit || 'حبة',
+        lastPurchasePrice: entry.unitPrice > 0 ? entry.unitPrice : null,
+        lastPurchaseUnit: entry.unit || 'حبة',
+        lastSalePrice: null,
+        lastSaleUnit: null,
+        currency: entry.currency || 'YER',
+        source: 'purchase',
+      });
+    }
+  }
+
+  // 2. Saved sale prices (enrich or add)
+  for (const sp of salePrices) {
+    const norm = normalizeArabic(sp.name);
+    if (!norm) continue;
+    const existing = byNormName.get(norm);
+    if (existing) {
+      if (existing.lastSalePrice === null && sp.price > 0) {
+        existing.lastSalePrice = sp.price;
+        existing.lastSaleUnit = sp.unit || 'حبة';
+        existing.defaultUnit = sp.unit || existing.defaultUnit;
+      }
+    } else {
+      byNormName.set(norm, {
+        name: sp.name,
+        normName: norm,
+        defaultUnit: sp.unit || 'حبة',
+        lastPurchasePrice: null,
+        lastPurchaseUnit: null,
+        lastSalePrice: sp.price > 0 ? sp.price : null,
+        lastSaleUnit: sp.unit || 'حبة',
+        currency: 'YER',
+        source: 'sale',
+      });
+    }
+  }
+
+  // 3. Manually added cashier items
+  for (const ci of customItems) {
+    const norm = normalizeArabic(ci.name);
+    if (!norm) continue;
+    if (!byNormName.has(norm)) {
+      byNormName.set(norm, {
+        name: ci.name,
+        normName: norm,
+        defaultUnit: ci.defaultUnit || 'حبة',
+        lastPurchasePrice: null,
+        lastPurchaseUnit: null,
+        lastSalePrice: null,
+        lastSaleUnit: null,
+        currency: 'YER',
+        source: 'custom',
+      });
+    }
+  }
+
+  return Array.from(byNormName.values());
+}
+
+/**
+ * Finds the latest recorded supplier purchase price for an item (screen-only hint).
+ * Prefers exact normalized (name + unit) match, falls back to same normalized name.
+ */
+function findLatestPurchaseHint(name, unit, purchaseCatalog) {
+  const nName = normalizeArabic(name || '');
+  if (!nName) return null;
+  const nUnit = normalizeUnit(unit || 'حبة');
+
+  let anyUnitMatch = null;
+  for (const entry of purchaseCatalog) {
+    if ((entry.normName || normalizeArabic(entry.name)) !== nName) continue;
+    if (!entry.unitPrice || entry.unitPrice <= 0) continue;
+    if ((entry.canonicalUnit || normalizeUnit(entry.unit)) === nUnit) {
+      return { price: entry.unitPrice, unit: entry.unit, currency: entry.currency || 'YER', exactUnit: true };
+    }
+    if (!anyUnitMatch) {
+      anyUnitMatch = {
+        price: entry.unitPrice,
+        unit: entry.unit,
+        currency: entry.currency || 'YER',
+        exactUnit: false,
+      };
+    }
+  }
+  return anyUnitMatch;
+}
+
+function formatPurchaseHintText(hint, fallbackCur = 'YER') {
+  if (!hint || !hint.price) return '';
+  const numOnly = formatMoneyPlain(hint.price, hint.currency || fallbackCur).replace(/\s+\S+$/, '');
+  return `آخر شراء: ${numOnly} / ${hint.unit}`;
+}
+
+function calcSaleTotals(draft) {
+  const items = Array.isArray(draft.items) ? draft.items : [];
+  let subtotal = 0;
+  for (const it of items) {
+    const qty = Math.max(0, toNumber(it.qty, 0));
+    const price = Math.max(0, toNumber(it.unitPrice, 0));
+    subtotal = roundMoney(subtotal + qty * price, 2);
+  }
+  const discount = Math.max(0, toNumber(draft.discount, 0));
+  const total = Math.max(0, roundMoney(subtotal - discount, 2));
+  return { subtotal, discount, total };
+}
+
+function formatSaleTime(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+export function renderCashierView({
+  saleDraft,
+  subTab = 'new',
+  logDate,
+  purchaseInvoices = [],
+  customUnits = [],
+  settings = {},
+  onAddUnit,
+  onChangeSubTab,
+  onChangeLogDate,
+  onReplaceDraft,
+  onSaleSaved,
+}) {
+  const cur = saleDraft.currency || settings.defaultCurrency || 'YER';
+  const activeLogDate = logDate || todayISO();
+  const todayCount = getSalesByDateSync(todayISO()).length;
+
+  let activeUnits = [...BASE_CASHIER_UNITS];
+  for (const u of customUnits || []) {
+    if (u && !activeUnits.includes(u)) activeUnits.push(u);
+  }
+  // Include any unit already present on the draft items so selects stay in sync
+  for (const it of saleDraft.items || []) {
+    const u = String(it?.unit || '').trim();
+    if (u && !activeUnits.includes(u)) activeUnits.push(u);
+  }
+
+  const purchaseCatalog = buildItemCatalog(purchaseInvoices);
+  const customItems = getCustomItemsSync();
+  const salePrices = getAllSalePricesSync();
+  const suggestions = buildMergedSuggestions(purchaseCatalog, customItems, salePrices);
+
+  let aiBusy = false;
+  let aiStatusText = '';
+
+  function buildUnitOptions(selectedUnit) {
+    const clean = String(selectedUnit || 'حبة').trim() || 'حبة';
+    const selNorm = normalizeUnit(clean);
+    const matched = activeUnits.find((u) => normalizeUnit(u) === selNorm) || clean;
+    const list = activeUnits.includes(matched) ? activeUnits : [matched, ...activeUnits];
+    return (
+      list
+        .map(
+          (u) =>
+            `<option value="${escapeHtml(u)}" ${u === matched ? 'selected' : ''}>${escapeHtml(u)}</option>`
+        )
+        .join('') + `<option value="${ADD_UNIT_SENTINEL}">+ إضافة وحدة...</option>`
+    );
+  }
+
+  function renderSubTabsHtml() {
+    return `
+      <div class="cashier-subtabs" role="tablist" aria-label="أقسام الكاشير السريع">
+        <button
+          type="button"
+          class="cashier-subtab ${subTab === 'new' ? 'active' : ''}"
+          data-cashier-tab="new"
+          role="tab"
+          aria-selected="${subTab === 'new' ? 'true' : 'false'}"
+        >
+          ${icon('receipt')}
+          <span>${saleDraft.isEditing ? `تعديل #${escapeHtml(saleDraft.invoiceNumber)}` : 'فاتورة مبيعات جديدة'}</span>
+        </button>
+        <button
+          type="button"
+          class="cashier-subtab ${subTab === 'log' ? 'active' : ''}"
+          data-cashier-tab="log"
+          role="tab"
+          aria-selected="${subTab === 'log' ? 'true' : 'false'}"
+        >
+          ${icon('list')}
+          <span>سجل المبيعات اليومي</span>
+          ${todayCount > 0 ? `<span class="cashier-count-pill num">${todayCount}</span>` : ''}
+        </button>
+      </div>
+    `;
+  }
+
+  function renderItemRowHtml(it, idx) {
+    const qty = Math.max(0, toNumber(it.qty, 0));
+    const price = Math.max(0, toNumber(it.unitPrice, 0));
+    const lineTotal = roundMoney(qty * price, 2);
+    const hint = findLatestPurchaseHint(it.name, it.unit, purchaseCatalog);
+    const hintText = formatPurchaseHintText(hint, cur);
+    const numTotal = formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, '');
+
+    return `
+      <tr class="cashier-row" data-row-idx="${idx}">
+        <td class="col-item">
+          <div class="ac-wrap">
+            <input
+              type="text"
+              class="cashier-input cashier-name-input"
+              data-cfield="name"
+              data-idx="${idx}"
+              value="${escapeHtml(it.name || '')}"
+              placeholder="اسم الصنف..."
+              autocomplete="off"
+            />
+            <div class="ac-slot" data-ac-slot="${idx}"></div>
+          </div>
+        </td>
+        <td class="col-unit">
+          <select class="cashier-select" data-cfield="unit" data-idx="${idx}" aria-label="الوحدة">
+            ${buildUnitOptions(it.unit)}
+          </select>
+        </td>
+        <td class="col-qty">
+          <input
+            type="number"
+            inputmode="decimal"
+            step="any"
+            min="0"
+            class="cashier-input num"
+            data-cfield="qty"
+            data-idx="${idx}"
+            value="${escapeHtml(it.qty ?? 1)}"
+            aria-label="الكمية"
+          />
+        </td>
+        <td class="col-price">
+          <input
+            type="number"
+            inputmode="decimal"
+            step="any"
+            min="0"
+            class="cashier-input num"
+            data-cfield="unitPrice"
+            data-idx="${idx}"
+            value="${escapeHtml(it.unitPrice ?? '')}"
+            placeholder="0"
+            aria-label="السعر"
+          />
+          <div class="cashier-purchase-hint" data-hint-slot="${idx}">${escapeHtml(hintText)}</div>
+        </td>
+        <td class="col-total">
+          <div class="cashier-total-cell">
+            <span class="num fw-bold" data-total-slot="${idx}">${escapeHtml(numTotal)}</span>
+            <button
+              type="button"
+              class="cashier-del-btn"
+              data-remove-row="${idx}"
+              title="حذف الصنف"
+              aria-label="حذف الصنف"
+            >${icon('close')}</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
+  function renderNewSaleHtml() {
+    const totals = calcSaleTotals(saleDraft);
+    const items = Array.isArray(saleDraft.items) ? saleDraft.items : [];
+
+    return `
+      <div class="stack" id="cashier-new-view">
+        ${
+          saleDraft.isEditing
+            ? `
+          <div class="cashier-edit-banner">
+            <div class="row" style="gap:8px;min-width:0;flex-wrap:wrap;">
+              ${icon('edit')}
+              <span>تعديل فاتورة <strong class="num">#${escapeHtml(saleDraft.invoiceNumber)}</strong> <span class="num" style="white-space:nowrap;">(${escapeHtml(saleDraft.date)})</span></span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-sale-edit" style="flex-shrink:0;">إلغاء</button>
+          </div>`
+            : ''
+        }
+
+        <!-- Invoice Header Fields -->
+        <div class="card stack-sm cashier-header-card">
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="c-customer">اسم العميل</label>
+              <input
+                type="text"
+                id="c-customer"
+                class="input"
+                value="${escapeHtml(saleDraft.customerName ?? 'عميل نقدي')}"
+                placeholder="عميل نقدي"
+              />
+            </div>
+            <div class="field">
+              <label>نوع الفاتورة</label>
+              <div class="segmented cashier-pay-seg">
+                <button type="button" class="pay-cash ${saleDraft.paymentType === 'cash' ? 'active' : ''}" data-pay-type="cash">نقد</button>
+                <button type="button" class="pay-credit ${saleDraft.paymentType === 'credit' ? 'active' : ''}" data-pay-type="credit">آجل</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="c-discount">الخصم (اختياري)</label>
+              <input
+                type="number"
+                inputmode="decimal"
+                step="any"
+                min="0"
+                id="c-discount"
+                class="input num"
+                value="${saleDraft.discount > 0 ? escapeHtml(saleDraft.discount) : ''}"
+                placeholder="0"
+              />
+            </div>
+            <div class="field">
+              <label for="c-date">التاريخ</label>
+              <input type="date" id="c-date" class="input" value="${escapeHtml(saleDraft.date || todayISO())}" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 3 Quick Item Entry Actions (plus Autocomplete directly inside the table) -->
+        <div class="cashier-entry-actions">
+          <button type="button" class="btn btn-whatsapp btn-sm cashier-action-btn" id="btn-cashier-wa" ${aiBusy ? 'disabled' : ''}>
+            ${icon('whatsapp')}
+            <span>لصق طلب (واتساب)</span>
+          </button>
+          <button type="button" class="btn btn-soft btn-sm cashier-action-btn" id="btn-cashier-photo" ${aiBusy ? 'disabled' : ''}>
+            ${icon('camera')}
+            <span>تصوير ورقة طلبات</span>
+          </button>
+          <button type="button" class="btn btn-primary btn-sm cashier-action-btn" id="btn-cashier-add-row">
+            ${icon('plus')}
+            <span>إضافة صنف</span>
+          </button>
+          <input type="file" id="input-cashier-order-photo" accept="image/*" capture="environment" class="sr-only" />
+        </div>
+
+        ${
+          aiBusy
+            ? `<div class="ai-progress"><span class="spinner"></span><span>${escapeHtml(aiStatusText || 'جاري قراءة الطلب بالذكاء الاصطناعي...')}</span></div>`
+            : ''
+        }
+
+        <!-- 5-Column Sales Table -->
+        <div class="card cashier-table-card">
+          <div class="cashier-table-wrap">
+            <table class="cashier-table" aria-label="أصناف فاتورة المبيعات">
+              <colgroup>
+                <col class="c-col-item" />
+                <col class="c-col-unit" />
+                <col class="c-col-qty" />
+                <col class="c-col-price" />
+                <col class="c-col-total" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>الصنف</th>
+                  <th>الوحدة</th>
+                  <th>الكمية</th>
+                  <th>السعر</th>
+                  <th>الإجمالي</th>
+                </tr>
+              </thead>
+              <tbody id="cashier-items-body">
+                ${items.map((it, idx) => renderItemRowHtml(it, idx)).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div class="cashier-hint-note">
+            ${icon('info')}
+            <span>تلميح «آخر شراء» يظهر على الشاشة فقط للمساعدة في التسعير ولا يُطبع في الفاتورة أبداً.</span>
+          </div>
+        </div>
+
+        <!-- Totals & Save/Print Bar -->
+        <div class="card cashier-totals-card stack-sm">
+          <div class="row-between text-sm">
+            <span class="text-muted">المجموع الفرعي</span>
+            <strong id="c-subtotal">${formatMoney(totals.subtotal, cur)}</strong>
+          </div>
+          <div class="row-between text-sm" id="c-discount-row" style="${totals.discount > 0 ? '' : 'display:none;'}">
+            <span class="text-muted">الخصم</span>
+            <strong id="c-discount-display" style="color:var(--danger);">- ${formatMoney(totals.discount, cur)}</strong>
+          </div>
+          <div class="divider"></div>
+          <div class="row-between cashier-grand-row">
+            <span>الإجمالي النهائي</span>
+            <strong id="c-grand-total" style="color:var(--brand);">${formatMoney(totals.total, cur)}</strong>
+          </div>
+
+          <div class="cashier-save-actions mt-1">
+            <button type="button" class="btn btn-primary flex-1 cashier-save-print-btn" id="btn-cashier-save-print">
+              ${icon('printer')}
+              <span>${saleDraft.isEditing ? 'حفظ التعديلات وطباعة' : 'حفظ وطباعة فاتورة مبيعات'}</span>
+            </button>
+            <button type="button" class="btn btn-secondary" id="btn-cashier-preview" title="معاينة حرارية / PDF">
+              ${icon('eye')}
+              <span>معاينة</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDailyLogHtml() {
+    const daySales = getSalesByDateSync(activeLogDate);
+    let cashTotal = 0;
+    let creditTotal = 0;
+    for (const s of daySales) {
+      const val = Number(s.total) || 0;
+      if (s.paymentType === 'credit' || s.paymentType === 'آجل') {
+        creditTotal = roundMoney(creditTotal + val, 2);
+      } else {
+        cashTotal = roundMoney(cashTotal + val, 2);
+      }
+    }
+    const grandTotal = roundMoney(cashTotal + creditTotal, 2);
+
+    return `
+      <div class="stack" id="cashier-log-view">
+        <div class="card row-between wrap" style="gap:10px;padding:12px 14px;">
+          <div class="row" style="gap:8px;">
+            <strong class="text-sm">تاريخ السجل:</strong>
+            <input type="date" id="c-log-date" class="input" style="width:auto;min-height:38px;padding:0 10px;" value="${escapeHtml(activeLogDate)}" />
+          </div>
+          <span class="badge badge-ok">${daySales.length} فاتورة</span>
+        </div>
+
+        <div class="cashier-log-kpis">
+          <div class="cashier-kpi cash">
+            <span>نقدي</span>
+            <strong>${formatMoney(cashTotal, cur)}</strong>
+          </div>
+          <div class="cashier-kpi credit">
+            <span>آجل</span>
+            <strong>${formatMoney(creditTotal, cur)}</strong>
+          </div>
+          <div class="cashier-kpi total">
+            <span>الإجمالي الكلي</span>
+            <strong>${formatMoney(grandTotal, cur)}</strong>
+          </div>
+        </div>
+
+        ${
+          daySales.length === 0
+            ? `
+          <div class="card empty-state">
+            ${icon('receipt')}
+            <h3>لا توجد مبيعات في ${escapeHtml(formatDateArabic(activeLogDate))}</h3>
+            <p>ابدأ بإصدار فاتورة مبيعات جديدة من تبويب «فاتورة مبيعات جديدة» وسيتم حفظها هنا تلقائياً.</p>
+          </div>`
+            : `
+          <div class="stack-sm">
+            ${daySales
+              .map((s) => {
+                const isCredit = s.paymentType === 'credit' || s.paymentType === 'آجل';
+                const itemCount = Array.isArray(s.items) ? s.items.length : 0;
+                return `
+                  <article class="card cashier-sale-card">
+                    <div class="row-between" style="align-items:flex-start;gap:10px;">
+                      <div style="min-width:0;">
+                        <div class="row" style="gap:6px;flex-wrap:wrap;">
+                          <span class="cashier-seq-badge num">#${escapeHtml(s.invoiceNumber || s.seq || '—')}</span>
+                          <strong class="cashier-cust-name">${escapeHtml(s.customerName || 'عميل نقدي')}</strong>
+                          <span class="badge ${isCredit ? 'badge-warn' : 'badge-ok'}">${isCredit ? 'آجل' : 'نقد'}</span>
+                        </div>
+                        <div class="text-xs text-muted mt-1">
+                          ${escapeHtml(formatSaleTime(s.updatedAt || s.createdAt))} • ${itemCount} ${itemCount === 1 ? 'صنف' : itemCount === 2 ? 'صنفان' : 'أصناف'}${Number(s.discount) > 0 ? ` • خصم: ${escapeHtml(formatMoneyPlain(s.discount, s.currency || cur))}` : ''}
+                        </div>
+                      </div>
+                      <div class="cashier-sale-amount">
+                        <strong>${formatMoney(s.total, s.currency || cur)}</strong>
+                      </div>
+                    </div>
+                    <div class="cashier-sale-actions mt-2">
+                      <button type="button" class="btn btn-secondary btn-sm flex-1" data-edit-sale="${escapeHtml(s.id)}">
+                        ${icon('edit')} <span>تعديل</span>
+                      </button>
+                      <button type="button" class="btn btn-primary btn-sm flex-1" data-reprint-sale="${escapeHtml(s.id)}">
+                        ${icon('printer')} <span>إعادة طباعة</span>
+                      </button>
+                      <button type="button" class="btn btn-soft btn-sm" data-pdf-sale="${escapeHtml(s.id)}" title="تصدير PDF حراري" aria-label="PDF حراري">
+                        ${icon('download')}
+                      </button>
+                      <button type="button" class="btn btn-danger btn-sm" data-delete-sale="${escapeHtml(s.id)}" title="حذف الفاتورة" aria-label="حذف الفاتورة">
+                        ${icon('trash')}
+                      </button>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>`
+        }
+      </div>
+    `;
+  }
+
+  function buildHtml() {
+    return `
+      <div class="stack" id="cashier-root">
+        ${renderSubTabsHtml()}
+        ${subTab === 'log' ? renderDailyLogHtml() : renderNewSaleHtml()}
+      </div>
+    `;
+  }
+
+  function rerender(root) {
+    closeAllAutocomplete(root);
+    const parent = root?.parentElement;
+    if (!parent) return;
+    parent.innerHTML = buildHtml();
+    bind(parent);
+  }
+
+  function updateTotalsDom(root) {
+    const totals = calcSaleTotals(saleDraft);
+    const subEl = root.querySelector('#c-subtotal');
+    if (subEl) subEl.innerHTML = formatMoney(totals.subtotal, cur);
+    const discRow = root.querySelector('#c-discount-row');
+    const discDisp = root.querySelector('#c-discount-display');
+    if (discRow) discRow.style.display = totals.discount > 0 ? '' : 'none';
+    if (discDisp) discDisp.innerHTML = `- ${formatMoney(totals.discount, cur)}`;
+    const grandEl = root.querySelector('#c-grand-total');
+    if (grandEl) grandEl.innerHTML = formatMoney(totals.total, cur);
+  }
+
+  function updateRowDom(root, idx) {
+    const it = saleDraft.items[idx];
+    if (!it) return;
+    const qty = Math.max(0, toNumber(it.qty, 0));
+    const price = Math.max(0, toNumber(it.unitPrice, 0));
+    const lineTotal = roundMoney(qty * price, 2);
+    const totalSlot = root.querySelector(`[data-total-slot="${idx}"]`);
+    if (totalSlot) {
+      totalSlot.textContent = formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, '');
+    }
+    const hintSlot = root.querySelector(`[data-hint-slot="${idx}"]`);
+    if (hintSlot) {
+      const hint = findLatestPurchaseHint(it.name, it.unit, purchaseCatalog);
+      hintSlot.textContent = formatPurchaseHintText(hint, cur);
+    }
+    updateTotalsDom(root);
+  }
+
+  function applyAutoSalePrice(idx, root) {
+    const it = saleDraft.items[idx];
+    if (!it || !String(it.name || '').trim()) return;
+    const saved = getSalePriceSync(it.name, it.unit || 'حبة');
+    if (saved && saved.price > 0) {
+      it.unitPrice = saved.price;
+      const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+      if (priceInput) priceInput.value = String(saved.price);
+      updateRowDom(root, idx);
+    }
+  }
+
+  function closeAllAutocomplete(root) {
+    document.getElementById('cashier-floating-ac')?.remove();
+    root?.querySelectorAll?.('.ac-slot').forEach((slot) => {
+      slot.innerHTML = '';
+    });
+  }
+
+  function renderAutocomplete(root, idx, queryText) {
+    closeAllAutocomplete(root);
+    const inputEl = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
+    if (!inputEl) return;
+
+    const nq = normalizeArabic(queryText || '');
+    const matches = nq
+      ? suggestions.filter((s) => s.normName.includes(nq)).slice(0, 7)
+      : suggestions.slice(0, 6);
+
+    if (!matches.length) return;
+
+    const rect = inputEl.getBoundingClientRect();
+    const menuWidth = Math.min(Math.max(rect.width + 110, 260), window.innerWidth - 24);
+    const rightEdge = Math.min(window.innerWidth - 12, Math.max(menuWidth + 12, rect.right));
+    const leftPos = Math.max(12, rightEdge - menuWidth);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openAbove = spaceBelow < 210 && rect.top > 210;
+
+    const portal = document.createElement('div');
+    portal.id = 'cashier-floating-ac';
+    portal.className = 'cashier-floating-ac';
+    portal.setAttribute('role', 'listbox');
+    portal.style.width = `${Math.round(menuWidth)}px`;
+    portal.style.left = `${Math.round(leftPos)}px`;
+    if (openAbove) {
+      portal.style.bottom = `${Math.round(window.innerHeight - rect.top + 4)}px`;
+    } else {
+      portal.style.top = `${Math.round(rect.bottom + 4)}px`;
+    }
+
+    portal.innerHTML = matches
+      .map((m, mi) => {
+        const metaParts = [];
+        if (m.lastSalePrice) {
+          const sNum = formatMoneyPlain(m.lastSalePrice, cur).replace(/\s+\S+$/, '');
+          metaParts.push(`<span class="ac-sale-tag">بيع ${escapeHtml(sNum)}</span>`);
+        }
+        if (m.lastPurchasePrice) {
+          const pNum = formatMoneyPlain(m.lastPurchasePrice, m.currency || cur).replace(/\s+\S+$/, '');
+          metaParts.push(`<span class="ac-unit">شراء ${escapeHtml(pNum)}/${escapeHtml(m.lastPurchaseUnit)}</span>`);
+        }
+        return `
+          <button type="button" class="ac-option" data-ac-pick="${idx}" data-ac-mi="${mi}" data-ac-name="${escapeHtml(m.name)}" data-ac-unit="${escapeHtml(m.defaultUnit)}">
+            <span class="ac-name">${escapeHtml(m.name)}</span>
+            <span class="ac-meta" style="display:flex;flex-direction:column;align-items:flex-end;gap:1px;">
+              ${metaParts.join('') || `<span class="ac-unit">${escapeHtml(m.defaultUnit)}</span>`}
+            </span>
+          </button>
+        `;
+      })
+      .join('');
+
+    portal.querySelectorAll('[data-ac-pick]').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const pickedName = btn.dataset.acName;
+        const pickedUnit = btn.dataset.acUnit || 'حبة';
+        const it = saleDraft.items[idx];
+        if (!it) return;
+        it.name = pickedName;
+        it.unit = pickedUnit;
+        if (!activeUnits.includes(pickedUnit)) activeUnits.push(pickedUnit);
+
+        const nameInput = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
+        if (nameInput) nameInput.value = pickedName;
+
+        const unitSel = root.querySelector(`[data-cfield="unit"][data-idx="${idx}"]`);
+        if (unitSel) {
+          unitSel.innerHTML = buildUnitOptions(pickedUnit);
+          unitSel.value = pickedUnit;
+        }
+
+        // Auto-fill last saved sale price for (name, unit)
+        const savedPrice = getSalePriceSync(pickedName, pickedUnit);
+        if (savedPrice && savedPrice.price > 0) {
+          it.unitPrice = savedPrice.price;
+          const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+          if (priceInput) priceInput.value = String(savedPrice.price);
+        }
+
+        closeAllAutocomplete(root);
+        updateRowDom(root, idx);
+      });
+    });
+
+    document.body.appendChild(portal);
+  }
+
+  function appendParsedOrderItems(parsedItems, customerName, root) {
+    if (customerName && (!saleDraft.customerName || saleDraft.customerName.trim() === 'عميل نقدي')) {
+      saleDraft.customerName = customerName.trim();
+    }
+    // Remove trailing completely empty starter row before appending
+    saleDraft.items = (saleDraft.items || []).filter(
+      (it) => String(it.name || '').trim() || toNumber(it.unitPrice, 0) > 0
+    );
+    for (const raw of parsedItems) {
+      const name = String(raw.name || '').trim();
+      if (!name) continue;
+      const unit = String(raw.unit || 'حبة').trim() || 'حبة';
+      const qty = toNumber(raw.qty, 1) || 1;
+      const saved = getSalePriceSync(name, unit);
+      if (!activeUnits.includes(unit)) activeUnits.push(unit);
+      saleDraft.items.push({
+        name,
+        unit,
+        qty,
+        unitPrice: saved && saved.price > 0 ? saved.price : '',
+      });
+    }
+    if (saleDraft.items.length === 0) {
+      saleDraft.items.push({ name: '', unit: 'حبة', qty: 1, unitPrice: '' });
+    }
+    rerender(root.querySelector('#cashier-root'));
+  }
+
+  function buildValidatedSaleObject(overrideMeta = {}) {
+    const validItems = (saleDraft.items || [])
+      .map((it) => {
+        const name = String(it.name || '').trim();
+        const unit = String(it.unit || 'حبة').trim() || 'حبة';
+        const qty = Math.max(0, toNumber(it.qty, 0));
+        const unitPrice = Math.max(0, toNumber(it.unitPrice, 0));
+        return { name, unit, qty, unitPrice, lineTotal: roundMoney(qty * unitPrice, 2) };
+      })
+      .filter((it) => it.name && it.qty > 0);
+
+    if (validItems.length === 0) return null;
+
+    const subtotal = roundMoney(
+      validItems.reduce((sum, it) => sum + it.lineTotal, 0),
+      2
+    );
+    const discount = Math.max(0, toNumber(saleDraft.discount, 0));
+    const total = Math.max(0, roundMoney(subtotal - discount, 2));
+
+    return {
+      id: saleDraft.id || uid('sale'),
+      seq: overrideMeta.seq ?? saleDraft.seq,
+      invoiceNumber: overrideMeta.invoiceNumber ?? (saleDraft.invoiceNumber || 'معاينة'),
+      date: saleDraft.date || todayISO(),
+      customerName: String(saleDraft.customerName || '').trim() || 'عميل نقدي',
+      paymentType: saleDraft.paymentType === 'credit' ? 'credit' : 'cash',
+      currency: cur,
+      subtotal,
+      discount,
+      total,
+      items: validItems,
+      createdAt: saleDraft.createdAt || Date.now(),
+    };
+  }
+
+  function openWhatsappOrderModal(root) {
+    openModal({
+      title: 'لصق طلب عميل (واتساب)',
+      bodyHtml: `
+        <div class="stack-sm">
+          <p class="text-xs text-muted" style="margin:0;line-height:1.55;">
+            الصق رسالة طلب العميل من واتساب ليتم فرزها تلقائياً وإسقاط الأصناف في الجدول (مع استرجاع آخر سعر بيع إن كان محفوظاً). يعمل بالذكاء الاصطناعي ومع محلل عربي محلي أوفلاين.
+          </p>
+          <div class="field">
+            <label for="wa-order-text">نص رسالة الطلب</label>
+            <textarea
+              id="wa-order-text"
+              class="textarea"
+              rows="7"
+              placeholder="مثال:&#10;العميل: بقالة الأمل&#10;2 كرتون ماء شملان&#10;3 شدة عصير راني&#10;1 كيس سكر أبيض"
+            ></textarea>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-wa-fill-sample" style="align-self:flex-start;">
+            ${icon('sparkles')} إدراج مثال تجريبي
+          </button>
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn-whatsapp flex-1" id="btn-wa-parse-now">
+          ${icon('sparkles')} <span>تحليل وإسقاط في الجدول</span>
+        </button>
+      `,
+      onMount(modalRoot) {
+        const ta = modalRoot.querySelector('#wa-order-text');
+        const parseBtn = modalRoot.querySelector('#btn-wa-parse-now');
+        modalRoot.querySelector('#btn-wa-fill-sample')?.addEventListener('click', () => {
+          if (ta) {
+            ta.value = `السلام عليكم\nالعميل: بقالة الأمل\n2 كرتون ماء شملان\n3 شدة عصير راني\n1 كيس سكر أبيض`;
+          }
+        });
+        parseBtn?.addEventListener('click', async () => {
+          const text = ta?.value?.trim() || '';
+          if (!text) {
+            showToast('يرجى لصق نص طلب العميل أولاً', 'warn');
+            return;
+          }
+          parseBtn.disabled = true;
+          parseBtn.innerHTML = `<span class="spinner"></span><span>جاري التحليل...</span>`;
+          const res = await parseSalesOrderWithAI({ text, settings });
+          if (!res.ok) {
+            parseBtn.disabled = false;
+            parseBtn.innerHTML = `${icon('sparkles')}<span>تحليل وإسقاط في الجدول</span>`;
+            showToast(res.error || 'تعذر استخراج أصناف واضحة', 'danger', 4200);
+            return;
+          }
+          closeModal();
+          appendParsedOrderItems(res.items, res.customerName, root);
+          showToast(
+            res.source === 'ai_gemini'
+              ? `تم استخراج ${res.items.length} أصناف بالذكاء الاصطناعي (${res.model})`
+              : `تم استخراج ${res.items.length} أصناف بالمحلل المحلي`,
+            'ok',
+            3200
+          );
+          if (res.fallbackNotice && res.source !== 'ai_gemini') {
+            console.info(res.fallbackNotice);
+          }
+        });
+      },
+    });
+  }
+
+  function bind(root) {
+    // Inner 2-tab switch
+    root.querySelectorAll('[data-cashier-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        onChangeSubTab?.(btn.dataset.cashierTab);
+      });
+    });
+
+    // ----- Daily Log View bindings -----
+    if (subTab === 'log') {
+      root.querySelector('#c-log-date')?.addEventListener('change', (e) => {
+        onChangeLogDate?.(e.target.value || todayISO());
+      });
+
+      root.querySelectorAll('[data-edit-sale]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.editSale);
+          if (!sale) return;
+          const cloned = JSON.parse(JSON.stringify(sale));
+          onReplaceDraft?.({
+            ...cloned,
+            isEditing: true,
+          });
+          onChangeSubTab?.('new');
+          showToast(`تم فتح الفاتورة #${sale.invoiceNumber} للتعديل`, 'default');
+        });
+      });
+
+      root.querySelectorAll('[data-reprint-sale]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.reprintSale);
+          if (!sale) return;
+          handleThermalBluetoothPrint(sale, settings, getSalesPrintOptions(sale));
+        });
+      });
+
+      root.querySelectorAll('[data-pdf-sale]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.pdfSale);
+          if (!sale) return;
+          openThermalPdfModal(sale, settings, getSalesPrintOptions(sale));
+        });
+      });
+
+      root.querySelectorAll('[data-delete-sale]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.deleteSale);
+          if (!sale) return;
+          if (!confirm(`هل تريد حذف فاتورة المبيعات #${sale.invoiceNumber}؟`)) return;
+          await deleteSale(sale.id);
+          showToast(`تم حذف الفاتورة #${sale.invoiceNumber}`, 'ok');
+          rerender(root.querySelector('#cashier-root'));
+        });
+      });
+      return;
+    }
+
+    // ----- New Sale View bindings -----
+    root.querySelector('#btn-cancel-sale-edit')?.addEventListener('click', () => {
+      onReplaceDraft?.(createEmptySaleDraft(settings));
+      onChangeSubTab?.('new');
+      showToast('تم إلغاء التعديل وبدء فاتورة جديدة', 'default');
+    });
+
+    root.querySelector('#c-customer')?.addEventListener('input', (e) => {
+      saleDraft.customerName = e.target.value;
+    });
+    root.querySelector('#c-date')?.addEventListener('change', (e) => {
+      saleDraft.date = e.target.value || todayISO();
+    });
+    root.querySelector('#c-discount')?.addEventListener('input', (e) => {
+      saleDraft.discount = Math.max(0, toNumber(e.target.value, 0));
+      updateTotalsDom(root);
+    });
+    root.querySelectorAll('[data-pay-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        saleDraft.paymentType = btn.dataset.payType;
+        root.querySelectorAll('[data-pay-type]').forEach((b) =>
+          b.classList.toggle('active', b.dataset.payType === saleDraft.paymentType)
+        );
+      });
+    });
+
+    // Entry Method B: WhatsApp Paste
+    root.querySelector('#btn-cashier-wa')?.addEventListener('click', () => {
+      openWhatsappOrderModal(root);
+    });
+
+    // Entry Method C: Order Sheet Photo
+    const photoInput = root.querySelector('#input-cashier-order-photo');
+    root.querySelector('#btn-cashier-photo')?.addEventListener('click', () => {
+      photoInput?.click();
+    });
+    photoInput?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      aiBusy = true;
+      aiStatusText = 'جاري ضغط الصورة وقراءة ورقة الطلبات بالذكاء الاصطناعي...';
+      rerender(root.querySelector('#cashier-root'));
+      try {
+        const compressed = await compressInvoiceImage(file, { enhanceContrast: true });
+        const res = await parseSalesOrderWithAI({
+          imageBase64: compressed.base64,
+          mimeType: compressed.mimeType,
+          settings,
+        });
+        aiBusy = false;
+        if (!res.ok) {
+          rerender(root.querySelector('#cashier-root'));
+          showToast(res.error || 'تعذر قراءة ورقة الطلبات', 'danger', 4500);
+          return;
+        }
+        appendParsedOrderItems(res.items, res.customerName, root);
+        showToast(
+          `تم استخراج ${res.items.length} أصناف من الصورة (${res.model || 'AI'}) — راجع الأسعار قبل الحفظ`,
+          'ok',
+          3800
+        );
+      } catch (err) {
+        aiBusy = false;
+        rerender(root.querySelector('#cashier-root'));
+        showToast(err?.message || 'تعذر تحليل الصورة', 'danger');
+      }
+    });
+
+    // Entry Method D: Quick Manual Row Add
+    root.querySelector('#btn-cashier-add-row')?.addEventListener('click', () => {
+      saleDraft.items.push({ name: '', unit: 'حبة', qty: 1, unitPrice: '' });
+      const newIdx = saleDraft.items.length - 1;
+      rerender(root.querySelector('#cashier-root'));
+      setTimeout(() => {
+        root.querySelector(`[data-cfield="name"][data-idx="${newIdx}"]`)?.focus();
+      }, 30);
+    });
+
+    // Row bindings
+    root.querySelectorAll('[data-remove-row]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.removeRow);
+        if (saleDraft.items.length <= 1) {
+          saleDraft.items = [{ name: '', unit: 'حبة', qty: 1, unitPrice: '' }];
+        } else {
+          saleDraft.items.splice(idx, 1);
+        }
+        rerender(root.querySelector('#cashier-root'));
+      });
+    });
+
+    root.querySelectorAll('[data-cfield="name"]').forEach((input) => {
+      const idx = Number(input.dataset.idx);
+      input.addEventListener('focus', () => {
+        renderAutocomplete(root, idx, input.value);
+      });
+      input.addEventListener('input', () => {
+        if (!saleDraft.items[idx]) return;
+        saleDraft.items[idx].name = input.value;
+        renderAutocomplete(root, idx, input.value);
+        updateRowDom(root, idx);
+      });
+      input.addEventListener('blur', () => {
+        setTimeout(() => {
+          closeAllAutocomplete(root);
+        }, 160);
+        // Check if exact name matches saved sale price and price is empty
+        const it = saleDraft.items[idx];
+        if (it && String(it.name || '').trim() && !toNumber(it.unitPrice, 0)) {
+          applyAutoSalePrice(idx, root);
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-cfield="unit"]').forEach((sel) => {
+      const idx = Number(sel.dataset.idx);
+      sel.addEventListener('change', async () => {
+        const val = sel.value;
+        if (val === ADD_UNIT_SENTINEL) {
+          const newUnit = (window.prompt('أدخل اسم الوحدة الجديدة (مثال: ربطة، جوال، كيلو):') || '').trim();
+          if (newUnit) {
+            if (!activeUnits.includes(newUnit)) activeUnits.push(newUnit);
+            try {
+              await onAddUnit?.(newUnit);
+            } catch {
+              // ignore duplicate
+            }
+            saleDraft.items[idx].unit = newUnit;
+          }
+          sel.innerHTML = buildUnitOptions(saleDraft.items[idx].unit);
+          sel.value = saleDraft.items[idx].unit;
+        } else {
+          saleDraft.items[idx].unit = val;
+        }
+        // Smart pricing: auto-fill last sale price for (item, NEW unit)!
+        applyAutoSalePrice(idx, root);
+        updateRowDom(root, idx);
+      });
+    });
+
+    root.querySelectorAll('[data-cfield="qty"]').forEach((input) => {
+      const idx = Number(input.dataset.idx);
+      input.addEventListener('input', () => {
+        if (!saleDraft.items[idx]) return;
+        saleDraft.items[idx].qty = input.value;
+        updateRowDom(root, idx);
+      });
+    });
+
+    root.querySelectorAll('[data-cfield="unitPrice"]').forEach((input) => {
+      const idx = Number(input.dataset.idx);
+      input.addEventListener('input', () => {
+        if (!saleDraft.items[idx]) return;
+        saleDraft.items[idx].unitPrice = input.value;
+        updateRowDom(root, idx);
+      });
+    });
+
+    // Click outside closes autocomplete dropdowns
+    root.addEventListener('click', (e) => {
+      if (!e.target.closest('.ac-wrap')) {
+        closeAllAutocomplete(root);
+      }
+    });
+
+    // Preview button (without saving)
+    root.querySelector('#btn-cashier-preview')?.addEventListener('click', () => {
+      const previewSale = buildValidatedSaleObject({
+        invoiceNumber: saleDraft.invoiceNumber || 'معاينة',
+      });
+      if (!previewSale) {
+        showToast('أضف صنفاً واحداً على الأقل للمعاينة', 'warn');
+        return;
+      }
+      openThermalPreviewModal(previewSale, settings, null, getSalesPrintOptions(previewSale));
+    });
+
+    // Save & Thermal Print button
+    root.querySelector('#btn-cashier-save-print')?.addEventListener('click', async () => {
+      const candidate = buildValidatedSaleObject();
+      if (!candidate) {
+        showToast('يرجى إدخال اسم صنف وكمية أكبر من صفر', 'warn');
+        return;
+      }
+
+      const wasEditing = Boolean(saleDraft.isEditing && saleDraft.invoiceNumber);
+      let seq = candidate.seq;
+      let invoiceNumber = candidate.invoiceNumber;
+      if (!wasEditing) {
+        const next = await getNextSaleNumber();
+        seq = next.seq;
+        invoiceNumber = next.invoiceNumber;
+      }
+
+      const savedSale = await saveSale({
+        ...candidate,
+        seq,
+        invoiceNumber,
+      });
+
+      // Persist last sale prices per (item + unit) & manual item names for future offline autocomplete
+      await Promise.all([
+        saveSalePricesBulk(
+          savedSale.items.map((it) => ({
+            name: it.name,
+            unit: it.unit,
+            price: it.unitPrice,
+          }))
+        ),
+        addCustomItemsBulk(
+          savedSale.items.map((it) => ({
+            name: it.name,
+            unit: it.unit,
+          }))
+        ),
+      ]);
+
+      showToast(
+        wasEditing
+          ? `تم تحديث فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`
+          : `تم حفظ فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`,
+        'ok',
+        3200
+      );
+
+      // Update app state & reset draft immediately, then trigger thermal print
+      onSaleSaved?.(savedSale);
+      handleThermalBluetoothPrint(savedSale, settings, getSalesPrintOptions(savedSale));
+    });
+  }
+
+  return { html: buildHtml(), bind };
+}

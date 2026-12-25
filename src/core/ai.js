@@ -845,3 +845,120 @@ export async function extractMultiPartInvoice({ parts, settings = {}, onProgress
     invoice,
   };
 }
+
+/**
+ * Reusable Gemini JSON call helper (used by Quick Cashier WhatsApp & order-sheet parsing).
+ * Reuses the exact same 404 fallback chain and ListModels auto-discovery as invoice auditing.
+ */
+export async function runGeminiJsonPrompt({
+  prompt,
+  rawText = '',
+  imageBase64 = '',
+  mimeType = 'image/jpeg',
+  settings = {},
+  preferredModel = '',
+}) {
+  const apiKey = String(settings.geminiApiKey || '').trim();
+  const mode = settings.aiMode || 'auto';
+  const hasKey = apiKey.length > 10;
+
+  if (!navigator.onLine) {
+    return { ok: false, offline: true, error: 'أنت غير متصل بالإنترنت حالياً.' };
+  }
+  if (mode === 'local') {
+    return { ok: false, localMode: true, error: 'تم ضبط التطبيق على الوضع المحلي بدون ذكاء اصطناعي.' };
+  }
+  if (!hasKey) {
+    return {
+      ok: false,
+      needsKey: true,
+      error: 'أضف مفتاح Gemini API في صفحة الإعدادات لتفعيل القراءة بالذكاء الاصطناعي.',
+    };
+  }
+
+  const parts = [{ text: prompt }];
+  if (rawText?.trim()) parts.push({ text: rawText.trim() });
+  if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
+
+  const queue = [];
+  if (preferredModel) queue.push(preferredModel);
+  for (const m of GEMINI_FALLBACK_MODELS) {
+    if (!queue.includes(m)) queue.push(m);
+  }
+
+  const tried = new Set();
+  const attempts = [];
+  let discovered = false;
+
+  while (queue.length > 0) {
+    const model = queue.shift();
+    if (!model || tried.has(model)) continue;
+    tried.add(model);
+
+    const url = getGeminiUrl(model);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+    } catch (netErr) {
+      return {
+        ok: false,
+        model,
+        error: `تعذر الاتصال بالنموذج (${model}): ${netErr.message}`,
+      };
+    }
+
+    if (res.ok) {
+      const data = await res.json();
+      const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!txt) {
+        return {
+          ok: false,
+          model,
+          error: `النموذج (${model}) لم يُرجع بيانات قابلة للقراءة.`,
+        };
+      }
+      const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      return { ok: true, model, data: JSON.parse(cleaned) };
+    }
+
+    const rawErr = await res.text();
+    const googleMessage = extractGoogleErrorMessage(rawErr);
+    attempts.push({ model, status: res.status, message: googleMessage });
+
+    if (res.status !== 404) {
+      return {
+        ok: false,
+        model,
+        status: res.status,
+        error: `النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`,
+      };
+    }
+
+    if (queue.length === 0 && !discovered) {
+      discovered = true;
+      const autoModels = await discoverAvailableModels(apiKey, tried);
+      queue.push(...autoModels);
+    }
+  }
+
+  const details = attempts.map((a) => `• ${a.model} [404]: ${a.message}`).join('\n');
+  return {
+    ok: false,
+    model: attempts[attempts.length - 1]?.model || GEMINI_FALLBACK_MODELS[0],
+    status: 404,
+    error: `فشلت جميع نماذج Gemini الاحتياطية (404):\n${details}`,
+  };
+}

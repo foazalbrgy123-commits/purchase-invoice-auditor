@@ -30,7 +30,8 @@ import {
   initPWAUpdater,
   subscribeUpdater,
 } from './core/updater.js';
-import { normalizeArabic, uid } from './core/utils.js';
+import { normalizeArabic, todayISO, uid } from './core/utils.js';
+import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
 import { renderHistoryView } from './ui/history.js';
 import { renderHomeView } from './ui/home.js';
 import {
@@ -52,10 +53,14 @@ let activeSupplierKey = '';
 let activeSupplierTab = 'invoices';
 let fabOpen = false;
 let draft = null;
+let saleDraft = null;
+let cashierSubTab = 'new';
+let cashierLogDate = todayISO();
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
 const TITLES = {
   home: 'مدقق فواتير المشتريات',
+  cashier: 'الكاشير السريع',
   supplier: 'تفاصيل المورد',
   history: 'سجل الفواتير',
   scan: 'فحص وتدقيق فاتورة',
@@ -89,6 +94,7 @@ function getShellHtml() {
     { id: 'settings', label: 'الإعدادات', ic: 'settings' },
   ];
 
+  const isCashier = currentTab === 'cashier';
   const activeNavId = currentTab === 'supplier' ? 'home' : currentTab;
 
   return `
@@ -110,6 +116,11 @@ function getShellHtml() {
         </button>`
         )
         .join('')}
+      <div class="divider" style="margin:6px 4px;"></div>
+      <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier" style="${isCashier ? 'background:rgba(234,88,12,0.14);color:#ea580c;' : ''}">
+        ${icon('receipt')}
+        <span>الكاشير السريع</span>
+      </button>
       <div class="rail-footer">
         <div class="row" style="gap:6px;">
           <span class="status-dot ${updater.online ? '' : 'offline'}"></span>
@@ -127,7 +138,7 @@ function getShellHtml() {
             <h1>${TITLES[currentTab] || TITLES.home}</h1>
             <p class="header-sub">
               <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
-              <span>${updater.online ? 'تخزين محلي فوري • جاهز' : 'وضع عدم الاتصال نشط'}</span>
+              <span>${isCashier ? 'مبيعات أوفلاين منفصلة' : updater.online ? 'تخزين محلي فوري • جاهز' : 'وضع عدم الاتصال نشط'}</span>
             </p>
           </div>
         </div>
@@ -156,12 +167,23 @@ function getShellHtml() {
         </div>
       </header>
 
+      <div class="app-mode-bar" role="navigation" aria-label="التبديل بين القسمين الرئيسيين">
+        <button type="button" class="app-mode-btn ${!isCashier ? 'active' : ''}" data-nav="home">
+          ${icon('shield')}
+          <span>مدقق المشتريات</span>
+        </button>
+        <button type="button" class="app-mode-btn cashier ${isCashier ? 'active' : ''}" data-nav="cashier">
+          ${icon('receipt')}
+          <span>الكاشير السريع</span>
+        </button>
+      </div>
+
       <main class="app-main" id="view-root"></main>
     </div>
 
-    <!-- Orange Floating Action Button (+) with 3 Quick Options -->
+    <!-- Orange Floating Action Button (+) with 3 Quick Options (Purchase Auditor mode only) -->
     ${
-      currentTab !== 'scan'
+      currentTab !== 'scan' && !isCashier
         ? `
       <div class="fab-backdrop ${fabOpen ? 'open' : ''}" id="fab-backdrop"></div>
       <div class="fab-container ${fabOpen ? 'open' : ''}" id="fab-container">
@@ -186,23 +208,42 @@ function getShellHtml() {
         : ''
     }
 
-    <nav class="bottom-nav" aria-label="شريط التنقل">
-      ${navItems
-        .map((item) =>
-          item.primary
-            ? `
-          <button type="button" class="nav-item nav-scan ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" aria-label="فحص فاتورة جديدة">
-            <span class="nav-scan-btn">${icon('camera')}</span>
-          </button>`
-            : `
-          <button type="button" class="nav-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}">
-            ${icon(item.ic)}
-            <span>${item.label}</span>
-            ${item.badge ? `<span class="nav-badge num">${item.badge}</span>` : ''}
-          </button>`
-        )
-        .join('')}
-    </nav>
+    ${
+      isCashier
+        ? `
+      <nav class="bottom-nav cashier-bottom-nav" aria-label="شريط الكاشير السريع">
+        <button type="button" class="nav-item ${cashierSubTab === 'new' ? 'active' : ''}" data-cashier-nav="new">
+          ${icon('receipt')}
+          <span>فاتورة جديدة</span>
+        </button>
+        <button type="button" class="nav-item ${cashierSubTab === 'log' ? 'active' : ''}" data-cashier-nav="log">
+          ${icon('list')}
+          <span>سجل المبيعات</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="home">
+          ${icon('shield')}
+          <span>مدقق المشتريات</span>
+        </button>
+      </nav>`
+        : `
+      <nav class="bottom-nav" aria-label="شريط التنقل">
+        ${navItems
+          .map((item) =>
+            item.primary
+              ? `
+            <button type="button" class="nav-item nav-scan ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" aria-label="فحص فاتورة جديدة">
+              <span class="nav-scan-btn">${icon('camera')}</span>
+            </button>`
+              : `
+            <button type="button" class="nav-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}">
+              ${icon(item.ic)}
+              <span>${item.label}</span>
+              ${item.badge ? `<span class="nav-badge num">${item.badge}</span>` : ''}
+            </button>`
+          )
+          .join('')}
+      </nav>`
+    }
   `;
 }
 
@@ -333,12 +374,21 @@ function render() {
   const customSuppliers = getCustomSuppliers();
   const updater = getUpdaterState();
   if (!draft) draft = createEmptyDraft(settings);
+  if (!saleDraft) saleDraft = createEmptySaleDraft(settings);
 
   appEl.innerHTML = getShellHtml();
 
   // Header & Nav bindings
   appEl.querySelectorAll('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => navigate(btn.dataset.nav));
+  });
+  appEl.querySelectorAll('[data-cashier-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      cashierSubTab = btn.dataset.cashierNav === 'log' ? 'log' : 'new';
+      currentTab = 'cashier';
+      render();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    });
   });
   appEl.querySelector('#hdr-search-btn')?.addEventListener('click', triggerQuickSearchModal);
   appEl.querySelector('#hdr-bell-btn')?.addEventListener('click', () => triggerAlertsModal('all'));
@@ -381,7 +431,36 @@ function render() {
   if (!viewRoot) return;
 
   let view;
-  if (currentTab === 'home') {
+  if (currentTab === 'cashier') {
+    view = renderCashierView({
+      saleDraft,
+      subTab: cashierSubTab,
+      logDate: cashierLogDate,
+      purchaseInvoices: invoices, // read-only for autocomplete & screen-only purchase hint
+      customUnits: getCustomUnits(),
+      settings,
+      async onAddUnit(unitName) {
+        return addCustomUnit(unitName);
+      },
+      onChangeSubTab(nextSub) {
+        cashierSubTab = nextSub === 'log' ? 'log' : 'new';
+        render();
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      },
+      onChangeLogDate(nextDate) {
+        cashierLogDate = nextDate || todayISO();
+        render();
+      },
+      onReplaceDraft(nextDraft) {
+        saleDraft = nextDraft;
+      },
+      onSaleSaved() {
+        saleDraft = createEmptySaleDraft(settings);
+        cashierLogDate = todayISO();
+        render();
+      },
+    });
+  } else if (currentTab === 'home') {
     view = renderHomeView({
       invoices,
       customSuppliers,
@@ -544,6 +623,10 @@ async function bootstrap() {
   const tabParam = params.get('tab');
   if (tabParam && TITLES[tabParam]) {
     currentTab = tabParam;
+  }
+  const subParam = params.get('sub');
+  if (subParam === 'log' || subParam === 'new') {
+    cashierSubTab = subParam;
   }
   const modeParam = params.get('mode');
   if (modeParam === 'image' || modeParam === 'text' || modeParam === 'manual') {
