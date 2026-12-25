@@ -2629,114 +2629,125 @@ img {
 }
 
 .thermal-receipt {
+  width: 72mm;
+  max-width: 72mm;
+  margin: 0 auto;
+  padding: 2mm 2mm 3mm;
   background: #ffffff;
   color: #000000;
   font-family: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
-  font-weight: 700;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
-  padding: 16px 14px;
-  box-sizing: border-box;
-  line-height: 1.42;
+  font-size: 9.5pt;
+  font-weight: bold;
+  line-height: 1.28;
   letter-spacing: 0;
-  border-radius: 2px;
+  box-sizing: border-box;
+  box-shadow: none;
+  border-radius: 0;
+  text-align: right;
 }
 
 .thermal-receipt * {
   color: #000000 !important;
-  font-weight: 700 !important;
+  background: transparent !important;
+  font-weight: bold !important;
   letter-spacing: 0 !important;
-}
-
-.thermal-receipt.thermal-80 {
-  width: 576px;
-  font-size: 20px;
-}
-
-.thermal-receipt.thermal-58 {
-  width: 384px;
-  font-size: 16px;
-  padding: 12px 10px;
-}
-
-.thermal-preview-img {
-  display: block;
-  height: auto;
-  max-width: 100%;
-  background: #ffffff;
-  border: 1px solid #d1d5db;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
-  image-rendering: -webkit-optimize-contrast;
-}
-
-.thermal-preview-img.thermal-preview-80 {
-  width: 100%;
-  max-width: 340px;
-}
-
-.thermal-preview-img.thermal-preview-58 {
-  width: 100%;
-  max-width: 240px;
+  box-shadow: none !important;
+  text-shadow: none !important;
 }
 
 .th-header {
   text-align: center;
+  padding-bottom: 1mm;
+  page-break-inside: avoid;
+  break-inside: avoid;
 }
 
 .th-brand {
-  font-size: 1.32em;
-  color: #000000;
+  font-size: 11.5pt;
+  line-height: 1.25;
 }
 
 .th-sub {
-  font-size: 0.92em;
-  color: #000000;
-  margin-top: 4px;
+  font-size: 8.5pt;
+  margin-top: 0.6mm;
 }
 
 .th-sep {
-  border-top: 2px dashed #000000;
-  margin: 10px 0;
+  border-top: 1px dashed #000000;
+  margin: 1.6mm 0;
+  width: 100%;
+  height: 0;
 }
 
-.th-meta,
-.th-totals {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+.th-kv {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 8.8pt;
 }
 
-.th-meta-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
+.th-kv tr {
+  page-break-inside: avoid;
+  break-inside: avoid;
 }
 
-.th-grand {
-  font-size: 1.18em;
-  border-top: 2px solid #000000;
-  margin-top: 5px;
-  padding-top: 6px;
+.th-kv td {
+  padding: 0.5mm 0;
+  vertical-align: top;
+}
+
+.th-k {
+  text-align: right;
+  white-space: nowrap;
+  padding-left: 2mm !important;
+}
+
+.th-v {
+  text-align: left;
+  white-space: nowrap;
+}
+
+.th-v.th-wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.th-grand-row td {
+  border-top: 1.5px solid #000000;
+  padding-top: 1.4mm !important;
+  padding-bottom: 0.8mm !important;
+  font-size: 10pt;
 }
 
 .th-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
-  color: #000000;
+  font-size: 8.5pt;
+}
+
+.th-table thead {
+  display: table-header-group;
+}
+
+.th-table tr,
+.th-item-row {
+  page-break-inside: avoid !important;
+  break-inside: avoid !important;
 }
 
 .th-table th {
-  border-bottom: 2px solid #000000;
-  padding: 6px 4px;
-  font-size: 0.96em;
+  border-bottom: 1.5px solid #000000;
+  padding: 1mm 0.5mm;
   text-align: right;
   white-space: nowrap;
+  font-size: 8.2pt;
 }
 
 .th-table td {
-  border-bottom: 1.5px dotted #000000;
-  padding: 8px 4px;
+  border-bottom: 1px dashed #000000;
+  padding: 1.2mm 0.5mm;
   vertical-align: top;
+  line-height: 1.22;
 }
 
 .th-table tr:last-child td {
@@ -2751,7 +2762,6 @@ img {
 .th-col-qty {
   text-align: center;
   white-space: nowrap;
-  padding-inline: 4px;
 }
 
 .th-col-num {
@@ -2760,43 +2770,48 @@ img {
   white-space: nowrap;
 }
 
-.th-unit {
-  font-size: 0.88em;
-}
-
-.th-flag {
-  font-size: 0.86em;
+.th-empty {
+  text-align: center;
+  padding: 2mm 0;
 }
 
 .th-status-box {
   text-align: center;
-  border: 2.5px solid #000000;
-  padding: 8px 10px;
-  margin: 6px 0;
-  font-size: 1.05em;
+  border: 1.5px solid #000000;
+  padding: 1.4mm 1.5mm;
+  margin: 1mm 0;
+  font-size: 9pt;
+  page-break-inside: avoid;
+  break-inside: avoid;
 }
 
-.th-score {
-  font-size: 0.92em;
-  margin-top: 2px;
+.th-alerts {
+  width: 100%;
+  text-align: right;
+  font-size: 8pt;
+  page-break-inside: avoid;
+  break-inside: avoid;
 }
 
 .th-alerts-title {
-  margin-bottom: 4px;
+  margin-bottom: 0.6mm;
 }
 
 .th-alert-line {
-  font-size: 0.9em;
-  line-height: 1.4;
-  margin-bottom: 4px;
+  line-height: 1.25;
+  margin-bottom: 0.6mm;
+  page-break-inside: avoid;
+  break-inside: avoid;
 }
 
 .th-footer {
   text-align: center;
-  font-size: 0.82em;
-  color: #000000;
-  line-height: 1.5;
-  padding-bottom: 10px;
+  font-size: 7.5pt;
+  line-height: 1.3;
+  padding-top: 0.5mm;
+  padding-bottom: 1mm;
+  page-break-inside: avoid;
+  break-inside: avoid;
 }
 
 /* Offscreen by default */
@@ -2804,51 +2819,62 @@ img {
   display: none;
 }
 
-/* Dedicated Thermal Print Mode — Image Only (ESCPrint Service / RONGTA RPP300) */
+/* Dedicated Native Thermal Print Mode — Pure HTML/CSS 72mm (ESCPrint Service / RONGTA RPP300) */
 @media print {
-  body[data-print-mode^='thermal-'] #app,
-  body[data-print-mode^='thermal-'] .modal-backdrop,
-  body[data-print-mode^='thermal-'] .toast-container,
-  body[data-print-mode^='thermal-'] .fab-container,
-  body[data-print-mode^='thermal-'] .fab-backdrop {
+  @page {
+    size: 72mm auto;
+    margin: 0mm;
+  }
+
+  body[data-print-mode='thermal'] #app,
+  body[data-print-mode='thermal'] .modal-backdrop,
+  body[data-print-mode='thermal'] .toast-container,
+  body[data-print-mode='thermal'] .fab-container,
+  body[data-print-mode='thermal'] .fab-backdrop {
     display: none !important;
   }
 
-  body[data-print-mode^='thermal-'],
-  html:has(body[data-print-mode^='thermal-']) {
+  body[data-print-mode='thermal'],
+  html:has(body[data-print-mode='thermal']) {
     background: #ffffff !important;
+    color: #000000 !important;
     margin: 0 !important;
     padding: 0 !important;
-  }
-
-  body[data-print-mode^='thermal-'] .print-stage {
-    display: block !important;
-    background: #ffffff !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    width: 100% !important;
-  }
-
-  body[data-print-mode^='thermal-'] .thermal-print-img {
-    display: block !important;
-    margin: 0 auto !important;
-    padding: 0 !important;
+    width: 72mm !important;
     height: auto !important;
-    border: 0 !important;
-    box-shadow: none !important;
-    image-rendering: pixelated;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
-  body[data-print-mode='thermal-80'] .thermal-print-img {
+  body[data-print-mode='thermal'] .print-stage {
+    display: block !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
     width: 72mm !important;
     max-width: 72mm !important;
   }
 
-  body[data-print-mode='thermal-58'] .thermal-print-img {
-    width: 48mm !important;
-    max-width: 48mm !important;
+  body[data-print-mode='thermal'] .thermal-receipt {
+    display: block !important;
+    width: 72mm !important;
+    max-width: 72mm !important;
+    margin: 0 !important;
+    padding: 1.5mm 2mm 3mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+
+  body[data-print-mode='thermal'] .thermal-receipt tr,
+  body[data-print-mode='thermal'] .th-item-row,
+  body[data-print-mode='thermal'] .th-status-box,
+  body[data-print-mode='thermal'] .th-alert-line,
+  body[data-print-mode='thermal'] .th-header,
+  body[data-print-mode='thermal'] .th-footer {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 }
 

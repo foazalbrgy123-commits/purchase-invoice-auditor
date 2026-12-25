@@ -2,15 +2,11 @@
 import { searchLatestPrices } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
 import {
-  buildThermalReceiptHtml,
   canSharePdfFile,
   downloadPdfBlob,
-  downloadPngFile,
   generateInvoicePdfBlob,
-  generateThermalReceiptPng,
   printA4Report,
-  printThermalReceiptImage,
-  sendThermalReceiptToRawBt,
+  printThermalReceipt,
 } from '../core/printer.js';
 import { buildSupplierDisputeMessage, getUnresolvedAlerts } from '../core/suppliers.js';
 import {
@@ -332,7 +328,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
         });
       });
       root.querySelector('#btn-detail-thermal')?.addEventListener('click', () => {
-        openThermalPrintModal(invoice, settings);
+        printThermalReceipt(invoice, settings);
       });
       root.querySelector('#btn-detail-pdf')?.addEventListener('click', () => {
         openPdfExportModal(invoice, settings);
@@ -353,149 +349,6 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           closeModal();
           onDelete?.(invoice.id);
         }
-      });
-    },
-  });
-}
-
-export function openThermalPrintModal(invoice, settings) {
-  let widthMm = '80';
-  let currentPng = null;
-  let renderSeq = 0;
-
-  openModal({
-    title: 'معاينة الطباعة الحرارية (RawBT / RONGTA)',
-    bodyHtml: `
-      <div class="stack-sm">
-        <div class="segmented segmented-2" role="tablist" aria-label="عرض الورق الحراري">
-          <button type="button" class="seg-btn active" data-th-width="80" role="tab" aria-selected="true">80mm (طباعة 72mm)</button>
-          <button type="button" class="seg-btn" data-th-width="58" role="tab" aria-selected="false">58mm (طباعة 48mm)</button>
-        </div>
-        <div class="alert-item info" style="padding:8px 10px;">
-          ${icon('info')}
-          <div class="alert-desc">تُحوَّل الفاتورة تلقائياً إلى صورة PNG أبيض وأسود عالية التباين (<span id="th-dpi-label">576px</span> / scale: 1) وتُرسل مباشرة إلى تطبيق <strong>RawBT</strong> على أندرويد لتجاوز نافذة طباعة النظام.</div>
-        </div>
-        <div class="thermal-preview-stage" id="thermal-preview-stage">
-          <div class="ai-progress" style="width:100%;">
-            <span class="spinner"></span>
-            <span>جاري تحويل الفاتورة إلى صورة حرارية عالية التباين...</span>
-          </div>
-        </div>
-      </div>
-    `,
-    footerHtml: `
-      <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
-        <button type="button" class="btn btn-primary flex-1" id="btn-do-rawbt-print" disabled>
-          ${icon('printer')} <span>طباعة حرارية (RawBT)</span>
-        </button>
-        <button type="button" class="btn btn-secondary flex-1" id="btn-do-system-print" disabled>
-          ${icon('printer')} <span>طباعة عبر النظام</span>
-        </button>
-        <button type="button" class="btn btn-soft btn-block" id="btn-share-thermal-png" disabled>
-          ${icon('share')} <span>حفظ/مشاركة صورة الفاتورة</span>
-        </button>
-      </div>
-    `,
-    onMount(root) {
-      const stage = root.querySelector('#thermal-preview-stage');
-      const dpiLabel = root.querySelector('#th-dpi-label');
-      const rawBtBtn = root.querySelector('#btn-do-rawbt-print');
-      const sysPrintBtn = root.querySelector('#btn-do-system-print');
-      const shareBtn = root.querySelector('#btn-share-thermal-png');
-
-      const setButtonsDisabled = (disabled) => {
-        if (rawBtBtn) rawBtBtn.disabled = disabled;
-        if (sysPrintBtn) sysPrintBtn.disabled = disabled;
-        if (shareBtn) shareBtn.disabled = disabled;
-      };
-
-      const buildAndShowPng = async () => {
-        const seq = ++renderSeq;
-        currentPng = null;
-        setButtonsDisabled(true);
-        if (stage) {
-          stage.innerHTML = `
-            <div class="ai-progress" style="width:100%;">
-              <span class="spinner"></span>
-              <span>جاري تجهيز صورة PNG حرارية (scale: 1)...</span>
-            </div>
-          `;
-        }
-        try {
-          const generated = await generateThermalReceiptPng(invoice, settings, widthMm, { scale: 1 });
-          if (seq !== renderSeq) return;
-          currentPng = generated;
-          if (stage) {
-            stage.innerHTML = `
-              <img
-                src="${generated.dataUrl}"
-                alt="معاينة صورة الفاتورة الحرارية ${widthMm}mm"
-                class="thermal-preview-img thermal-preview-${widthMm}"
-              />
-            `;
-          }
-          setButtonsDisabled(false);
-        } catch (err) {
-          if (seq !== renderSeq) return;
-          if (stage) {
-            stage.innerHTML = buildThermalReceiptHtml(invoice, settings, widthMm);
-          }
-          showToast(err?.message || 'تعذر تحويل القالب إلى صورة', 'warn');
-        }
-      };
-
-      buildAndShowPng();
-
-      root.querySelectorAll('[data-th-width]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          widthMm = btn.dataset.thWidth;
-          root.querySelectorAll('[data-th-width]').forEach((b) => {
-            const active = b === btn;
-            b.classList.toggle('active', active);
-            b.setAttribute('aria-selected', String(active));
-          });
-          if (dpiLabel) dpiLabel.textContent = widthMm === '58' ? '384px' : '576px';
-          buildAndShowPng();
-        });
-      });
-
-      rawBtBtn?.addEventListener('click', () => {
-        if (!currentPng?.dataUrl) return;
-        try {
-          sendThermalReceiptToRawBt(currentPng.dataUrl);
-          showToast('تم إرسال الفاتورة إلى تطبيق RawBT', 'ok');
-        } catch (err) {
-          showToast(err?.message || 'تعذر فتح تطبيق RawBT', 'warn');
-        }
-      });
-
-      sysPrintBtn?.addEventListener('click', async () => {
-        if (!currentPng?.dataUrl) return;
-        await printThermalReceiptImage(currentPng.dataUrl, widthMm);
-      });
-
-      shareBtn?.addEventListener('click', async () => {
-        if (!currentPng) return;
-        const canShare =
-          currentPng.file &&
-          navigator.share &&
-          navigator.canShare &&
-          navigator.canShare({ files: [currentPng.file] });
-
-        if (canShare) {
-          try {
-            await navigator.share({
-              title: `فاتورة حرارية — ${invoice.supplierName || ''}`,
-              text: `صورة فاتورة تدقيق مشتريات #${invoice.invoiceNumber || ''}`,
-              files: [currentPng.file],
-            });
-            return;
-          } catch (err) {
-            if (err?.name === 'AbortError') return;
-          }
-        }
-        downloadPngFile(currentPng.blob || currentPng.dataUrl, currentPng.filename);
-        showToast('تم حفظ صورة الفاتورة (PNG) بنجاح', 'ok');
       });
     },
   });
