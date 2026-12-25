@@ -2631,23 +2631,51 @@ img {
 .thermal-receipt {
   background: #ffffff;
   color: #000000;
-  font-family: 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
+  font-family: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
+  font-weight: 700;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
-  padding: 10px 8px;
+  padding: 16px 14px;
   box-sizing: border-box;
-  line-height: 1.38;
+  line-height: 1.42;
+  letter-spacing: 0;
   border-radius: 2px;
 }
 
+.thermal-receipt * {
+  color: #000000 !important;
+  font-weight: 700 !important;
+  letter-spacing: 0 !important;
+}
+
 .thermal-receipt.thermal-80 {
-  width: 76mm;
-  font-size: 11px;
+  width: 576px;
+  font-size: 20px;
 }
 
 .thermal-receipt.thermal-58 {
-  width: 54mm;
-  font-size: 9.5px;
-  padding: 8px 6px;
+  width: 384px;
+  font-size: 16px;
+  padding: 12px 10px;
+}
+
+.thermal-preview-img {
+  display: block;
+  height: auto;
+  max-width: 100%;
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  image-rendering: -webkit-optimize-contrast;
+}
+
+.thermal-preview-img.thermal-preview-80 {
+  width: 100%;
+  max-width: 340px;
+}
+
+.thermal-preview-img.thermal-preview-58 {
+  width: 100%;
+  max-width: 240px;
 }
 
 .th-header {
@@ -2655,70 +2683,59 @@ img {
 }
 
 .th-brand {
-  font-size: 1.18em;
-  font-weight: 700;
-  color: #000;
+  font-size: 1.32em;
+  color: #000000;
 }
 
 .th-sub {
-  font-size: 0.88em;
-  font-weight: 600;
-  color: #000;
-  margin-top: 2px;
+  font-size: 0.92em;
+  color: #000000;
+  margin-top: 4px;
 }
 
 .th-sep {
-  border-top: 1.5px dashed #000;
-  margin: 6px 0;
+  border-top: 2px dashed #000000;
+  margin: 10px 0;
 }
 
 .th-meta,
 .th-totals {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 5px;
 }
 
 .th-meta-row {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 6px;
-}
-
-.th-meta-row strong {
-  color: #000;
+  gap: 8px;
 }
 
 .th-grand {
-  font-size: 1.12em;
-  font-weight: 700;
-  border-top: 1px solid #000;
-  margin-top: 3px;
-  padding-top: 3px;
-}
-
-.th-diff {
-  font-weight: 700;
+  font-size: 1.18em;
+  border-top: 2px solid #000000;
+  margin-top: 5px;
+  padding-top: 6px;
 }
 
 .th-table {
   width: 100%;
   border-collapse: collapse;
-  color: #000;
+  color: #000000;
 }
 
 .th-table th {
-  border-bottom: 1.5px solid #000;
-  padding: 3px 2px;
-  font-weight: 700;
-  font-size: 0.92em;
+  border-bottom: 2px solid #000000;
+  padding: 6px 4px;
+  font-size: 0.96em;
   text-align: right;
+  white-space: nowrap;
 }
 
 .th-table td {
-  border-bottom: 1px dotted #444;
-  padding: 4px 2px;
+  border-bottom: 1.5px dotted #000000;
+  padding: 8px 4px;
   vertical-align: top;
 }
 
@@ -2728,13 +2745,13 @@ img {
 
 .th-col-name {
   text-align: right;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .th-col-qty {
   text-align: center;
   white-space: nowrap;
-  padding-inline: 3px;
+  padding-inline: 4px;
 }
 
 .th-col-num {
@@ -2744,44 +2761,42 @@ img {
 }
 
 .th-unit {
-  font-size: 0.85em;
-  font-weight: 500;
+  font-size: 0.88em;
 }
 
 .th-flag {
-  font-size: 0.82em;
+  font-size: 0.86em;
 }
 
 .th-status-box {
   text-align: center;
-  border: 1.5px solid #000;
-  padding: 5px 6px;
-  margin: 4px 0;
-  font-size: 1em;
+  border: 2.5px solid #000000;
+  padding: 8px 10px;
+  margin: 6px 0;
+  font-size: 1.05em;
 }
 
 .th-score {
-  font-size: 0.88em;
-  font-weight: 600;
-  margin-top: 1px;
+  font-size: 0.92em;
+  margin-top: 2px;
 }
 
 .th-alerts-title {
-  font-weight: 700;
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 .th-alert-line {
-  font-size: 0.88em;
-  line-height: 1.35;
-  margin-bottom: 2px;
+  font-size: 0.9em;
+  line-height: 1.4;
+  margin-bottom: 4px;
 }
 
 .th-footer {
   text-align: center;
   font-size: 0.82em;
-  color: #000;
-  line-height: 1.4;
+  color: #000000;
+  line-height: 1.5;
+  padding-bottom: 10px;
 }
 
 /* Offscreen by default */
@@ -2789,7 +2804,7 @@ img {
   display: none;
 }
 
-/* Dedicated Thermal Print Mode */
+/* Dedicated Thermal Print Mode — Image Only (ESCPrint Service / RONGTA RPP300) */
 @media print {
   body[data-print-mode^='thermal-'] #app,
   body[data-print-mode^='thermal-'] .modal-backdrop,
@@ -2799,7 +2814,8 @@ img {
     display: none !important;
   }
 
-  body[data-print-mode^='thermal-'] {
+  body[data-print-mode^='thermal-'],
+  html:has(body[data-print-mode^='thermal-']) {
     background: #ffffff !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -2808,28 +2824,31 @@ img {
   body[data-print-mode^='thermal-'] .print-stage {
     display: block !important;
     background: #ffffff !important;
-    color: #000000 !important;
     margin: 0 !important;
     padding: 0 !important;
+    width: 100% !important;
   }
 
-  body[data-print-mode^='thermal-'] .thermal-receipt {
-    box-shadow: none !important;
+  body[data-print-mode^='thermal-'] .thermal-print-img {
+    display: block !important;
     margin: 0 auto !important;
-    padding: 2mm !important;
-    border-radius: 0 !important;
-    color: #000000 !important;
-    background: #ffffff !important;
+    padding: 0 !important;
+    height: auto !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    image-rendering: pixelated;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
-  body[data-print-mode='thermal-80'] .thermal-receipt {
-    width: 76mm !important;
-    font-size: 10.5pt !important;
+  body[data-print-mode='thermal-80'] .thermal-print-img {
+    width: 72mm !important;
+    max-width: 72mm !important;
   }
 
-  body[data-print-mode='thermal-58'] .thermal-receipt {
-    width: 54mm !important;
-    font-size: 8.5pt !important;
+  body[data-print-mode='thermal-58'] .thermal-print-img {
+    width: 48mm !important;
+    max-width: 48mm !important;
   }
 }
 

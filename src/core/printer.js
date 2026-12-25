@@ -56,56 +56,81 @@ function getSafeFilePart(str, fallback = 'invoice') {
 }
 
 /**
- * Generates high-contrast monochrome HTML tailored for 80mm or 58mm thermal receipt printers.
- * Uses table-layout: fixed + colgroup so quantities never wrap or drop outside their row.
+ * Generates high-contrast pure black & white HTML tailored for Android ESCPrint Service
+ * and RONGTA RPP300 thermal printers (80mm paper, 72mm printable width = 576px at 203 DPI).
+ * Uses Cairo Bold (#000000) on pure #FFFFFF with zero faded gray tones.
  */
 export function buildThermalReceiptHtml(invoice, settings = {}, widthMm = '80') {
-  const w = String(widthMm) === '58' ? '58' : '80';
+  const is58 = String(widthMm) === '58';
+  const w = is58 ? '58' : '80';
+  const widthPx = is58 ? 384 : 576; // 72mm @ 203 DPI = 576px | 48mm @ 203 DPI = 384px
+  const baseFontPx = is58 ? 16 : 20;
+  const pad = is58 ? '12px 10px' : '18px 16px';
   const cur = invoice.currency || settings.defaultCurrency || 'YER';
   const a = invoice.audit || {};
   const st = getStatusInfo(invoice);
   const items = Array.isArray(invoice.items) ? invoice.items : [];
   const lineResults = Array.isArray(a.lineResults) ? a.lineResults : [];
-  const issues = (a.issues || []).filter((i) => i.severity === 'danger' || i.type === 'price_spike' || i.severity === 'warn');
+  const issues = (a.issues || []).filter(
+    (i) => i.severity === 'danger' || i.type === 'price_spike' || i.severity === 'warn'
+  );
+
+  const fontStack = "'Cairo','IBM Plex Sans Arabic',Tahoma,Arial,sans-serif";
+  const sepStyle = 'border-top:2px dashed #000000;margin:10px 0;width:100%;height:0;';
+  const kvRow = (label, valueHtml, { extraRowStyle = '', tdTopBorder = false, valueDir = '', wrapValue = false } = {}) => `
+    <tr>
+      <td align="right" style="text-align:right;vertical-align:top;white-space:nowrap;padding:3px 0 3px 8px;color:#000000;font-weight:700;${tdTopBorder ? 'border-top:2px solid #000000;padding-top:8px;' : ''}${extraRowStyle}">${label}</td>
+      <td align="left" ${valueDir ? `dir="${valueDir}"` : ''} style="text-align:left;vertical-align:top;padding:3px 0;color:#000000;font-weight:700;${tdTopBorder ? 'border-top:2px solid #000000;padding-top:8px;' : ''}${wrapValue ? 'overflow-wrap:anywhere;' : 'white-space:nowrap;'}${extraRowStyle}">${valueHtml}</td>
+    </tr>
+  `;
 
   const rowsHtml = items.length
     ? items
         .map((it, idx) => {
           const lr = lineResults[idx] || {};
+          const isLast = idx === items.length - 1;
           const lineTotal =
             it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined
               ? Number(it.lineTotal)
               : Number(lr.expectedLine ?? (Number(it.qty) || 0) * (Number(it.unitPrice) || 0));
-          const hasPriceDiff = lr.unitPriceDiff !== null && lr.unitPriceDiff !== undefined && Math.abs(lr.unitPriceDiff) >= 0.01;
-          const flag = lr.hasError && !(hasPriceDiff && lr.unitPriceDiff > 0)
-            ? ' [فرق!]'
-            : hasPriceDiff
-              ? lr.unitPriceDiff > 0
-                ? ` [+${lr.priceChangePct}%]`
-                : ` [وفر ${Math.abs(lr.unitPriceDiff)}]`
-              : '';
+          const hasPriceDiff =
+            lr.unitPriceDiff !== null &&
+            lr.unitPriceDiff !== undefined &&
+            Math.abs(lr.unitPriceDiff) >= 0.01;
+          const flag =
+            lr.hasError && !(hasPriceDiff && lr.unitPriceDiff > 0)
+              ? ' [فرق!]'
+              : hasPriceDiff
+                ? lr.unitPriceDiff > 0
+                  ? ` [+${lr.priceChangePct}%]`
+                  : ` [وفر ${Math.abs(lr.unitPriceDiff)}]`
+                : '';
+          const tdBorder = isLast ? 'border-bottom:0;' : 'border-bottom:1.5px dashed #000000;';
           return `
             <tr>
-              <td class="th-col-name">
-                ${escapeHtml(it.name || `بند ${idx + 1}`)}${it.unit ? ` <span class="th-unit">(${escapeHtml(it.unit)})</span>` : ''}${flag ? `<strong class="th-flag">${escapeHtml(flag)}</strong>` : ''}
+              <td class="th-col-name" style="padding:8px 4px;vertical-align:top;text-align:right;overflow-wrap:anywhere;color:#000000;font-weight:700;${tdBorder}">
+                ${escapeHtml(it.name || `بند ${idx + 1}`)}${it.unit ? ` <span class="th-unit" style="font-size:0.86em;">(${escapeHtml(it.unit)})</span>` : ''}${flag ? ` <span class="th-flag" style="font-size:0.84em;">${escapeHtml(flag.trim())}</span>` : ''}
               </td>
-              <td class="th-col-qty">${Number(it.qty) || 0}</td>
-              <td class="th-col-num">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</td>
-              <td class="th-col-num"><strong>${escapeHtml(formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, ''))}</strong></td>
+              <td class="th-col-qty" style="padding:8px 3px;vertical-align:top;text-align:center;white-space:nowrap;color:#000000;font-weight:700;${tdBorder}">${Number(it.qty) || 0}</td>
+              <td class="th-col-num" style="padding:8px 3px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:700;${tdBorder}">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</td>
+              <td class="th-col-num" style="padding:8px 3px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:700;${tdBorder}">${escapeHtml(formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, ''))}</td>
             </tr>
           `;
         })
         .join('')
-    : `<tr><td colspan="4" style="text-align:center;padding:6px 0;">لا توجد بنود تفصيلية</td></tr>`;
+    : `<tr><td colspan="4" style="text-align:center;padding:12px 0;color:#000000;font-weight:700;">لا توجد بنود تفصيلية</td></tr>`;
 
   const alertsBlock =
     issues.length > 0
       ? `
-        <div class="th-sep"></div>
-        <div class="th-alerts">
-          <div class="th-alerts-title">ملخص التنبيهات (${issues.length}):</div>
+        <div class="th-sep" style="${sepStyle}"></div>
+        <div class="th-alerts" style="width:100%;text-align:right;">
+          <div class="th-alerts-title" style="margin-bottom:5px;font-size:0.96em;color:#000000;font-weight:700;">ملخص التنبيهات (${issues.length}):</div>
           ${issues
-            .map((iss) => `<div class="th-alert-line">• ${escapeHtml(iss.title)}</div>`)
+            .map(
+              (iss) =>
+                `<div class="th-alert-line" style="font-size:0.88em;line-height:1.45;margin-bottom:4px;color:#000000;font-weight:700;">• ${escapeHtml(iss.title)}</div>`
+            )
             .join('')}
         </div>
       `
@@ -120,74 +145,207 @@ export function buildThermalReceiptHtml(invoice, settings = {}, widthMm = '80') 
   });
 
   return `
-    <div class="thermal-receipt thermal-${w}" dir="rtl" style="font-family:${ARABIC_PRINT_FONT};letter-spacing:0;">
-      <div class="th-header">
-        <div class="th-brand">تموينات التعاون - تدقيق مشتريات</div>
-        <div class="th-sub">سند تدقيق فاتورة مشتريات (${w}mm)</div>
+    <div
+      class="thermal-receipt thermal-${w}"
+      dir="rtl"
+      lang="ar"
+      style="width:${widthPx}px;padding:${pad};background:#ffffff;color:#000000;font-family:${fontStack};font-size:${baseFontPx}px;font-weight:700;line-height:1.42;letter-spacing:0;box-sizing:border-box;text-align:right;"
+    >
+      <div class="th-header" style="text-align:center;padding-bottom:4px;">
+        <div class="th-brand" style="font-size:1.3em;line-height:1.3;color:#000000;font-weight:700;">تموينات التعاون - تدقيق مشتريات</div>
+        <div class="th-sub" style="font-size:0.9em;color:#000000;font-weight:700;margin-top:4px;">سند تدقيق فاتورة مشتريات (${is58 ? '58mm / 48mm' : '80mm / 72mm'})</div>
       </div>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <div class="th-meta">
-        <div class="th-meta-row"><span>المورد:</span><strong>${escapeHtml(invoice.supplierName || 'غير محدد')}</strong></div>
-        <div class="th-meta-row"><span>رقم الفاتورة:</span><strong>${escapeHtml(invoice.invoiceNumber || 'بدون رقم')}</strong></div>
-        <div class="th-meta-row"><span>التاريخ:</span><strong>${escapeHtml(invoice.date || '—')}</strong></div>
-        <div class="th-meta-row"><span>العملة:</span><strong>${escapeHtml(cur)}</strong></div>
-      </div>
+      <table style="width:100%;border-collapse:collapse;color:#000000;font-family:${fontStack};font-weight:700;font-size:1em;">
+        <tbody>
+          ${kvRow('المورد:', escapeHtml(invoice.supplierName || 'غير محدد'), { wrapValue: true })}
+          ${kvRow('رقم الفاتورة:', escapeHtml(invoice.invoiceNumber || 'بدون رقم'), { valueDir: 'ltr' })}
+          ${kvRow('التاريخ:', escapeHtml(invoice.date || '—'), { valueDir: 'ltr' })}
+          ${kvRow('العملة:', escapeHtml(cur))}
+        </tbody>
+      </table>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <table class="th-table" style="table-layout:fixed;width:100%;">
+      <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:collapse;color:#000000;font-family:${fontStack};font-weight:700;font-size:1em;">
         <colgroup>
-          <col style="width:43%;" />
+          <col style="width:42%;" />
           <col style="width:14%;" />
           <col style="width:20%;" />
-          <col style="width:23%;" />
+          <col style="width:24%;" />
         </colgroup>
         <thead>
           <tr>
-            <th class="th-col-name">الصنف</th>
-            <th class="th-col-qty">الكمية</th>
-            <th class="th-col-num">السعر</th>
-            <th class="th-col-num">الإجمالي</th>
+            <th class="th-col-name" style="border-bottom:2px solid #000000;padding:6px 4px;font-size:0.94em;text-align:right;white-space:nowrap;color:#000000;font-weight:700;">الصنف</th>
+            <th class="th-col-qty" style="border-bottom:2px solid #000000;padding:6px 3px;font-size:0.94em;text-align:center;white-space:nowrap;color:#000000;font-weight:700;">الكمية</th>
+            <th class="th-col-num" style="border-bottom:2px solid #000000;padding:6px 3px;font-size:0.94em;text-align:left;white-space:nowrap;color:#000000;font-weight:700;">السعر</th>
+            <th class="th-col-num" style="border-bottom:2px solid #000000;padding:6px 3px;font-size:0.94em;text-align:left;white-space:nowrap;color:#000000;font-weight:700;">الإجمالي</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <div class="th-totals">
-        <div class="th-meta-row"><span>المجموع الفرعي:</span><span>${escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur))}</span></div>
-        ${Number(invoice.discount) > 0 ? `<div class="th-meta-row"><span>الخصم:</span><span>- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}</span></div>` : ''}
-        ${Number(invoice.taxRate) > 0 ? `<div class="th-meta-row"><span>الضريبة (${invoice.taxRate}%):</span><span>${escapeHtml(formatMoneyPlain(a.computedTax, cur))}</span></div>` : ''}
-        <div class="th-meta-row th-grand"><span>الإجمالي النهائي:</span><strong>${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</strong></div>
-        ${
-          Math.abs(a.totalDiff || 0) > 0.01
-            ? `
-          <div class="th-meta-row"><span>المسجل بالفاتورة:</span><span>${escapeHtml(formatMoneyPlain(invoice.statedTotal, cur))}</span></div>
-          <div class="th-meta-row th-diff"><span>الفرق المكتشف:</span><strong>${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}</strong></div>
-        `
-            : ''
-        }
-      </div>
+      <table style="width:100%;border-collapse:collapse;color:#000000;font-family:${fontStack};font-weight:700;font-size:1em;">
+        <tbody>
+          ${kvRow('المجموع الفرعي:', escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur)), { extraRowStyle: 'padding-bottom:6px;' })}
+          ${Number(invoice.discount) > 0 ? kvRow('الخصم:', `- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}`, { extraRowStyle: 'padding-bottom:6px;' }) : ''}
+          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${invoice.taxRate}%):`, escapeHtml(formatMoneyPlain(a.computedTax, cur)), { extraRowStyle: 'padding-bottom:6px;' }) : ''}
+          ${kvRow('الإجمالي النهائي:', escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur)), { tdTopBorder: true, extraRowStyle: 'font-size:1.12em;' })}
+          ${
+            Math.abs(a.totalDiff || 0) > 0.01
+              ? `
+            ${kvRow('المسجل بالفاتورة:', escapeHtml(formatMoneyPlain(invoice.statedTotal, cur)))}
+            ${kvRow('الفرق المكتشف:', `${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}`)}
+          `
+              : ''
+          }
+        </tbody>
+      </table>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <div class="th-status-box">
-        <div>حالة التدقيق: <strong>${escapeHtml(st.short)}</strong></div>
-        <div class="th-score">الدرجة: ${a.score ?? 100} / 100</div>
+      <div class="th-status-box" style="text-align:center;border:2.5px solid #000000;padding:8px 10px;margin:6px 0;font-size:1.05em;color:#000000;font-weight:700;">
+        <div>حالة التدقيق: ${escapeHtml(st.short)}</div>
+        <div class="th-score" style="font-size:0.9em;margin-top:3px;">الدرجة: ${a.score ?? 100} / 100</div>
       </div>
 
       ${alertsBlock}
 
-      <div class="th-sep"></div>
-      <div class="th-footer">
+      <div class="th-sep" style="${sepStyle}"></div>
+      <div class="th-footer" style="text-align:center;font-size:0.8em;color:#000000;font-weight:700;line-height:1.5;padding-bottom:8px;">
         <div>طُبع بتاريخ: ${escapeHtml(printedAt)}</div>
-        <div>مدقق فواتير المشتريات</div>
+        <div>مدقق فواتير المشتريات — RONGTA RPP300</div>
       </div>
     </div>
   `;
+}
+
+/**
+ * Converts a canvas to crisp pure black-and-white (#000000 / #FFFFFF)
+ * eliminating anti-aliased gray pixels that blur on 203 DPI thermal printheads.
+ */
+function applyThermalMonochromeThreshold(canvas, threshold = 185) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return canvas;
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const alpha = d[i + 3];
+    if (alpha < 128) {
+      d[i] = 255;
+      d[i + 1] = 255;
+      d[i + 2] = 255;
+      d[i + 3] = 255;
+      continue;
+    }
+    const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const bw = lum < threshold ? 0 : 255;
+    d[i] = bw;
+    d[i + 1] = bw;
+    d[i + 2] = bw;
+    d[i + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
+/**
+ * Rasterizes the 72mm (576px) thermal receipt into a crisp black-and-white PNG
+ * via html2canvas (scale: 2) for 100% Arabic graphics fidelity on ESCPrint Service / RONGTA RPP300.
+ */
+export async function generateThermalReceiptPng(invoice, settings = {}, widthMm = '80') {
+  const is58 = String(widthMm) === '58';
+  const w = is58 ? '58' : '80';
+  const widthPx = is58 ? 384 : 576;
+
+  if (document.fonts?.load) {
+    try {
+      await Promise.all([
+        document.fonts.load('700 22px "Cairo"'),
+        document.fonts.load('700 18px "Cairo"'),
+      ]);
+      await document.fonts.ready;
+    } catch {
+      // fallback gracefully to system Arabic fonts offline
+    }
+  }
+
+  const host = document.createElement('div');
+  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${widthPx}px;background:#ffffff;z-index:-1;`;
+  host.innerHTML = buildThermalReceiptHtml(invoice, settings, w);
+  document.body.appendChild(host);
+
+  try {
+    const target = host.firstElementChild || host;
+    const canvas = await html2canvas(target, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: '#ffffff',
+      width: widthPx,
+      windowWidth: widthPx,
+      logging: false,
+      onclone(clonedDoc) {
+        // Keep only Google Fonts stylesheets; strip app CSS/icons so cloned iframe never hits MIME/403 issues
+        clonedDoc
+          .querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"], link[rel="manifest"]')
+          .forEach((el) => el.remove());
+        clonedDoc.querySelectorAll('link[rel="stylesheet"]').forEach((el) => {
+          const href = el.getAttribute('href') || '';
+          if (!href.includes('fonts.googleapis.com')) {
+            el.remove();
+          }
+        });
+      },
+    });
+
+    applyThermalMonochromeThreshold(canvas, 185);
+
+    const dataUrl = canvas.toDataURL('image/png');
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    const safeSup = getSafeFilePart(invoice.supplierName, 'مورد');
+    const safeNum = getSafeFilePart(invoice.invoiceNumber, invoice.date || 'فاتورة');
+    const filename = `فاتورة-حرارية-${safeSup}-${safeNum}-${w}mm.png`;
+    const file =
+      blob && typeof File !== 'undefined'
+        ? new File([blob], filename, { type: 'image/png' })
+        : null;
+
+    return {
+      dataUrl,
+      blob,
+      file,
+      filename,
+      widthMm: w,
+      widthPx: canvas.width,
+      heightPx: canvas.height,
+    };
+  } finally {
+    host.remove();
+  }
+}
+
+export function downloadPngFile(blobOrDataUrl, filename) {
+  let url = '';
+  let revoke = false;
+  if (blobOrDataUrl instanceof Blob) {
+    url = URL.createObjectURL(blobOrDataUrl);
+    revoke = true;
+  } else {
+    url = String(blobOrDataUrl || '');
+  }
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  if (revoke) {
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
 }
 
 function getOrCreatePrintStage() {
@@ -212,18 +370,36 @@ function setDynamicPageRule(cssText) {
 }
 
 /**
- * Triggers native browser/Android print dialog formatted strictly for 80mm or 58mm thermal printers.
+ * Opens Android/system print dialog displaying ONLY the crisp black-and-white PNG image
+ * with @page { size: 80mm auto; margin: 0; } so ESCPrint Service prints pure graphics
+ * on RONGTA RPP300 with zero garbled English/ASCII symbols.
  */
-export function printThermalReceipt(invoice, settings = {}, widthMm = '80') {
-  const w = String(widthMm) === '58' ? '58' : '80';
+export async function printThermalReceiptImage(dataUrl, widthMm = '80') {
+  const is58 = String(widthMm) === '58';
+  const w = is58 ? '58' : '80';
   const stage = getOrCreatePrintStage();
-  stage.innerHTML = buildThermalReceiptHtml(invoice, settings, w);
+  stage.innerHTML = `<img src="${dataUrl}" alt="فاتورة حرارية" class="thermal-print-img thermal-print-${w}" />`;
+
+  const imgEl = stage.querySelector('img');
+  if (imgEl && !imgEl.complete) {
+    await new Promise((resolve) => {
+      imgEl.onload = resolve;
+      imgEl.onerror = resolve;
+    });
+  }
+  if (imgEl?.decode) {
+    try {
+      await imgEl.decode();
+    } catch {
+      // ignore decode errors on fallback browsers
+    }
+  }
 
   setDynamicPageRule(`
     @media print {
       @page {
         size: ${w}mm auto;
-        margin: 2mm;
+        margin: 0;
       }
     }
   `);
@@ -240,8 +416,17 @@ export function printThermalReceipt(invoice, settings = {}, widthMm = '80') {
   window.addEventListener('afterprint', cleanup);
   setTimeout(() => {
     window.print();
-    setTimeout(cleanup, 1500);
-  }, 80);
+    setTimeout(cleanup, 2500);
+  }, 100);
+}
+
+/**
+ * Rasterizes the receipt into a crisp B&W PNG and triggers window.print() (ESCPrint Service compatible).
+ */
+export async function printThermalReceipt(invoice, settings = {}, widthMm = '80') {
+  const generated = await generateThermalReceiptPng(invoice, settings, widthMm);
+  await printThermalReceiptImage(generated.dataUrl, widthMm);
+  return generated;
 }
 
 /**
