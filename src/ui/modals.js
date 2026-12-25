@@ -10,6 +10,7 @@ import {
   generateThermalReceiptPng,
   printA4Report,
   printThermalReceiptImage,
+  sendThermalReceiptToRawBt,
 } from '../core/printer.js';
 import { buildSupplierDisputeMessage, getUnresolvedAlerts } from '../core/suppliers.js';
 import {
@@ -363,7 +364,7 @@ export function openThermalPrintModal(invoice, settings) {
   let renderSeq = 0;
 
   openModal({
-    title: 'معاينة الطباعة الحرارية (RONGTA RPP300)',
+    title: 'معاينة الطباعة الحرارية (RawBT / RONGTA)',
     bodyHtml: `
       <div class="stack-sm">
         <div class="segmented segmented-2" role="tablist" aria-label="عرض الورق الحراري">
@@ -372,7 +373,7 @@ export function openThermalPrintModal(invoice, settings) {
         </div>
         <div class="alert-item info" style="padding:8px 10px;">
           ${icon('info')}
-          <div class="alert-desc">تُحوَّل الفاتورة تلقائياً إلى صورة PNG أبيض وأسود عالية التباين (<span id="th-dpi-label">576px</span> / 203 DPI) لطباعة عربية واضحة 100% عبر خدمة <strong>ESCPrint Service</strong> بدون أي رموز.</div>
+          <div class="alert-desc">تُحوَّل الفاتورة تلقائياً إلى صورة PNG أبيض وأسود عالية التباين (<span id="th-dpi-label">576px</span> / scale: 1) وتُرسل مباشرة إلى تطبيق <strong>RawBT</strong> على أندرويد لتجاوز نافذة طباعة النظام.</div>
         </div>
         <div class="thermal-preview-stage" id="thermal-preview-stage">
           <div class="ai-progress" style="width:100%;">
@@ -384,36 +385,44 @@ export function openThermalPrintModal(invoice, settings) {
     `,
     footerHtml: `
       <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
-        <button type="button" class="btn btn-primary flex-1" id="btn-do-thermal-print" disabled>
-          ${icon('printer')} <span>طباعة الآن (<span id="th-width-label">80mm</span>)</span>
+        <button type="button" class="btn btn-primary flex-1" id="btn-do-rawbt-print" disabled>
+          ${icon('printer')} <span>طباعة حرارية (RawBT)</span>
         </button>
-        <button type="button" class="btn btn-soft flex-1" id="btn-share-thermal-png" disabled>
+        <button type="button" class="btn btn-secondary flex-1" id="btn-do-system-print" disabled>
+          ${icon('printer')} <span>طباعة عبر النظام</span>
+        </button>
+        <button type="button" class="btn btn-soft btn-block" id="btn-share-thermal-png" disabled>
           ${icon('share')} <span>حفظ/مشاركة صورة الفاتورة</span>
         </button>
       </div>
     `,
     onMount(root) {
       const stage = root.querySelector('#thermal-preview-stage');
-      const label = root.querySelector('#th-width-label');
       const dpiLabel = root.querySelector('#th-dpi-label');
-      const printBtn = root.querySelector('#btn-do-thermal-print');
+      const rawBtBtn = root.querySelector('#btn-do-rawbt-print');
+      const sysPrintBtn = root.querySelector('#btn-do-system-print');
       const shareBtn = root.querySelector('#btn-share-thermal-png');
+
+      const setButtonsDisabled = (disabled) => {
+        if (rawBtBtn) rawBtBtn.disabled = disabled;
+        if (sysPrintBtn) sysPrintBtn.disabled = disabled;
+        if (shareBtn) shareBtn.disabled = disabled;
+      };
 
       const buildAndShowPng = async () => {
         const seq = ++renderSeq;
         currentPng = null;
-        if (printBtn) printBtn.disabled = true;
-        if (shareBtn) shareBtn.disabled = true;
+        setButtonsDisabled(true);
         if (stage) {
           stage.innerHTML = `
             <div class="ai-progress" style="width:100%;">
               <span class="spinner"></span>
-              <span>جاري تجهيز صورة PNG حرارية عالية التباين...</span>
+              <span>جاري تجهيز صورة PNG حرارية (scale: 1)...</span>
             </div>
           `;
         }
         try {
-          const generated = await generateThermalReceiptPng(invoice, settings, widthMm);
+          const generated = await generateThermalReceiptPng(invoice, settings, widthMm, { scale: 1 });
           if (seq !== renderSeq) return;
           currentPng = generated;
           if (stage) {
@@ -425,8 +434,7 @@ export function openThermalPrintModal(invoice, settings) {
               />
             `;
           }
-          if (printBtn) printBtn.disabled = false;
-          if (shareBtn) shareBtn.disabled = false;
+          setButtonsDisabled(false);
         } catch (err) {
           if (seq !== renderSeq) return;
           if (stage) {
@@ -446,13 +454,22 @@ export function openThermalPrintModal(invoice, settings) {
             b.classList.toggle('active', active);
             b.setAttribute('aria-selected', String(active));
           });
-          if (label) label.textContent = `${widthMm}mm`;
           if (dpiLabel) dpiLabel.textContent = widthMm === '58' ? '384px' : '576px';
           buildAndShowPng();
         });
       });
 
-      printBtn?.addEventListener('click', async () => {
+      rawBtBtn?.addEventListener('click', () => {
+        if (!currentPng?.dataUrl) return;
+        try {
+          sendThermalReceiptToRawBt(currentPng.dataUrl);
+          showToast('تم إرسال الفاتورة إلى تطبيق RawBT', 'ok');
+        } catch (err) {
+          showToast(err?.message || 'تعذر فتح تطبيق RawBT', 'warn');
+        }
+      });
+
+      sysPrintBtn?.addEventListener('click', async () => {
         if (!currentPng?.dataUrl) return;
         await printThermalReceiptImage(currentPng.dataUrl, widthMm);
       });

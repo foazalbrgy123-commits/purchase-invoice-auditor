@@ -255,12 +255,19 @@ function applyThermalMonochromeThreshold(canvas, threshold = 185) {
 
 /**
  * Rasterizes the 72mm (576px) thermal receipt into a crisp black-and-white PNG
- * via html2canvas (scale: 2) for 100% Arabic graphics fidelity on ESCPrint Service / RONGTA RPP300.
+ * via html2canvas (scale: 1 by default) for direct RawBT printing on RONGTA RPP300
+ * (576px native width at 203 DPI) and compact Base64 URI size.
  */
-export async function generateThermalReceiptPng(invoice, settings = {}, widthMm = '80') {
+export async function generateThermalReceiptPng(
+  invoice,
+  settings = {},
+  widthMm = '80',
+  options = {}
+) {
   const is58 = String(widthMm) === '58';
   const w = is58 ? '58' : '80';
   const widthPx = is58 ? 384 : 576;
+  const scale = Number(options.scale) > 0 ? Number(options.scale) : 1;
 
   if (document.fonts?.load) {
     try {
@@ -282,7 +289,7 @@ export async function generateThermalReceiptPng(invoice, settings = {}, widthMm 
   try {
     const target = host.firstElementChild || host;
     const canvas = await html2canvas(target, {
-      scale: 2,
+      scale,
       useCORS: true,
       backgroundColor: '#ffffff',
       width: widthPx,
@@ -370,9 +377,21 @@ function setDynamicPageRule(cssText) {
 }
 
 /**
+ * Sends a PNG Base64 data URL directly to the Android RawBT app,
+ * bypassing Android Print Spooler completely.
+ * Expects dataUrl starting with "data:image/png;base64,...".
+ */
+export function sendThermalReceiptToRawBt(base64Image) {
+  const dataUrl = String(base64Image || '');
+  if (!dataUrl.startsWith('data:image/png;base64,')) {
+    throw new Error('صيغة صورة الفاتورة غير صالحة للإرسال إلى RawBT.');
+  }
+  window.location.href = `rawbt:${dataUrl}`;
+}
+
+/**
  * Opens Android/system print dialog displaying ONLY the crisp black-and-white PNG image
- * with @page { size: 80mm auto; margin: 0; } so ESCPrint Service prints pure graphics
- * on RONGTA RPP300 with zero garbled English/ASCII symbols.
+ * with @page { size: 80mm auto; margin: 0; } for desktop or alternative printers.
  */
 export async function printThermalReceiptImage(dataUrl, widthMm = '80') {
   const is58 = String(widthMm) === '58';
@@ -421,11 +440,11 @@ export async function printThermalReceiptImage(dataUrl, widthMm = '80') {
 }
 
 /**
- * Rasterizes the receipt into a crisp B&W PNG and triggers window.print() (ESCPrint Service compatible).
+ * Rasterizes the receipt into a crisp B&W PNG (scale: 1) and sends directly to RawBT.
  */
 export async function printThermalReceipt(invoice, settings = {}, widthMm = '80') {
-  const generated = await generateThermalReceiptPng(invoice, settings, widthMm);
-  await printThermalReceiptImage(generated.dataUrl, widthMm);
+  const generated = await generateThermalReceiptPng(invoice, settings, widthMm, { scale: 1 });
+  sendThermalReceiptToRawBt(generated.dataUrl);
   return generated;
 }
 
