@@ -3539,4 +3539,231 @@ img {
   white-space: nowrap;
 }
 
+/* Auto-hide bottom nav bar while typing / mobile keyboard open */
+body.cashier-kb-open .bottom-nav.cashier-bottom-nav {
+  display: none !important;
+}
+
+body.cashier-kb-open .app-main {
+  padding-bottom: 18px !important;
+}
+
+/* Slightly wider qty & unit cols for crisp arrow triggers on 390px */
+.cashier-table col.c-col-item { width: 31%; }
+.cashier-table col.c-col-unit { width: 18%; }
+.cashier-table col.c-col-qty { width: 16%; }
+.cashier-table col.c-col-price { width: 18%; }
+.cashier-table col.c-col-total { width: 17%; }
+
+/* Custom Unit Trigger Button (replaces native <select>) */
+.cashier-unit-btn {
+  width: 100%;
+  min-height: 36px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  transition: border-color var(--t-fast), background var(--t-fast);
+}
+
+.cashier-unit-btn:active,
+.cashier-unit-btn[aria-expanded='true'] {
+  border-color: #ea580c;
+  background: var(--surface);
+}
+
+.cashier-unit-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+  text-align: start;
+}
+
+.cashier-chevron {
+  font-size: 0.65rem;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+/* Quantity Input + Quick 1..50 Popover Arrow Combo */
+.cashier-qty-combo {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  min-height: 36px;
+  transition: border-color var(--t-fast), background var(--t-fast);
+}
+
+.cashier-qty-combo:focus-within {
+  border-color: #ea580c;
+  background: var(--surface);
+}
+
+.cashier-qty-input {
+  border: 0 !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 2px !important;
+  text-align: center;
+  font-size: 0.76rem;
+  min-height: 34px;
+}
+
+/* Hide browser number spinners inside compact table cells */
+.cashier-table input[type='number']::-webkit-outer-spin-button,
+.cashier-table input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.cashier-table input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+.cashier-qty-arrow {
+  width: 20px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-inline-start: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.68rem;
+  line-height: 1;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.cashier-qty-arrow:active,
+.cashier-qty-arrow[aria-expanded='true'] {
+  background: #ea580c;
+  color: #ffffff;
+}
+
+/* Floating Quick Popover (Quantity 1..50 Grid & Custom Units List) */
+.cashier-floating-popover {
+  position: fixed;
+  z-index: 98;
+  background: var(--surface);
+  border: 1.5px solid #ea580c;
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-lg);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  animation: fadeIn 120ms var(--ease);
+}
+
+.cashier-popover-head {
+  position: sticky;
+  top: 0;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  text-align: center;
+  z-index: 1;
+}
+
+.cashier-qty-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  padding: 8px;
+}
+
+.cashier-qty-cell {
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--t-fast);
+}
+
+.cashier-qty-cell:active,
+.cashier-qty-cell:hover {
+  background: #fff7ed;
+  border-color: #fdba74;
+  color: #c2410c;
+}
+
+.cashier-qty-cell.active {
+  background: #ea580c;
+  border-color: #ea580c;
+  color: #ffffff;
+}
+
+.cashier-unit-list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.cashier-unit-opt {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink);
+  text-align: start;
+  transition: background var(--t-fast);
+}
+
+.cashier-unit-opt:hover,
+.cashier-unit-opt:active {
+  background: var(--surface-subtle);
+}
+
+.cashier-unit-opt.active {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+:root[data-theme='dark'] .cashier-unit-opt.active {
+  background: rgba(234, 88, 12, 0.2);
+  color: #fdba74;
+}
+
+.cashier-unit-opt.add-new {
+  margin-top: 2px;
+  border-top: 1px dashed var(--border-strong);
+  border-radius: 0 0 8px 8px;
+  color: var(--brand);
+  font-size: 0.78rem;
+}
+
+.cashier-unit-check {
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+
 

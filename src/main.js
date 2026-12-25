@@ -351,6 +351,9 @@ function navigate(tab, opts = {}) {
     historyFilter = 'all';
   }
   fabOpen = false;
+  document.body.classList.remove('cashier-kb-open');
+  document.getElementById('cashier-floating-ac')?.remove();
+  document.getElementById('cashier-floating-popover')?.remove();
   currentTab = tab;
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
@@ -659,6 +662,8 @@ async function bootstrap() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      document.getElementById('cashier-floating-ac')?.remove();
+      document.getElementById('cashier-floating-popover')?.remove();
       if (fabOpen) {
         fabOpen = false;
         render();
@@ -668,8 +673,70 @@ async function bootstrap() {
     }
   });
 
+  initCashierKeyboardWatcher();
   subscribe(() => {});
   render();
+}
+
+function initCashierKeyboardWatcher() {
+  let focusBlurTimer = null;
+  let baselineHeight = window.innerHeight || 0;
+  let lastWidth = window.innerWidth || 0;
+
+  const isTypingField = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA') return true;
+    if (tag !== 'INPUT') return false;
+    const type = String(el.type || 'text').toLowerCase();
+    return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'hidden', 'date', 'range', 'color'].includes(type);
+  };
+
+  const syncKbState = () => {
+    if (currentTab !== 'cashier' || cashierSubTab !== 'new') {
+      document.body.classList.remove('cashier-kb-open');
+      return;
+    }
+    const active = document.activeElement;
+    const fieldFocused = Boolean(
+      active &&
+        isTypingField(active) &&
+        active.closest('#cashier-new-view')
+    );
+
+    const curW = window.innerWidth || 0;
+    if (Math.abs(curW - lastWidth) > 80) {
+      lastWidth = curW;
+      baselineHeight = window.innerHeight || baselineHeight;
+    }
+    if ((window.innerHeight || 0) > baselineHeight) {
+      baselineHeight = window.innerHeight || baselineHeight;
+    }
+
+    const vv = window.visualViewport;
+    const viewportShrunk = Boolean(vv && baselineHeight > 0 && baselineHeight - vv.height > 120);
+    document.body.classList.toggle('cashier-kb-open', fieldFocused || viewportShrunk);
+  };
+
+  document.addEventListener('focusin', (e) => {
+    if (focusBlurTimer) {
+      clearTimeout(focusBlurTimer);
+      focusBlurTimer = null;
+    }
+    if (isTypingField(e.target) && e.target.closest('#cashier-new-view')) {
+      syncKbState();
+    }
+  });
+
+  document.addEventListener('focusout', () => {
+    if (focusBlurTimer) clearTimeout(focusBlurTimer);
+    focusBlurTimer = setTimeout(syncKbState, 120);
+  });
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncKbState);
+  }
+  window.addEventListener('resize', syncKbState);
 }
 
 bootstrap();

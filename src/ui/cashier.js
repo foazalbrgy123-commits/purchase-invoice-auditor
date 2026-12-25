@@ -38,8 +38,26 @@ import {
   showToast,
 } from './modals.js';
 
-const ADD_UNIT_SENTINEL = '__ADD_CASHIER_UNIT__';
-const BASE_CASHIER_UNITS = [...COMMON_UNITS, 'عروسة', 'كيلو'];
+const PREFERRED_CASHIER_UNITS = [
+  'حبة',
+  'كرتون',
+  'باكت',
+  'شدة',
+  'كيلو',
+  'عروسة',
+  'درزن',
+  'علبة',
+  'كيس',
+  'رول',
+];
+const BASE_CASHIER_UNITS = [
+  ...PREFERRED_CASHIER_UNITS,
+  ...COMMON_UNITS.filter(
+    (u) => !PREFERRED_CASHIER_UNITS.some((p) => normalizeUnit(p) === normalizeUnit(u))
+  ),
+];
+const NO_AUTOFILL_ATTRS =
+  'autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none"';
 
 export function createEmptySaleDraft(settings = {}) {
   return {
@@ -229,19 +247,10 @@ export function renderCashierView({
   let aiBusy = false;
   let aiStatusText = '';
 
-  function buildUnitOptions(selectedUnit) {
+  function getUnitDisplayLabel(selectedUnit) {
     const clean = String(selectedUnit || 'حبة').trim() || 'حبة';
     const selNorm = normalizeUnit(clean);
-    const matched = activeUnits.find((u) => normalizeUnit(u) === selNorm) || clean;
-    const list = activeUnits.includes(matched) ? activeUnits : [matched, ...activeUnits];
-    return (
-      list
-        .map(
-          (u) =>
-            `<option value="${escapeHtml(u)}" ${u === matched ? 'selected' : ''}>${escapeHtml(u)}</option>`
-        )
-        .join('') + `<option value="${ADD_UNIT_SENTINEL}">+ إضافة وحدة...</option>`
-    );
+    return activeUnits.find((u) => normalizeUnit(u) === selNorm) || clean;
   }
 
   function renderSubTabsHtml() {
@@ -279,6 +288,7 @@ export function renderCashierView({
     const hint = findLatestPurchaseHint(it.name, it.unit, purchaseCatalog);
     const hintText = formatPurchaseHintText(hint, cur);
     const numTotal = formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, '');
+    const unitLabel = getUnitDisplayLabel(it.unit);
 
     return `
       <tr class="cashier-row" data-row-idx="${idx}">
@@ -291,28 +301,48 @@ export function renderCashierView({
               data-idx="${idx}"
               value="${escapeHtml(it.name || '')}"
               placeholder="اسم الصنف..."
-              autocomplete="off"
+              ${NO_AUTOFILL_ATTRS}
             />
             <div class="ac-slot" data-ac-slot="${idx}"></div>
           </div>
         </td>
         <td class="col-unit">
-          <select class="cashier-select" data-cfield="unit" data-idx="${idx}" aria-label="الوحدة">
-            ${buildUnitOptions(it.unit)}
-          </select>
+          <button
+            type="button"
+            class="cashier-unit-btn"
+            data-unit-popover="${idx}"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-label="اختيار الوحدة"
+          >
+            <span class="cashier-unit-label" data-unit-label="${idx}">${escapeHtml(unitLabel)}</span>
+            <span class="cashier-chevron" aria-hidden="true">▾</span>
+          </button>
         </td>
         <td class="col-qty">
-          <input
-            type="number"
-            inputmode="decimal"
-            step="any"
-            min="0"
-            class="cashier-input num"
-            data-cfield="qty"
-            data-idx="${idx}"
-            value="${escapeHtml(it.qty ?? 1)}"
-            aria-label="الكمية"
-          />
+          <div class="cashier-qty-combo">
+            <input
+              type="number"
+              inputmode="numeric"
+              step="any"
+              min="0"
+              class="cashier-input cashier-qty-input num"
+              data-cfield="qty"
+              data-idx="${idx}"
+              value="${escapeHtml(it.qty ?? 1)}"
+              aria-label="الكمية"
+              ${NO_AUTOFILL_ATTRS}
+            />
+            <button
+              type="button"
+              class="cashier-qty-arrow"
+              data-qty-popover="${idx}"
+              aria-haspopup="grid"
+              aria-expanded="false"
+              aria-label="قائمة الكميات السريعة"
+              title="اختر الكمية من 1 إلى 50"
+            >▾</button>
+          </div>
         </td>
         <td class="col-price">
           <input
@@ -326,6 +356,7 @@ export function renderCashierView({
             value="${escapeHtml(it.unitPrice ?? '')}"
             placeholder="0"
             aria-label="السعر"
+            ${NO_AUTOFILL_ATTRS}
           />
           <div class="cashier-purchase-hint" data-hint-slot="${idx}">${escapeHtml(hintText)}</div>
         </td>
@@ -375,6 +406,7 @@ export function renderCashierView({
                 class="input"
                 value="${escapeHtml(saleDraft.customerName ?? 'عميل نقدي')}"
                 placeholder="عميل نقدي"
+                ${NO_AUTOFILL_ATTRS}
               />
             </div>
             <div class="field">
@@ -398,6 +430,7 @@ export function renderCashierView({
                 class="input num"
                 value="${saleDraft.discount > 0 ? escapeHtml(saleDraft.discount) : ''}"
                 placeholder="0"
+                ${NO_AUTOFILL_ATTRS}
               />
             </div>
             <div class="field">
@@ -645,6 +678,30 @@ export function renderCashierView({
     }
   }
 
+  let popoverDocListener = null;
+
+  function closeFloatingPopover(root) {
+    document.getElementById('cashier-floating-popover')?.remove();
+    if (popoverDocListener) {
+      document.removeEventListener('pointerdown', popoverDocListener, true);
+      popoverDocListener = null;
+    }
+    root?.querySelectorAll?.('[data-qty-popover],[data-unit-popover]').forEach((b) => {
+      b.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function bindPopoverOutsideClose(root, anchorEl, popover) {
+    if (popoverDocListener) {
+      document.removeEventListener('pointerdown', popoverDocListener, true);
+    }
+    popoverDocListener = (ev) => {
+      if (popover.contains(ev.target) || anchorEl.contains(ev.target)) return;
+      closeFloatingPopover(root);
+    };
+    document.addEventListener('pointerdown', popoverDocListener, true);
+  }
+
   function closeAllAutocomplete(root) {
     document.getElementById('cashier-floating-ac')?.remove();
     root?.querySelectorAll?.('.ac-slot').forEach((slot) => {
@@ -652,7 +709,152 @@ export function renderCashierView({
     });
   }
 
+  function positionPopover(popover, anchorEl, { preferredWidth = 220, maxHeight = 250 } = {}) {
+    const rect = anchorEl.getBoundingClientRect();
+    const width = Math.min(preferredWidth, window.innerWidth - 20);
+    const idealLeft = rect.left + rect.width / 2 - width / 2;
+    const left = Math.max(10, Math.min(idealLeft, window.innerWidth - width - 10));
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const effMaxH = Math.max(140, Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow));
+
+    popover.style.width = `${Math.round(width)}px`;
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.maxHeight = `${Math.round(effMaxH)}px`;
+    if (openAbove) {
+      popover.style.bottom = `${Math.round(window.innerHeight - rect.top + 4)}px`;
+    } else {
+      popover.style.top = `${Math.round(rect.bottom + 4)}px`;
+    }
+  }
+
+  function openQtyPopover(root, idx, anchorEl) {
+    const wasOpen =
+      anchorEl.getAttribute('aria-expanded') === 'true' &&
+      document.getElementById('cashier-floating-popover');
+    closeAllAutocomplete(root);
+    closeFloatingPopover(root);
+    if (wasOpen) return;
+
+    const currentQty = toNumber(saleDraft.items[idx]?.qty, 1);
+    const popover = document.createElement('div');
+    popover.id = 'cashier-floating-popover';
+    popover.className = 'cashier-floating-popover';
+    popover.setAttribute('role', 'grid');
+    popover.setAttribute('aria-label', 'اختيار الكمية من 1 إلى 50');
+
+    const cells = Array.from({ length: 50 }, (_, i) => {
+      const n = i + 1;
+      return `<button type="button" class="cashier-qty-cell num ${currentQty === n ? 'active' : ''}" data-pick-qty="${n}">${n}</button>`;
+    }).join('');
+
+    popover.innerHTML = `
+      <div class="cashier-popover-head">اختر الكمية (1 – 50)</div>
+      <div class="cashier-qty-grid">${cells}</div>
+    `;
+
+    positionPopover(popover, anchorEl, { preferredWidth: 236, maxHeight: 248 });
+    anchorEl.setAttribute('aria-expanded', 'true');
+
+    popover.addEventListener('click', (e) => {
+      const pickBtn = e.target.closest('[data-pick-qty]');
+      if (!pickBtn) return;
+      const qtyVal = Number(pickBtn.dataset.pickQty);
+      if (!saleDraft.items[idx]) return;
+      saleDraft.items[idx].qty = qtyVal;
+      const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
+      if (qtyInput) qtyInput.value = String(qtyVal);
+      updateRowDom(root, idx);
+      closeFloatingPopover(root);
+    });
+
+    document.body.appendChild(popover);
+    bindPopoverOutsideClose(root, anchorEl, popover);
+
+    // Gently bring active qty into view if > 15
+    const activeCell = popover.querySelector('.cashier-qty-cell.active');
+    if (activeCell && currentQty > 15) {
+      activeCell.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  function openUnitPopover(root, idx, anchorEl) {
+    const wasOpen =
+      anchorEl.getAttribute('aria-expanded') === 'true' &&
+      document.getElementById('cashier-floating-popover');
+    closeAllAutocomplete(root);
+    closeFloatingPopover(root);
+    if (wasOpen) return;
+
+    const currentLabel = getUnitDisplayLabel(saleDraft.items[idx]?.unit);
+    const currentNorm = normalizeUnit(currentLabel);
+    const popover = document.createElement('div');
+    popover.id = 'cashier-floating-popover';
+    popover.className = 'cashier-floating-popover';
+    popover.setAttribute('role', 'listbox');
+    popover.setAttribute('aria-label', 'اختيار الوحدة');
+
+    const unitOptionsHtml = activeUnits
+      .map((u) => {
+        const isActive = normalizeUnit(u) === currentNorm;
+        return `
+          <button type="button" class="cashier-unit-opt ${isActive ? 'active' : ''}" data-pick-unit="${escapeHtml(u)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">
+            <span>${escapeHtml(u)}</span>
+            ${isActive ? '<span class="cashier-unit-check" aria-hidden="true">✓</span>' : ''}
+          </button>
+        `;
+      })
+      .join('');
+
+    popover.innerHTML = `
+      <div class="cashier-popover-head">اختر الوحدة</div>
+      <div class="cashier-unit-list">
+        ${unitOptionsHtml}
+        <button type="button" class="cashier-unit-opt add-new" data-pick-unit="__ADD_UNIT__">
+          <span>+ إضافة وحدة جديدة...</span>
+        </button>
+      </div>
+    `;
+
+    positionPopover(popover, anchorEl, { preferredWidth: 162, maxHeight: 268 });
+    anchorEl.setAttribute('aria-expanded', 'true');
+
+    popover.addEventListener('click', async (e) => {
+      const pickBtn = e.target.closest('[data-pick-unit]');
+      if (!pickBtn) return;
+      const val = pickBtn.dataset.pickUnit;
+      closeFloatingPopover(root);
+      if (!saleDraft.items[idx]) return;
+
+      let chosen = val;
+      if (val === '__ADD_UNIT__') {
+        const newUnit = (window.prompt('أدخل اسم الوحدة الجديدة (مثال: ربطة، جوال، تنكة):') || '').trim();
+        if (!newUnit) return;
+        chosen = newUnit;
+        if (!activeUnits.includes(newUnit)) activeUnits.push(newUnit);
+        try {
+          await onAddUnit?.(newUnit);
+        } catch {
+          // ignore duplicate
+        }
+      }
+
+      saleDraft.items[idx].unit = chosen;
+      const labelEl = root.querySelector(`[data-unit-label="${idx}"]`);
+      if (labelEl) labelEl.textContent = getUnitDisplayLabel(chosen);
+
+      // Smart pricing: auto-fill last sale price for (item, NEW unit)!
+      applyAutoSalePrice(idx, root);
+      updateRowDom(root, idx);
+    });
+
+    document.body.appendChild(popover);
+    bindPopoverOutsideClose(root, anchorEl, popover);
+  }
+
   function renderAutocomplete(root, idx, queryText) {
+    closeFloatingPopover(root);
     closeAllAutocomplete(root);
     const inputEl = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
     if (!inputEl) return;
@@ -719,11 +921,8 @@ export function renderCashierView({
         const nameInput = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
         if (nameInput) nameInput.value = pickedName;
 
-        const unitSel = root.querySelector(`[data-cfield="unit"][data-idx="${idx}"]`);
-        if (unitSel) {
-          unitSel.innerHTML = buildUnitOptions(pickedUnit);
-          unitSel.value = pickedUnit;
-        }
+        const labelEl = root.querySelector(`[data-unit-label="${idx}"]`);
+        if (labelEl) labelEl.textContent = getUnitDisplayLabel(pickedUnit);
 
         // Auto-fill last saved sale price for (name, unit)
         const savedPrice = getSalePriceSync(pickedName, pickedUnit);
@@ -1044,29 +1243,19 @@ export function renderCashierView({
       });
     });
 
-    root.querySelectorAll('[data-cfield="unit"]').forEach((sel) => {
-      const idx = Number(sel.dataset.idx);
-      sel.addEventListener('change', async () => {
-        const val = sel.value;
-        if (val === ADD_UNIT_SENTINEL) {
-          const newUnit = (window.prompt('أدخل اسم الوحدة الجديدة (مثال: ربطة، جوال، كيلو):') || '').trim();
-          if (newUnit) {
-            if (!activeUnits.includes(newUnit)) activeUnits.push(newUnit);
-            try {
-              await onAddUnit?.(newUnit);
-            } catch {
-              // ignore duplicate
-            }
-            saleDraft.items[idx].unit = newUnit;
-          }
-          sel.innerHTML = buildUnitOptions(saleDraft.items[idx].unit);
-          sel.value = saleDraft.items[idx].unit;
-        } else {
-          saleDraft.items[idx].unit = val;
-        }
-        // Smart pricing: auto-fill last sale price for (item, NEW unit)!
-        applyAutoSalePrice(idx, root);
-        updateRowDom(root, idx);
+    root.querySelectorAll('[data-unit-popover]').forEach((btn) => {
+      const idx = Number(btn.dataset.unitPopover);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openUnitPopover(root, idx, btn);
+      });
+    });
+
+    root.querySelectorAll('[data-qty-popover]').forEach((btn) => {
+      const idx = Number(btn.dataset.qtyPopover);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openQtyPopover(root, idx, btn);
       });
     });
 
@@ -1088,10 +1277,17 @@ export function renderCashierView({
       });
     });
 
-    // Click outside closes autocomplete dropdowns
+    // Click outside closes autocomplete dropdown and floating qty/unit popover
     root.addEventListener('click', (e) => {
-      if (!e.target.closest('.ac-wrap')) {
+      if (!e.target.closest('.ac-wrap') && !e.target.closest('#cashier-floating-ac')) {
         closeAllAutocomplete(root);
+      }
+      if (
+        !e.target.closest('[data-unit-popover]') &&
+        !e.target.closest('[data-qty-popover]') &&
+        !e.target.closest('#cashier-floating-popover')
+      ) {
+        closeFloatingPopover(root);
       }
     });
 
