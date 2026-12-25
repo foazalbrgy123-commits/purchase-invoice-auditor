@@ -323,10 +323,8 @@ export function renderCashierView({
         <td class="col-qty">
           <div class="cashier-qty-combo">
             <input
-              type="number"
-              inputmode="numeric"
-              step="any"
-              min="0"
+              type="text"
+              inputmode="decimal"
               class="cashier-input cashier-qty-input num"
               data-cfield="qty"
               data-idx="${idx}"
@@ -348,10 +346,8 @@ export function renderCashierView({
         </td>
         <td class="col-price">
           <input
-            type="number"
+            type="text"
             inputmode="decimal"
-            step="any"
-            min="0"
             class="cashier-input num"
             data-cfield="unitPrice"
             data-idx="${idx}"
@@ -1037,7 +1033,17 @@ export function renderCashierView({
 
           closeAllAutocomplete(root);
           updateRowDom(root, idx);
-          nameInput?.blur();
+          // Keep soft keyboard open and jump straight to Quantity with text selected
+          const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
+          if (qtyInput) {
+            qtyInput.focus();
+            try {
+              qtyInput.select();
+              qtyInput.setSelectionRange?.(0, String(qtyInput.value || '').length);
+            } catch {
+              // ignore
+            }
+          }
         };
         btn.addEventListener('pointerdown', pickHandler);
         btn.addEventListener('mousedown', (e) => e.preventDefault());
@@ -1314,13 +1320,17 @@ export function renderCashierView({
       }, 30);
     });
 
+    const isNextKey = (e) =>
+      e.key === 'Enter' || e.keyCode === 13 || (e.key === 'Tab' && !e.shiftKey);
+
     const focusAndSelect = (el) => {
       if (!el) return;
       el.focus();
       try {
         el.select();
+        el.setSelectionRange?.(0, String(el.value || '').length);
       } catch {
-        // ignore selection errors on restricted numeric inputs
+        // ignore selection errors
       }
     };
 
@@ -1385,7 +1395,7 @@ export function renderCashierView({
         updateRowDom(root, idx);
       });
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+        if (isNextKey(e)) {
           e.preventDefault();
           // Keep manual text intact and close autocomplete immediately (even when showing no matches)
           if (saleDraft.items[idx]) {
@@ -1437,7 +1447,7 @@ export function renderCashierView({
         updateRowDom(root, idx);
       });
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+        if (isNextKey(e)) {
           e.preventDefault();
           const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
           focusAndSelect(priceInput);
@@ -1453,7 +1463,7 @@ export function renderCashierView({
         updateRowDom(root, idx);
       });
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+        if (isNextKey(e)) {
           e.preventDefault();
           if (saleDraft.items[idx]) {
             saleDraft.items[idx].unitPrice = input.value;

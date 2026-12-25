@@ -3539,6 +3539,11 @@ img {
   white-space: nowrap;
 }
 
+/* Ensure Save & Print button clears the bottom nav bar completely */
+#cashier-root {
+  padding-bottom: 100px;
+}
+
 /* Auto-hide bottom nav bar while typing / mobile keyboard open */
 body.cashier-kb-open .bottom-nav.cashier-bottom-nav {
   display: none !important;
@@ -3546,6 +3551,10 @@ body.cashier-kb-open .bottom-nav.cashier-bottom-nav {
 
 body.cashier-kb-open .app-main {
   padding-bottom: 18px !important;
+}
+
+body.cashier-kb-open #cashier-root {
+  padding-bottom: 24px;
 }
 
 /* Slightly wider qty & unit cols for crisp arrow triggers on 390px */
