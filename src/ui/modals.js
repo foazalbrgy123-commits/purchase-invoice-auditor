@@ -2,11 +2,21 @@
 import { searchLatestPrices } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
 import {
+  BLE_CHUNK_DELAY_MS,
+  BLE_CHUNK_SIZE,
+  connectBluetoothPrinter,
+  disconnectBluetoothPrinter,
+  encodeCanvasToEscPosRaster,
+  getConnectedPrinterInfo,
+  sendEscPosBytes,
+} from '../core/bluetoothPrinter.js';
+import {
   canSharePdfFile,
   downloadPdfBlob,
   generateInvoicePdfBlob,
   generateThermalPdfBlob,
   printA4Report,
+  renderThermalReceiptCanvas,
 } from '../core/printer.js';
 import { buildSupplierDisputeMessage, getUnresolvedAlerts } from '../core/suppliers.js';
 import {
@@ -334,7 +344,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
         });
       });
       root.querySelector('#btn-detail-thermal')?.addEventListener('click', () => {
-        openThermalPdfModal(invoice, settings);
+        handleThermalBluetoothPrint(invoice, settings);
       });
       root.querySelector('#btn-detail-pdf')?.addEventListener('click', () => {
         openPdfExportModal(invoice, settings);
@@ -356,6 +366,182 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           onDelete?.(invoice.id);
         }
       });
+    },
+  });
+}
+
+function showBleErrorModal(err, invoice, settings) {
+  const isNotFound = err?.code === 'not_found';
+  const title = isNotFound ? 'لم تظهر الطابعة في البلوتوث (BLE)' : 'تعذرت الطباعة عبر البلوتوث';
+  const message =
+    err?.message || 'حدث خطأ أثناء الاتصال بالطابعة عبر البلوتوث (Web Bluetooth).';
+
+  openModal({
+    title,
+    bodyHtml: `
+      <div class="stack-sm">
+        <div class="alert-item danger">
+          ${icon('alertOctagon')}
+          <div>
+            <div class="alert-title">${escapeHtml(isNotFound ? 'الطابعة لا تدعم BLE أو غير ظاهرة' : 'تعذر الاتصال بالطابعة')}</div>
+            <div class="alert-desc">${escapeHtml(message)}</div>
+          </div>
+        </div>
+        <div class="card-subtle text-xs text-muted" style="line-height:1.65;">
+          • تأكد من تشغيل طابعة <strong>RONGTA RPP300</strong> واقترابها من الجوال، ومن استخدام <strong>Google Chrome</strong> على أندرويد.<br />
+          • إذا لم تظهر الطابعة أبداً في القائمة، فإصدارها غالباً <strong>Bluetooth Classic</strong> فقط ولا يدعم <strong>BLE</strong> — يمكنك عندها استخدام زر <strong>تنزيل receipt.pdf</strong> أدناه كبديل فوري.
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+        <button type="button" class="btn btn-primary flex-1" id="btn-ble-retry">
+          ${icon('printer')} <span>إعادة المحاولة (BLE)</span>
+        </button>
+        <button type="button" class="btn btn-secondary flex-1" id="btn-ble-pdf-fallback">
+          ${icon('download')} <span>تنزيل receipt.pdf</span>
+        </button>
+      </div>
+    `,
+    onMount(root) {
+      root.querySelector('#btn-ble-retry')?.addEventListener('click', () => {
+        handleThermalBluetoothPrint(invoice, settings);
+      });
+      root.querySelector('#btn-ble-pdf-fallback')?.addEventListener('click', () => {
+        openThermalPdfModal(invoice, settings);
+      });
+    },
+  });
+}
+
+export async function handleThermalBluetoothPrint(invoice, settings) {
+  const preInfo = getConnectedPrinterInfo();
+  if (!preInfo.connected) {
+    showToast('جاري البحث عن طابعة BLE حرارية...', 'default', 2200);
+  }
+
+  // Must run directly inside user gesture before any await/render!
+  let connection;
+  try {
+    connection = await connectBluetoothPrinter();
+  } catch (err) {
+    showBleErrorModal(err, invoice, settings);
+    return;
+  }
+
+  const printerName = connection.device?.name || 'طابعة حرارية BLE';
+  let cancelled = false;
+
+  openModal({
+    title: `طباعة حرارية — ${printerName}`,
+    bodyHtml: `
+      <div class="stack-sm" id="ble-print-state">
+        <div class="ai-progress">
+          <span class="spinner"></span>
+          <span id="ble-status-text">${connection.reused ? 'متصل بالطابعة! جاري تجهيز الفاتورة...' : 'تم الاتصال! جاري تحويل الفاتورة إلى أوامر ESC/POS...'}</span>
+        </div>
+        <div style="width:100%;height:10px;background:#e5e7eb;border-radius:999px;overflow:hidden;">
+          <div id="ble-progress-bar" style="width:0%;height:100%;background:var(--brand,#0b6e4f);transition:width 120ms linear;"></div>
+        </div>
+        <div class="text-xs text-muted" id="ble-meta-text" style="text-align:center;">
+          1-bit Monochrome • دفعات <span class="num">${BLE_CHUNK_SIZE}B</span> / <span class="num">${BLE_CHUNK_DELAY_MS}ms</span> • قص/تغذية 3 أسطر
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-secondary btn-block" id="btn-ble-disconnect">فصل الطابعة</button>
+    `,
+    onMount(root) {
+      const stateEl = root.querySelector('#ble-print-state');
+      const statusEl = root.querySelector('#ble-status-text');
+      const barEl = root.querySelector('#ble-progress-bar');
+      const metaEl = root.querySelector('#ble-meta-text');
+      const footerEl = root.querySelector('.modal-footer');
+
+      root.querySelector('#btn-ble-disconnect')?.addEventListener('click', () => {
+        disconnectBluetoothPrinter();
+        showToast('تم فصل الطابعة الحرارية', 'default');
+        closeModal();
+      });
+
+      (async () => {
+        try {
+          const canvas = await renderThermalReceiptCanvas(invoice, settings, { threshold: 185 });
+          if (cancelled) return;
+
+          const escPosBytes = encodeCanvasToEscPosRaster(canvas, {
+            threshold: 185,
+            bandHeight: 128,
+            feedLines: 3,
+          });
+          const kb = (escPosBytes.length / 1024).toFixed(1);
+          if (statusEl) {
+            statusEl.textContent = `جاري الإرسال إلى ${printerName}... (0%)`;
+          }
+          if (metaEl) {
+            metaEl.textContent = `الحجم: ${kb} KB (${canvas.width}×${canvas.height}px) • دفعات ${BLE_CHUNK_SIZE}B / ${BLE_CHUNK_DELAY_MS}ms`;
+          }
+
+          await sendEscPosBytes(connection.characteristic, escPosBytes, {
+            chunkSize: BLE_CHUNK_SIZE,
+            delayMs: BLE_CHUNK_DELAY_MS,
+            onProgress({ sent, total, percent }) {
+              if (cancelled) return;
+              if (barEl) barEl.style.width = `${percent}%`;
+              if (statusEl) {
+                statusEl.textContent = `جاري الطباعة عبر ${printerName}... ${percent}% (${(sent / 1024).toFixed(1)}/${kb} KB)`;
+              }
+            },
+          });
+
+          if (cancelled) return;
+          showToast(`تمت الطباعة على ${printerName} بنجاح`, 'ok');
+
+          if (stateEl) {
+            stateEl.innerHTML = `
+              <div class="alert-item ok">
+                ${icon('checkCircle')}
+                <div>
+                  <div class="alert-title">تم إرسال الفاتورة للطابعة بنجاح</div>
+                  <div class="alert-desc">
+                    الطابعة: <strong>${escapeHtml(printerName)}</strong> • تم إرسال <span class="num">${kb} KB</span> على دفعات <span class="num">${BLE_CHUNK_SIZE}B</span> مع تغذية 3 أسطر فارغة.
+                  </div>
+                </div>
+              </div>
+              <div class="card-subtle text-xs text-muted">
+                تم حفظ اتصال الطابعة — عند الضغط على «طباعة حرارية» في الفاتورة التالية ستُطبع بضغطة زر واحدة.
+              </div>
+            `;
+          }
+
+          if (footerEl) {
+            footerEl.innerHTML = `
+              <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+                <button type="button" class="btn btn-primary flex-1" id="btn-ble-print-again">
+                  ${icon('printer')} <span>طباعة مرة أخرى</span>
+                </button>
+                <button type="button" class="btn btn-secondary flex-1" id="btn-ble-disconnect-done">
+                  <span>فصل الطابعة</span>
+                </button>
+              </div>
+            `;
+            footerEl.querySelector('#btn-ble-print-again')?.addEventListener('click', () => {
+              handleThermalBluetoothPrint(invoice, settings);
+            });
+            footerEl.querySelector('#btn-ble-disconnect-done')?.addEventListener('click', () => {
+              disconnectBluetoothPrinter();
+              showToast('تم فصل الطابعة الحرارية', 'default');
+              closeModal();
+            });
+          }
+        } catch (err) {
+          if (cancelled) return;
+          showBleErrorModal(err, invoice, settings);
+        }
+      })();
+    },
+    onClose() {
+      cancelled = true;
     },
   });
 }

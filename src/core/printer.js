@@ -245,14 +245,11 @@ function applyThermalMonochromeThreshold(canvas, threshold = 185) {
 }
 
 /**
- * Generates an ultra-light thermal PDF Blob (< 50 KB) sized exactly 72mm wide
- * with dynamic height matching the receipt content only (no trailing blank space).
- * Renders at 384px width with scale: 1, strict B&W threshold, JPEG 0.6, and FAST compression.
- * Downloaded filename: receipt.pdf.
+ * Renders the thermal receipt HTML template into a strict pure black-and-white canvas
+ * (384px wide, scale: 1) shared by Web Bluetooth ESC/POS printing and receipt.pdf fallback.
  */
-export async function generateThermalPdfBlob(invoice, settings = {}) {
-  const widthPx = 384; // compact thermal width (scale: 1) keeps JPEG PDF strictly under 50 KB
-  const pageWidthMm = 72;
+export async function renderThermalReceiptCanvas(invoice, settings = {}, { threshold = 185 } = {}) {
+  const widthPx = 384; // compact thermal width (scale: 1)
 
   if (document.fonts?.load) {
     try {
@@ -293,40 +290,52 @@ export async function generateThermalPdfBlob(invoice, settings = {}) {
       },
     });
 
-    applyThermalMonochromeThreshold(canvas, 185);
-
-    const pdfHeight = Math.max(20, Number(((canvas.height * pageWidthMm) / canvas.width).toFixed(1)));
-    const orientation = pdfHeight >= pageWidthMm ? 'portrait' : 'landscape';
-
-    const pdf = new jsPDF({
-      orientation,
-      unit: 'mm',
-      format: [pageWidthMm, pdfHeight],
-      compress: true,
-    });
-
-    const imgData = canvas.toDataURL('image/jpeg', 0.6);
-    pdf.addImage(imgData, 'JPEG', 0, 0, pageWidthMm, pdfHeight, '', 'FAST');
-
-    const blob = pdf.output('blob');
-    const filename = 'receipt.pdf';
-    const file =
-      typeof File !== 'undefined'
-        ? new File([blob], filename, { type: 'application/pdf' })
-        : null;
-
-    return {
-      blob,
-      file,
-      filename,
-      widthMm: pageWidthMm,
-      heightMm: pdfHeight,
-      widthPx: canvas.width,
-      heightPx: canvas.height,
-    };
+    applyThermalMonochromeThreshold(canvas, threshold);
+    return canvas;
   } finally {
     host.remove();
   }
+}
+
+/**
+ * Generates an ultra-light thermal PDF Blob (< 50 KB) sized exactly 72mm wide
+ * with dynamic height matching the receipt content only (no trailing blank space).
+ * Renders at 384px width with scale: 1, strict B&W threshold, JPEG 0.6, and FAST compression.
+ * Downloaded filename: receipt.pdf.
+ */
+export async function generateThermalPdfBlob(invoice, settings = {}) {
+  const pageWidthMm = 72;
+  const canvas = await renderThermalReceiptCanvas(invoice, settings, { threshold: 185 });
+
+  const pdfHeight = Math.max(20, Number(((canvas.height * pageWidthMm) / canvas.width).toFixed(1)));
+  const orientation = pdfHeight >= pageWidthMm ? 'portrait' : 'landscape';
+
+  const pdf = new jsPDF({
+    orientation,
+    unit: 'mm',
+    format: [pageWidthMm, pdfHeight],
+    compress: true,
+  });
+
+  const imgData = canvas.toDataURL('image/jpeg', 0.6);
+  pdf.addImage(imgData, 'JPEG', 0, 0, pageWidthMm, pdfHeight, '', 'FAST');
+
+  const blob = pdf.output('blob');
+  const filename = 'receipt.pdf';
+  const file =
+    typeof File !== 'undefined'
+      ? new File([blob], filename, { type: 'application/pdf' })
+      : null;
+
+  return {
+    blob,
+    file,
+    filename,
+    widthMm: pageWidthMm,
+    heightMm: pdfHeight,
+    widthPx: canvas.width,
+    heightPx: canvas.height,
+  };
 }
 
 function getOrCreatePrintStage() {
