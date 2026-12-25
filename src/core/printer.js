@@ -56,9 +56,9 @@ function getSafeFilePart(str, fallback = 'invoice') {
 }
 
 /**
- * Generates a lightweight, pure black-and-white HTML/CSS receipt (72mm width)
- * for direct Native Browser Print (window.print) via Android ESCPrint Service / RONGTA RPP300.
- * Zero images, zero canvas, zero grays, zero shadows, bold Arabic text, compact spacing.
+ * Generates a lightweight, pure black-and-white HTML/CSS receipt (576px = 72mm @ 203 DPI)
+ * with self-contained inline styles so html2canvas renders crisp bold Arabic ligatures
+ * without loading external app stylesheets (zero grays, zero shadows, compact spacing).
  */
 export function buildThermalReceiptHtml(invoice, settings = {}) {
   const cur = invoice.currency || settings.defaultCurrency || 'YER';
@@ -70,10 +70,20 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
     (i) => i.severity === 'danger' || i.type === 'price_spike' || i.severity === 'warn'
   );
 
+  const fontStack = "'Cairo','IBM Plex Sans Arabic',Tahoma,Arial,sans-serif";
+  const sepStyle = 'border-top:2px dashed #000000;margin:8px 0;width:100%;height:0;';
+  const kvRow = (label, valueHtml, { extraStyle = '', topBorder = false, valueDir = '', wrap = false } = {}) => `
+    <tr>
+      <td align="right" style="text-align:right;vertical-align:top;white-space:nowrap;padding:${topBorder ? '10px' : '3px'} 0 5px 8px;color:#000000;font-weight:700;${topBorder ? 'border-top:2px solid #000000;' : ''}${extraStyle}">${label}</td>
+      <td align="left" ${valueDir ? `dir="${valueDir}"` : ''} style="text-align:left;vertical-align:top;padding:${topBorder ? '10px' : '3px'} 0 5px 0;color:#000000;font-weight:700;${topBorder ? 'border-top:2px solid #000000;' : ''}${wrap ? 'overflow-wrap:anywhere;' : 'white-space:nowrap;'}${extraStyle}">${valueHtml}</td>
+    </tr>
+  `;
+
   const rowsHtml = items.length
     ? items
         .map((it, idx) => {
           const lr = lineResults[idx] || {};
+          const isLast = idx === items.length - 1;
           const lineTotal =
             it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined
               ? Number(it.lineTotal)
@@ -90,25 +100,31 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
                   ? ` [+${lr.priceChangePct}%]`
                   : ` [وفر ${Math.abs(lr.unitPriceDiff)}]`
                 : '';
+          const tdBorder = isLast ? 'border-bottom:0;' : 'border-bottom:1.5px dashed #000000;';
           return `
-            <tr class="th-item-row">
-              <td class="th-col-name">${escapeHtml(it.name || `بند ${idx + 1}`)}${it.unit ? ` (${escapeHtml(it.unit)})` : ''}${flag ? ` ${escapeHtml(flag.trim())}` : ''}</td>
-              <td class="th-col-qty">${Number(it.qty) || 0}</td>
-              <td class="th-col-num">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</td>
-              <td class="th-col-num">${escapeHtml(formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, ''))}</td>
+            <tr class="th-item-row" style="page-break-inside:avoid;break-inside:avoid;">
+              <td class="th-col-name" style="padding:7px 3px 10px;vertical-align:top;text-align:right;overflow-wrap:anywhere;color:#000000;font-weight:700;line-height:1.45;${tdBorder}">${escapeHtml(it.name || `بند ${idx + 1}`)}${it.unit ? ` (${escapeHtml(it.unit)})` : ''}${flag ? ` ${escapeHtml(flag.trim())}` : ''}</td>
+              <td class="th-col-qty" style="padding:7px 2px 10px;vertical-align:top;text-align:center;white-space:nowrap;color:#000000;font-weight:700;line-height:1.45;${tdBorder}">${Number(it.qty) || 0}</td>
+              <td class="th-col-num" style="padding:7px 2px 10px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:700;line-height:1.45;${tdBorder}">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</td>
+              <td class="th-col-num" style="padding:7px 2px 10px;vertical-align:top;text-align:left;direction:ltr;white-space:nowrap;color:#000000;font-weight:700;line-height:1.45;${tdBorder}">${escapeHtml(formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, ''))}</td>
             </tr>
           `;
         })
         .join('')
-    : `<tr class="th-item-row"><td colspan="4" class="th-empty">لا توجد بنود تفصيلية</td></tr>`;
+    : `<tr class="th-item-row"><td colspan="4" style="text-align:center;padding:10px 0;color:#000000;font-weight:700;">لا توجد بنود تفصيلية</td></tr>`;
 
   const alertsBlock =
     issues.length > 0
       ? `
-        <div class="th-sep"></div>
-        <div class="th-alerts">
-          <div class="th-alerts-title">التنبيهات (${issues.length}):</div>
-          ${issues.map((iss) => `<div class="th-alert-line">- ${escapeHtml(iss.title)}</div>`).join('')}
+        <div class="th-sep" style="${sepStyle}"></div>
+        <div class="th-alerts" style="width:100%;text-align:right;page-break-inside:avoid;break-inside:avoid;">
+          <div class="th-alerts-title" style="margin-bottom:4px;font-size:18px;color:#000000;font-weight:700;">التنبيهات (${issues.length}):</div>
+          ${issues
+            .map(
+              (iss) =>
+                `<div class="th-alert-line" style="font-size:16.5px;line-height:1.45;margin-bottom:3px;color:#000000;font-weight:700;">- ${escapeHtml(iss.title)}</div>`
+            )
+            .join('')}
         </div>
       `
       : '';
@@ -122,26 +138,31 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
   });
 
   return `
-    <div class="thermal-receipt" dir="rtl" lang="ar">
-      <div class="th-header">
-        <div class="th-brand">تموينات التعاون - تدقيق مشتريات</div>
-        <div class="th-sub">سند تدقيق فاتورة مشتريات</div>
+    <div
+      class="thermal-receipt"
+      dir="rtl"
+      lang="ar"
+      style="width:576px;max-width:576px;padding:12px 14px 14px;margin:0;background:#ffffff;color:#000000;font-family:${fontStack};font-size:19px;font-weight:700;line-height:1.48;letter-spacing:0;box-sizing:border-box;text-align:right;"
+    >
+      <div class="th-header" style="text-align:center;padding-bottom:8px;">
+        <div class="th-brand" style="font-size:24px;line-height:1.35;color:#000000;font-weight:700;">تموينات التعاون - تدقيق مشتريات</div>
+        <div class="th-sub" style="font-size:17px;line-height:1.4;color:#000000;font-weight:700;margin-top:3px;">سند تدقيق فاتورة مشتريات (72mm)</div>
       </div>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <table class="th-kv">
+      <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:700;font-size:18px;">
         <tbody>
-          <tr><td class="th-k">المورد:</td><td class="th-v th-wrap">${escapeHtml(invoice.supplierName || 'غير محدد')}</td></tr>
-          <tr><td class="th-k">رقم الفاتورة:</td><td class="th-v" dir="ltr">${escapeHtml(invoice.invoiceNumber || 'بدون رقم')}</td></tr>
-          <tr><td class="th-k">التاريخ:</td><td class="th-v" dir="ltr">${escapeHtml(invoice.date || '—')}</td></tr>
-          <tr><td class="th-k">العملة:</td><td class="th-v">${escapeHtml(cur)}</td></tr>
+          ${kvRow('المورد:', escapeHtml(invoice.supplierName || 'غير محدد'), { wrap: true })}
+          ${kvRow('رقم الفاتورة:', escapeHtml(invoice.invoiceNumber || 'بدون رقم'), { valueDir: 'ltr' })}
+          ${kvRow('التاريخ:', escapeHtml(invoice.date || '—'), { valueDir: 'ltr' })}
+          ${kvRow('العملة:', escapeHtml(cur))}
         </tbody>
       </table>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <table class="th-table">
+      <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:700;font-size:18px;">
         <colgroup>
           <col style="width:42%;" />
           <col style="width:14%;" />
@@ -150,49 +171,163 @@ export function buildThermalReceiptHtml(invoice, settings = {}) {
         </colgroup>
         <thead>
           <tr>
-            <th class="th-col-name">الصنف</th>
-            <th class="th-col-qty">الكمية</th>
-            <th class="th-col-num">السعر</th>
-            <th class="th-col-num">الإجمالي</th>
+            <th class="th-col-name" style="border-bottom:2px solid #000000;padding:4px 3px 10px;font-size:17px;text-align:right;white-space:nowrap;color:#000000;font-weight:700;line-height:1.4;">الصنف</th>
+            <th class="th-col-qty" style="border-bottom:2px solid #000000;padding:4px 2px 10px;font-size:17px;text-align:center;white-space:nowrap;color:#000000;font-weight:700;line-height:1.4;">الكمية</th>
+            <th class="th-col-num" style="border-bottom:2px solid #000000;padding:4px 2px 10px;font-size:17px;text-align:left;white-space:nowrap;color:#000000;font-weight:700;line-height:1.4;">السعر</th>
+            <th class="th-col-num" style="border-bottom:2px solid #000000;padding:4px 2px 10px;font-size:17px;text-align:left;white-space:nowrap;color:#000000;font-weight:700;line-height:1.4;">الإجمالي</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <table class="th-kv">
+      <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:700;font-size:18px;">
         <tbody>
-          <tr><td class="th-k">المجموع الفرعي:</td><td class="th-v">${escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur))}</td></tr>
-          ${Number(invoice.discount) > 0 ? `<tr><td class="th-k">الخصم:</td><td class="th-v">- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}</td></tr>` : ''}
-          ${Number(invoice.taxRate) > 0 ? `<tr><td class="th-k">الضريبة (${invoice.taxRate}%):</td><td class="th-v">${escapeHtml(formatMoneyPlain(a.computedTax, cur))}</td></tr>` : ''}
-          <tr class="th-grand-row"><td class="th-k">الإجمالي النهائي:</td><td class="th-v">${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</td></tr>
+          ${kvRow('المجموع الفرعي:', escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur)), { extraStyle: 'padding-bottom:8px;' })}
+          ${Number(invoice.discount) > 0 ? kvRow('الخصم:', `- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}`, { extraStyle: 'padding-bottom:8px;' }) : ''}
+          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${invoice.taxRate}%):`, escapeHtml(formatMoneyPlain(a.computedTax, cur)), { extraStyle: 'padding-bottom:8px;' }) : ''}
+          ${kvRow('الإجمالي النهائي:', escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur)), { topBorder: true, extraStyle: 'font-size:21px;padding-bottom:6px;' })}
           ${
             Math.abs(a.totalDiff || 0) > 0.01
               ? `
-            <tr><td class="th-k">المسجل بالفاتورة:</td><td class="th-v">${escapeHtml(formatMoneyPlain(invoice.statedTotal, cur))}</td></tr>
-            <tr><td class="th-k">الفرق المكتشف:</td><td class="th-v">${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}</td></tr>
+            ${kvRow('المسجل بالفاتورة:', escapeHtml(formatMoneyPlain(invoice.statedTotal, cur)))}
+            ${kvRow('الفرق المكتشف:', `${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}`)}
           `
               : ''
           }
         </tbody>
       </table>
 
-      <div class="th-sep"></div>
+      <div class="th-sep" style="${sepStyle}"></div>
 
-      <div class="th-status-box">
-        <div>حالة التدقيق: ${escapeHtml(st.short)} (${a.score ?? 100}/100)</div>
+      <div class="th-status-box" style="text-align:center;border:2.5px solid #000000;padding:8px 10px 12px;margin:6px 0;font-size:19px;line-height:1.4;color:#000000;font-weight:700;page-break-inside:avoid;break-inside:avoid;">
+        حالة التدقيق: ${escapeHtml(st.short)} (${a.score ?? 100}/100)
       </div>
 
       ${alertsBlock}
 
-      <div class="th-sep"></div>
-      <div class="th-footer">
+      <div class="th-sep" style="${sepStyle}"></div>
+      <div class="th-footer" style="text-align:center;font-size:15.5px;color:#000000;font-weight:700;line-height:1.45;padding-top:2px;">
         <div>${escapeHtml(printedAt)}</div>
         <div>مدقق فواتير المشتريات</div>
       </div>
     </div>
   `;
+}
+
+/**
+ * Converts rendered canvas pixels strictly to pure #000000 or #FFFFFF
+ * (eliminating gray anti-aliasing for sharp thermal printing and tiny DEFLATE size).
+ */
+function applyThermalMonochromeThreshold(canvas, threshold = 185) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return canvas;
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) {
+      d[i] = 255;
+      d[i + 1] = 255;
+      d[i + 2] = 255;
+      d[i + 3] = 255;
+      continue;
+    }
+    const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const bw = lum < threshold ? 0 : 255;
+    d[i] = bw;
+    d[i + 1] = bw;
+    d[i + 2] = bw;
+    d[i + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
+/**
+ * Generates an ultra-light, pure black-and-white thermal PDF Blob sized exactly 72mm wide
+ * with dynamic height fitting the receipt content (no wasted blank space), matching RONGTA RPP300.
+ * Uses native 576px (203 DPI @ 72mm) + strict B&W binarization + max DEFLATE compression.
+ */
+export async function generateThermalPdfBlob(invoice, settings = {}) {
+  const widthPx = 576; // 72mm @ 203 DPI native RONGTA RPP300 width
+  const pageWidthMm = 72;
+
+  if (document.fonts?.load) {
+    try {
+      await Promise.all([
+        document.fonts.load('700 24px "Cairo"'),
+        document.fonts.load('700 18px "Cairo"'),
+      ]);
+      await document.fonts.ready;
+    } catch {
+      // fallback gracefully to system Arabic fonts offline
+    }
+  }
+
+  const host = document.createElement('div');
+  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${widthPx}px;background:#ffffff;z-index:-1;`;
+  host.innerHTML = buildThermalReceiptHtml(invoice, settings);
+  document.body.appendChild(host);
+
+  try {
+    const target = host.firstElementChild || host;
+    const canvas = await html2canvas(target, {
+      scale: 1,
+      useCORS: true,
+      backgroundColor: '#ffffff',
+      width: widthPx,
+      windowWidth: widthPx,
+      logging: false,
+      onclone(clonedDoc) {
+        clonedDoc
+          .querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"], link[rel="manifest"]')
+          .forEach((el) => el.remove());
+        clonedDoc.querySelectorAll('link[rel="stylesheet"]').forEach((el) => {
+          const href = el.getAttribute('href') || '';
+          if (!href.includes('fonts.googleapis.com')) {
+            el.remove();
+          }
+        });
+      },
+    });
+
+    applyThermalMonochromeThreshold(canvas, 185);
+
+    const pageHeightMm = Math.max(20, Math.ceil(((canvas.height * pageWidthMm) / canvas.width) * 10) / 10);
+    const orientation = pageHeightMm >= pageWidthMm ? 'portrait' : 'landscape';
+
+    const pdf = new jsPDF({
+      orientation,
+      unit: 'mm',
+      format: [pageWidthMm, pageHeightMm],
+      compress: true,
+    });
+
+    const imgData = canvas.toDataURL('image/png');
+    pdf.addImage(imgData, 'PNG', 0, 0, pageWidthMm, pageHeightMm, undefined, 'SLOW');
+
+    const blob = pdf.output('blob');
+    const safeSup = getSafeFilePart(invoice.supplierName, 'مورد');
+    const safeNum = getSafeFilePart(invoice.invoiceNumber, invoice.date || 'فاتورة');
+    const filename = `فاتورة-حرارية-72mm-${safeSup}-${safeNum}.pdf`;
+    const file =
+      typeof File !== 'undefined'
+        ? new File([blob], filename, { type: 'application/pdf' })
+        : null;
+
+    return {
+      blob,
+      file,
+      filename,
+      widthMm: pageWidthMm,
+      heightMm: pageHeightMm,
+      widthPx: canvas.width,
+      heightPx: canvas.height,
+    };
+  } finally {
+    host.remove();
+  }
 }
 
 function getOrCreatePrintStage() {
@@ -217,8 +352,7 @@ function setDynamicPageRule(cssText) {
 }
 
 /**
- * Triggers lightweight Native Browser Print (window.print) with pure HTML/CSS 72mm layout
- * tailored for Android ESCPrint Service / RONGTA RPP300 (no html2canvas, no rawbt:, no images).
+ * Triggers lightweight Native Browser Print (window.print) with pure HTML/CSS 72mm layout.
  */
 export function printThermalReceipt(invoice, settings = {}) {
   const stage = getOrCreatePrintStage();

@@ -5,8 +5,8 @@ import {
   canSharePdfFile,
   downloadPdfBlob,
   generateInvoicePdfBlob,
+  generateThermalPdfBlob,
   printA4Report,
-  printThermalReceipt,
 } from '../core/printer.js';
 import { buildSupplierDisputeMessage, getUnresolvedAlerts } from '../core/suppliers.js';
 import {
@@ -41,15 +41,20 @@ export function showToast(message, type = 'default', duration = 3000) {
   }, duration);
 }
 
+let activeModalOnClose = null;
+
 export function closeModal() {
   if (activeModal) {
+    const fn = activeModalOnClose;
+    activeModalOnClose = null;
     activeModal.remove();
     activeModal = null;
     document.body.style.overflow = '';
+    if (typeof fn === 'function') fn();
   }
 }
 
-export function openModal({ title, bodyHtml, footerHtml = '', onMount = null }) {
+export function openModal({ title, bodyHtml, footerHtml = '', onMount = null, onClose = null }) {
   closeModal();
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
@@ -76,6 +81,7 @@ export function openModal({ title, bodyHtml, footerHtml = '', onMount = null }) 
   document.body.appendChild(backdrop);
   document.body.style.overflow = 'hidden';
   activeModal = backdrop;
+  activeModalOnClose = onClose;
   if (typeof onMount === 'function') onMount(backdrop);
   return backdrop;
 }
@@ -328,7 +334,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
         });
       });
       root.querySelector('#btn-detail-thermal')?.addEventListener('click', () => {
-        printThermalReceipt(invoice, settings);
+        openThermalPdfModal(invoice, settings);
       });
       root.querySelector('#btn-detail-pdf')?.addEventListener('click', () => {
         openPdfExportModal(invoice, settings);
@@ -350,6 +356,121 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           onDelete?.(invoice.id);
         }
       });
+    },
+  });
+}
+
+export function openThermalPdfModal(invoice, settings) {
+  let generated = null;
+  let blobUrl = '';
+
+  openModal({
+    title: 'طباعة حرارية — PDF مضغوط (72mm)',
+    bodyHtml: `
+      <div class="stack-sm" id="thermal-pdf-state">
+        <div class="ai-progress">
+          <span class="spinner"></span>
+          <span>جاري توليد ملف PDF حراري خفيف بمقاس 72mm (أبيض وأسود نقي)...</span>
+        </div>
+        <p class="text-xs text-muted" style="margin:0;text-align:center;">
+          مصمّم بأقل حجم ممكن لطابعة <strong>RONGTA RPP300</strong> وخدمة <strong>ESCPrint Service</strong>.
+        </p>
+      </div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-secondary btn-block" data-modal-close>إغلاق</button>`,
+    async onMount(root) {
+      const stateEl = root.querySelector('#thermal-pdf-state');
+      const footerEl = root.querySelector('.modal-footer');
+      try {
+        generated = await generateThermalPdfBlob(invoice, settings);
+        blobUrl = URL.createObjectURL(generated.blob);
+        const canShare = canSharePdfFile(generated.file);
+        const kb = (generated.blob.size / 1024).toFixed(1);
+
+        // Auto-download immediately so the file is ready for ESCPrint Service
+        downloadPdfBlob(generated.blob, generated.filename);
+        showToast(`تم تنزيل PDF حراري (${kb} KB)`, 'ok');
+
+        if (stateEl) {
+          stateEl.innerHTML = `
+            <div class="alert-item ok">
+              ${icon('checkCircle')}
+              <div>
+                <div class="alert-title">تم تجهيز وتنزيل ملف PDF الحراري</div>
+                <div class="alert-desc" style="word-break:break-word;">
+                  ${escapeHtml(generated.filename)}<br />
+                  المقاس: <span class="num">${generated.widthMm}mm × ${generated.heightMm}mm</span> • الحجم: <span class="num">${kb} KB</span> (أبيض وأسود نقي)
+                </div>
+              </div>
+            </div>
+            <div class="card-subtle text-xs text-muted" style="line-height:1.6;">
+              افتح الملف أو شاركه مباشرةً مع <strong>ESCPrint Service</strong> للطباعة الفورية على طابعة <strong>RONGTA RPP300</strong> بدون امتلاء ذاكرة البلوتوث.
+            </div>
+          `;
+        }
+
+        if (footerEl) {
+          footerEl.innerHTML = `
+            <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+              <button type="button" class="btn btn-primary flex-1" id="btn-th-pdf-open">
+                ${icon('printer')} <span>فتح PDF</span>
+              </button>
+              <button type="button" class="btn btn-secondary flex-1" id="btn-th-pdf-download">
+                ${icon('download')} <span>تنزيل مجدداً</span>
+              </button>
+              ${
+                canShare
+                  ? `<button type="button" class="btn btn-whatsapp btn-block" id="btn-th-pdf-share">
+                      ${icon('share')} <span>مشاركة / ESCPrint Service</span>
+                    </button>`
+                  : ''
+              }
+            </div>
+          `;
+
+          footerEl.querySelector('#btn-th-pdf-open')?.addEventListener('click', () => {
+            if (!blobUrl) return;
+            window.open(blobUrl, '_blank', 'noopener,noreferrer');
+          });
+          footerEl.querySelector('#btn-th-pdf-download')?.addEventListener('click', () => {
+            downloadPdfBlob(generated.blob, generated.filename);
+            showToast('تم تنزيل ملف PDF الحراري مجدداً', 'ok');
+          });
+          footerEl.querySelector('#btn-th-pdf-share')?.addEventListener('click', async () => {
+            try {
+              await navigator.share({
+                title: `فاتورة حرارية — ${invoice.supplierName || ''}`,
+                text: `ملف PDF حراري 72mm للفاتورة #${invoice.invoiceNumber || ''}`,
+                files: [generated.file],
+              });
+            } catch (err) {
+              if (err?.name !== 'AbortError') {
+                downloadPdfBlob(generated.blob, generated.filename);
+                showToast('تعذرت المشاركة المباشرة — تم تنزيل الملف بدلاً من ذلك', 'warn');
+              }
+            }
+          });
+        }
+      } catch (err) {
+        if (stateEl) {
+          stateEl.innerHTML = `
+            <div class="alert-item danger">
+              ${icon('alertOctagon')}
+              <div>
+                <div class="alert-title">تعذر توليد PDF الحراري</div>
+                <div class="alert-desc">${escapeHtml(err?.message || 'حدث خطأ غير متوقع.')}</div>
+              </div>
+            </div>
+          `;
+        }
+      }
+    },
+    onClose() {
+      if (blobUrl) {
+        const urlToRevoke = blobUrl;
+        blobUrl = '';
+        setTimeout(() => URL.revokeObjectURL(urlToRevoke), 60000);
+      }
     },
   });
 }
