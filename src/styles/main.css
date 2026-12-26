@@ -3186,6 +3186,17 @@ img {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  max-height: 180px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-height 180ms ease, opacity 140ms ease, margin-top 180ms ease;
+}
+
+body.cashier-table-kb-open .cashier-entry-actions {
+  max-height: 0;
+  opacity: 0;
+  margin-top: -14px;
+  pointer-events: none;
 }
 
 @media (min-width: 560px) {
@@ -5131,7 +5142,7 @@ body.scan-kb-open #scan-root {
 }
 
 /* ============================================================================
-   Floating Keyboard Navigation Toolbar («◀ السابق» | «التالي ▶» | «تم ✓»)
+   Ultra-Slim Floating Keyboard Navigation Toolbar («◀ السابق» | «التالي ▶» | «تم ✓»)
    ============================================================================ */
 .pia-kb-navbar {
   position: fixed;
@@ -5142,16 +5153,17 @@ body.scan-kb-open #scan-root {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 46px;
-  padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+  gap: 6px;
+  min-height: 34px;
+  max-height: calc(36px + env(safe-area-inset-bottom, 0px));
+  padding: 3px 8px calc(3px + env(safe-area-inset-bottom, 0px));
   background: #f1f5f9;
-  border-top: 2px solid #0d3b94;
-  box-shadow: 0 -6px 20px rgba(13, 59, 148, 0.16);
+  border-top: 1.5px solid #0d3b94;
+  box-shadow: 0 -4px 12px rgba(13, 59, 148, 0.14);
   transform: translateY(115%);
   opacity: 0;
   pointer-events: none;
-  transition: transform 150ms ease, opacity 140ms ease;
+  transition: transform 140ms ease, opacity 120ms ease;
 }
 
 .pia-kb-navbar.open {
@@ -5163,13 +5175,13 @@ body.scan-kb-open #scan-root {
 :root[data-theme='dark'] .pia-kb-navbar {
   background: #0f172a;
   border-top-color: #e57d00;
-  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.45);
 }
 
 .pia-kb-nav-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -5177,22 +5189,24 @@ body.scan-kb-open #scan-root {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-height: 34px;
-  padding: 0 11px;
-  border-radius: 9px;
+  gap: 3px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
   border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #0d3b94;
   font-family: inherit;
-  font-size: 0.78rem;
+  font-size: 0.72rem;
   font-weight: 800;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;
   touch-action: manipulation;
-  transition: background 120ms ease, opacity 120ms ease, transform 80ms ease;
+  transition: background 110ms ease, opacity 110ms ease, transform 80ms ease;
 }
 
 .pia-kb-btn:active:not(:disabled) {
@@ -5201,7 +5215,7 @@ body.scan-kb-open #scan-root {
 }
 
 .pia-kb-btn:disabled {
-  opacity: 0.38;
+  opacity: 0.36;
   cursor: not-allowed;
 }
 
@@ -5215,7 +5229,7 @@ body.scan-kb-open #scan-root {
   background: #e57d00;
   border-color: #e57d00;
   color: #ffffff;
-  padding: 0 14px;
+  padding: 0 11px;
   flex-shrink: 0;
 }
 
@@ -5227,8 +5241,9 @@ body.scan-kb-open #scan-root {
   flex: 1;
   min-width: 0;
   text-align: center;
-  font-size: 0.72rem;
+  font-size: 0.68rem;
   font-weight: 700;
+  line-height: 1;
   color: #475569;
   white-space: nowrap;
   overflow: hidden;
@@ -5239,16 +5254,19 @@ body.scan-kb-open #scan-root {
   color: #cbd5e1;
 }
 
-/* Keep focused field above the floating keyboard toolbar */
-body.pia-kb-bar-open.cashier-kb-open #cashier-root,
+/* Generous bottom room while keyboard is open so even the last row centers cleanly above the slim bar */
+body.pia-kb-bar-open.cashier-kb-open #cashier-root {
+  padding-bottom: 180px;
+}
+
 body.pia-kb-bar-open.scan-kb-open #scan-root {
-  padding-bottom: 78px;
+  padding-bottom: 160px;
 }
 
 body.pia-kb-bar-open .app-main {
-  padding-bottom: 74px !important;
+  padding-bottom: 120px !important;
 }
 
 body.pia-kb-bar-open .modal-body {
-  padding-bottom: 78px;
+  padding-bottom: 110px;
 }

@@ -963,7 +963,7 @@ function initCashierKeyboardWatcher() {
     const inScan = currentTab === 'scan';
 
     if (!inCashierNew && !inScan) {
-      document.body.classList.remove('cashier-kb-open', 'scan-kb-open');
+      document.body.classList.remove('cashier-kb-open', 'cashier-table-kb-open', 'scan-kb-open');
       return;
     }
 
@@ -984,14 +984,18 @@ function initCashierKeyboardWatcher() {
       const cashierFocused = Boolean(
         active && isTypingField(active) && active.closest('#cashier-new-view')
       );
+      const tableFocused = Boolean(
+        active && isTypingField(active) && active.closest('.cashier-table, #cashier-items-body')
+      );
       document.body.classList.toggle('cashier-kb-open', cashierFocused || viewportShrunk);
+      document.body.classList.toggle('cashier-table-kb-open', tableFocused);
       document.body.classList.remove('scan-kb-open');
     } else if (inScan) {
       const scanFocused = Boolean(
         active && isTypingField(active) && active.closest('#scan-root')
       );
       document.body.classList.toggle('scan-kb-open', scanFocused || viewportShrunk);
-      document.body.classList.remove('cashier-kb-open');
+      document.body.classList.remove('cashier-kb-open', 'cashier-table-kb-open');
     }
   };
 

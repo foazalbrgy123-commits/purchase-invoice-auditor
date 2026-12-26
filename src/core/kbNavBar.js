@@ -113,22 +113,48 @@ function getFieldLabel(el) {
   return el.getAttribute('placeholder') || '';
 }
 
+let scrollTimer = null;
+
+function scrollTargetIntoCenter(target, delayMs = 0) {
+  if (!target || !target.isConnected) return;
+  const run = () => {
+    if (!target.isConnected || document.activeElement !== target) return;
+    const anchor = target.closest('tr') || target;
+    try {
+      anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch {
+      try {
+        anchor.scrollIntoView();
+      } catch {
+        // ignore
+      }
+    }
+  };
+  if (delayMs > 0) {
+    if (scrollTimer) {
+      clearTimeout(scrollTimer);
+      scrollTimer = null;
+    }
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
+      run();
+    }, delayMs);
+  } else {
+    run();
+  }
+}
+
 function applyFocusAndCaret(target) {
   if (!target || !target.isConnected) return;
-  try {
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  } catch {
-    try {
-      target.scrollIntoView();
-    } catch {
-      // ignore
-    }
-  }
   try {
     target.focus({ preventScroll: true });
   } catch {
     target.focus();
   }
+
+  // Scroll smoothly after any collapse/expand transition of the 4 action buttons starts settling
+  scrollTargetIntoCenter(target, 0);
+  scrollTargetIntoCenter(target, 210);
 
   const selectAll = shouldSelectAllOnFocus(target);
   setTimeout(() => {
@@ -237,6 +263,7 @@ function handleDone() {
   const el = document.activeElement;
   activeInput = null;
   hideBar();
+  document.body.classList.remove('cashier-table-kb-open');
   if (el && typeof el.blur === 'function') {
     el.blur();
   }
@@ -336,6 +363,10 @@ export function initKeyboardNavBar() {
         updateBarState();
       }
     });
+    // Smoothly center active table row above the slim toolbar (after collapse animation / keyboard resize)
+    if (target.closest('.cashier-table, #cashier-items-body, #scan-root [data-line-idx]')) {
+      scrollTargetIntoCenter(target, 210);
+    }
   });
 
   document.addEventListener('focusout', () => {
@@ -350,7 +381,12 @@ export function initKeyboardNavBar() {
   });
 
   window.visualViewport?.addEventListener('resize', () => {
-    if (barEl?.classList.contains('open')) updateBarPosition();
+    if (barEl?.classList.contains('open')) {
+      updateBarPosition();
+      if (activeInput && document.activeElement === activeInput && activeInput.closest('.cashier-table, #cashier-items-body, #scan-root [data-line-idx]')) {
+        scrollTargetIntoCenter(activeInput, 90);
+      }
+    }
   });
   window.visualViewport?.addEventListener('scroll', () => {
     if (barEl?.classList.contains('open')) updateBarPosition();

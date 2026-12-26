@@ -1046,7 +1046,7 @@ export function renderCashierView({
       (window.innerHeight - vvHeight > 120) ||
       (acBaselineHeight > 0 && acBaselineHeight - vvHeight > 120);
 
-    const kbBarClearance = document.body.classList.contains('pia-kb-bar-open') ? 54 : 0;
+    const kbBarClearance = document.body.classList.contains('pia-kb-bar-open') ? 40 : 0;
     const spaceBelow = vvOffsetTop + vvHeight - kbBarClearance - rect.bottom - 10;
     const spaceAbove = rect.top - vvOffsetTop - 10;
     const openAbove = keyboardOpen || spaceBelow < 220;
