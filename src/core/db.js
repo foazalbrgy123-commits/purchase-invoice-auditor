@@ -800,3 +800,92 @@ export async function addCustomItemsBulk(items = []) {
   }
   return records;
 }
+
+// ============================================================================
+// Full Backup & Restore — Atomic export / replace across all 5 IndexedDB stores
+// ============================================================================
+
+const ALL_STORE_NAMES = ['invoices', 'settings', 'sales', 'salePrices', 'customItems'];
+
+export async function exportAllIndexedDBData() {
+  await loadAllInvoicesBackground();
+  try {
+    const db = await openDatabase();
+    const presentStores = ALL_STORE_NAMES.filter((n) => db.objectStoreNames.contains(n));
+    const tx = db.transaction(presentStores, 'readonly');
+    const entries = await Promise.all(
+      presentStores.map(async (name) => [name, (await txRequest(tx.objectStore(name).getAll())) || []])
+    );
+    const out = { invoices: [], settings: [], sales: [], salePrices: [], customItems: [] };
+    for (const [name, rows] of entries) {
+      out[name] = rows;
+    }
+    return out;
+  } catch {
+    return {
+      invoices: Array.from(invoiceCache.values()),
+      settings: Object.entries(settingsCache).map(([key, value]) => ({ key, value })),
+      sales: Array.from(salesCache.values()),
+      salePrices: Array.from(salePricesCache.values()),
+      customItems: Array.from(customItemsCache.values()),
+    };
+  }
+}
+
+export async function replaceAllIndexedDBData(dump = {}) {
+  const safeDump = {
+    invoices: Array.isArray(dump.invoices) ? dump.invoices.filter((r) => r && r.id) : [],
+    settings: Array.isArray(dump.settings) ? dump.settings.filter((r) => r && r.key) : [],
+    sales: Array.isArray(dump.sales) ? dump.sales.filter((r) => r && r.id) : [],
+    salePrices: Array.isArray(dump.salePrices) ? dump.salePrices.filter((r) => r && r.key) : [],
+    customItems: Array.isArray(dump.customItems) ? dump.customItems.filter((r) => r && r.key) : [],
+  };
+
+  // Update in-memory caches first
+  invoiceCache.clear();
+  for (const inv of safeDump.invoices) invoiceCache.set(inv.id, inv);
+  totalInvoicesCount = invoiceCache.size;
+  allInvoicesLoaded = true;
+
+  salesCache.clear();
+  for (const sale of safeDump.sales) salesCache.set(sale.id, sale);
+
+  salePricesCache.clear();
+  for (const sp of safeDump.salePrices) salePricesCache.set(sp.key, sp);
+
+  customItemsCache.clear();
+  for (const ci of safeDump.customItems) customItemsCache.set(ci.key, ci);
+
+  settingsCache = { ...DEFAULT_SETTINGS };
+  for (const row of safeDump.settings) settingsCache[row.key] = row.value;
+
+  try {
+    const db = await openDatabase();
+    const presentStores = ALL_STORE_NAMES.filter((n) => db.objectStoreNames.contains(n));
+    const tx = db.transaction(presentStores, 'readwrite');
+    for (const name of presentStores) {
+      const store = tx.objectStore(name);
+      store.clear();
+      for (const row of safeDump[name]) {
+        store.put(row);
+      }
+    }
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية الاستعادة في IndexedDB'));
+    });
+  } catch {
+    persistFallback();
+  }
+
+  emit();
+  return {
+    invoices: safeDump.invoices.length,
+    settings: safeDump.settings.length,
+    sales: safeDump.sales.length,
+    salePrices: safeDump.salePrices.length,
+    customItems: safeDump.customItems.length,
+  };
+}
+

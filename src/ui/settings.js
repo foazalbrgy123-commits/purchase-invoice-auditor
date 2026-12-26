@@ -1,4 +1,10 @@
 // Settings View — AI configuration, Audit rules, Thermal Print Settings, Instant PWA updates, Install Android App, & Local Storage Manager
+import {
+  copyBackupToClipboard,
+  exportBackupToFile,
+  parseAndValidateBackup,
+  restoreFullBackup,
+} from '../core/backup.js';
 import { icon } from '../core/icons.js';
 import {
   clearDefaultClassicPrinter,
@@ -8,7 +14,13 @@ import {
 import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
 import { CURRENCIES, escapeHtml, formatBytes } from '../core/utils.js';
-import { openClassicPrinterPickerModal, openThermalPreviewModal, showToast } from './modals.js';
+import {
+  closeModal,
+  openClassicPrinterPickerModal,
+  openModal,
+  openThermalPreviewModal,
+  showToast,
+} from './modals.js';
 
 export function renderSettingsView({
   settings,
@@ -227,6 +239,53 @@ export function renderSettingsView({
         </button>
       </section>
 
+      <!-- Full Backup & Restore (All IndexedDB Stores + localStorage) -->
+      <section class="card stack-sm" id="backup-restore-card">
+        <div class="row-between">
+          <h3 class="section-title">${icon('download')} النسخ الاحتياطي واستعادة البيانات</h3>
+          <span class="badge badge-info">JSON شامل</span>
+        </div>
+        <p class="text-xs text-muted" style="margin:0;">
+          ينقل جميع بيانات التطبيق بالكامل (فواتير المشتريات، الأصناف، سجل الكاشير، أسعار البيع، وإعدادات الطباعة والتطبيق) بين المتصفح ونسخة الـ APK أو أي جهاز آخر.
+        </p>
+
+        <div class="stack-sm">
+          <div class="text-xs fw-bold" style="color:var(--ink-secondary);">التصدير (حفظ نسخة احتياطية):</div>
+          <div class="form-grid-2">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-backup-export-file">
+              ${icon('download')} تصدير ملف (.json)
+            </button>
+            <button type="button" class="btn btn-soft btn-sm" id="btn-backup-copy-text">
+              ${icon('copy')} نسخ كنص (للحافظة)
+            </button>
+          </div>
+        </div>
+
+        <div class="divider" style="margin:4px 0;"></div>
+
+        <div class="stack-sm">
+          <div class="text-xs fw-bold" style="color:var(--ink-secondary);">الاستيراد والاستعادة:</div>
+          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-import-file">
+            ${icon('upload')} استعادة من ملف (.json)
+          </button>
+          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
+
+          <div class="field" style="margin-top:4px;">
+            <label for="backup-paste-input">أو لصق نص النسخة الاحتياطية</label>
+            <textarea
+              id="backup-paste-input"
+              class="textarea"
+              dir="ltr"
+              placeholder='{"app":"altaawon-invoice-auditor","indexedDB":{...},"localStorage":{...}}'
+              style="min-height:84px;font-size:0.74rem;font-family:monospace;"
+            ></textarea>
+          </div>
+          <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
+            ${icon('checkCircle')} استعادة الآن
+          </button>
+        </div>
+      </section>
+
       <!-- Ultra-fast Local Storage Meter -->
       <section class="card stack-sm">
         <div class="row-between">
@@ -280,6 +339,128 @@ export function renderSettingsView({
         const pickBtn = root.querySelector('#btn-pick-classic-bt');
         if (pickBtn) pickBtn.innerHTML = `${icon('printer')} اختيار الطابعة المقترنة`;
         showToast('تم مسح الطابعة الافتراضية', 'default');
+      });
+
+      // ===== Full Backup & Restore Handlers (IndexedDB + localStorage) =====
+      const confirmAndRestoreBackup = (rawJsonText, sourceLabel = 'النسخة الاحتياطية') => {
+        const check = parseAndValidateBackup(rawJsonText);
+        if (!check.ok) {
+          showToast(check.error, 'danger', 4200);
+          return;
+        }
+        const { counts, exportedAt, payload } = check;
+        const exportedDisplay = exportedAt
+          ? new Date(exportedAt).toLocaleString('ar-YE', {
+              year: 'numeric',
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : 'غير محدد';
+
+        openModal({
+          title: 'تأكيد استعادة النسخة الاحتياطية',
+          bodyHtml: `
+            <div class="stack-sm">
+              <div class="alert-item warn">
+                ${icon('alertTriangle')}
+                <div>
+                  <div class="alert-title">تنبيه: سيتم استبدال البيانات الحالية</div>
+                  <div class="alert-desc">عند التأكيد سيتم مسح البيانات المحلية الحالية على هذا الجهاز واستبدالها بمحتوى <strong>${escapeHtml(sourceLabel)}</strong>، ثم إعادة تحميل التطبيق تلقائياً.</div>
+                </div>
+              </div>
+              <div class="card-subtle stack-sm text-xs">
+                <div class="row-between"><span>تاريخ النسخة</span><strong>${escapeHtml(exportedDisplay)}</strong></div>
+                <div class="row-between"><span>فواتير المشتريات</span><strong class="num">${counts.invoices}</strong></div>
+                <div class="row-between"><span>مبيعات الكاشير</span><strong class="num">${counts.sales}</strong></div>
+                <div class="row-between"><span>أسعار البيع المحفوظة</span><strong class="num">${counts.salePrices}</strong></div>
+                <div class="row-between"><span>الأصناف المضافة يدوياً</span><strong class="num">${counts.customItems}</strong></div>
+                <div class="row-between"><span>إعدادات قاعدة البيانات</span><strong class="num">${counts.settings}</strong></div>
+                <div class="row-between"><span>مفاتيح localStorage (الطباعة والمظهر)</span><strong class="num">${counts.localStorageKeys}</strong></div>
+              </div>
+            </div>
+          `,
+          footerHtml: `
+            <div style="display:flex;gap:8px;width:100%;">
+              <button type="button" class="btn btn-primary flex-1" id="btn-confirm-restore-go">
+                ${icon('checkCircle')} تأكيد الاستعادة الآن
+              </button>
+              <button type="button" class="btn btn-secondary" data-modal-close>إلغاء</button>
+            </div>
+          `,
+          onMount(modalRoot) {
+            modalRoot.querySelector('#btn-confirm-restore-go')?.addEventListener('click', async (ev) => {
+              const btn = ev.currentTarget;
+              btn.disabled = true;
+              btn.innerHTML = '<span class="spinner"></span> جاري الاستعادة...';
+              try {
+                await restoreFullBackup(payload);
+                closeModal();
+                showToast('تمت استعادة جميع البيانات بنجاح — جاري إعادة التحميل...', 'ok', 2500);
+                setTimeout(() => {
+                  window.location.reload();
+                }, 550);
+              } catch (err) {
+                btn.disabled = false;
+                btn.innerHTML = `${icon('checkCircle')} تأكيد الاستعادة الآن`;
+                showToast(err?.message || 'حدث خطأ أثناء الاستعادة', 'danger', 4000);
+              }
+            });
+          },
+        });
+      };
+
+      root.querySelector('#btn-backup-export-file')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        try {
+          const { filename, bytes } = await exportBackupToFile();
+          showToast(`تم تنزيل ${filename} (${formatBytes(bytes)})`, 'ok', 3500);
+        } catch (err) {
+          showToast(err?.message || 'تعذر تصدير النسخة الاحتياطية', 'danger');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      root.querySelector('#btn-backup-copy-text')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        try {
+          const res = await copyBackupToClipboard();
+          if (res.ok) {
+            showToast(`تم نسخ النسخة الاحتياطية كاملة إلى الحافظة (${formatBytes(res.bytes)})`, 'ok', 3500);
+          } else {
+            showToast('تعذر النسخ التلقائي للحافظة — استخدم تصدير ملف (.json)', 'warn', 3800);
+          }
+        } catch (err) {
+          showToast(err?.message || 'تعذر نسخ النسخة الاحتياطية', 'danger');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      const backupFileInput = root.querySelector('#backup-file-input');
+      root.querySelector('#btn-backup-import-file')?.addEventListener('click', () => {
+        backupFileInput?.click();
+      });
+      backupFileInput?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          confirmAndRestoreBackup(text, file.name || 'ملف النسخة الاحتياطية');
+        } catch {
+          showToast('تعذر قراءة الملف المختار', 'danger');
+        } finally {
+          e.target.value = '';
+        }
+      });
+
+      root.querySelector('#btn-backup-restore-text')?.addEventListener('click', () => {
+        const text = root.querySelector('#backup-paste-input')?.value || '';
+        confirmAndRestoreBackup(text, 'النص الملصوق');
       });
 
       root.querySelector('#s-auto-update')?.addEventListener('change', (e) => {
