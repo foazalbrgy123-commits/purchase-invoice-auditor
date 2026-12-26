@@ -78,6 +78,20 @@ function scheduleTextCaretAtEnd(el) {
   }, 10);
 }
 
+function scheduleSelectAll(el) {
+  if (!el) return;
+  setTimeout(() => {
+    if (document.activeElement !== el) return;
+    try {
+      el.select();
+      const len = String(el.value || '').length;
+      el.setSelectionRange?.(0, len);
+    } catch {
+      // ignore
+    }
+  }, 10);
+}
+
 function scheduleNumericFocusCaret(el) {
   if (!el) return;
   setTimeout(() => {
@@ -1531,9 +1545,12 @@ export function renderCashierView({
             }
           }
           if (saleDraft.freeEntryMode) {
-            // Free-entry chain: الصنف -> الوحدة -> الكمية -> السعر -> صف جديد
+            // Free-entry chain: الصنف -> الوحدة (محدّدة بالكامل) -> الكمية -> السعر -> صف جديد
             const unitInput = root.querySelector(`[data-cfield="unit"][data-idx="${idx}"]`);
-            focusTextAtEnd(unitInput);
+            if (unitInput) {
+              unitInput.focus();
+              scheduleSelectAll(unitInput);
+            }
           } else {
             // Normal mode: close autocomplete & keep manual text, jump straight to الكمية
             closeAllAutocomplete(root);
@@ -1561,7 +1578,7 @@ export function renderCashierView({
     root.querySelectorAll('input[data-cfield="unit"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
       input.addEventListener('focus', () => {
-        scheduleTextCaretAtEnd(input);
+        scheduleSelectAll(input);
       });
       input.addEventListener('input', () => {
         if (!saleDraft.items[idx]) return;
