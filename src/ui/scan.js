@@ -1,4 +1,6 @@
-// Scan & Live Audit View — Multi-Part Thermal Receipt Capture, AI Vision (404 fallback), Smart Text Paste, & Real-Time Price Alerts
+// Scan & Live Audit View — Multi-Part Thermal Receipt Capture, AI Vision (404 fallback), Smart Text Paste,
+// Rapid-Entry UX (Floating Autocomplete + 1–50 Qty Grid + Custom Unit Popover + Enter/Next Chain + Free-Entry Mode), & Real-Time Price Alerts
+// Strictly isolated from «الكاشير السريع» — reads suggestions ONLY from purchase invoices & saves ONLY to purchase IndexedDB store.
 import { extractInvoice, extractMultiPartInvoice } from '../core/ai.js';
 import { auditInvoice, buildItemCatalog, findSimilarItem } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
@@ -9,6 +11,7 @@ import {
   escapeHtml,
   formatBytes,
   formatMoney,
+  formatMoneyPlain,
   normalizeArabic,
   normalizeUnit,
   todayISO,
@@ -18,6 +21,8 @@ import {
 import { openDisputeModal, openImageLightbox, showToast } from './modals.js';
 
 const ADD_UNIT_SENTINEL = '__ADD_CUSTOM_UNIT__';
+const NO_AUTOFILL_ATTRS =
+  'autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none"';
 
 const SAMPLE_TEXT = `المورد: مؤسسة البركة للجملة
 رقم الفاتورة: BRK-9021
@@ -26,6 +31,39 @@ const SAMPLE_TEXT = `المورد: مؤسسة البركة للجملة
 زيت طبخ 4 لتر | 4 | 3500 | 14000
 سكر أبيض 5 كيلو | 3 | 3000 | 9000
 الإجمالي: 71000 ر.ي`;
+
+// Android-compatible cursor/caret placement helpers
+function scheduleTextCaretAtEnd(el) {
+  if (!el) return;
+  setTimeout(() => {
+    if (document.activeElement !== el) return;
+    try {
+      const len = String(el.value || '').length;
+      el.setSelectionRange(len, len);
+      el.scrollLeft = el.scrollWidth;
+      if (el.scrollLeft === 0 && el.scrollWidth > el.clientWidth) {
+        el.scrollLeft = -el.scrollWidth;
+      }
+    } catch {
+      // ignore
+    }
+  }, 10);
+}
+
+function scheduleSelectAll(el, delayMs = 30) {
+  if (!el) return;
+  setTimeout(() => {
+    if (document.activeElement !== el) return;
+    try {
+      el.select();
+      if (el.setSelectionRange) {
+        el.setSelectionRange(0, String(el.value || '').length);
+      }
+    } catch {
+      // ignore
+    }
+  }, delayMs);
+}
 
 export function createEmptyDraft(settings) {
   return {
@@ -47,6 +85,7 @@ export function createEmptyDraft(settings) {
     imageBytes: 0,
     imageParts: [], // [{ id, dataUrl, base64, mimeType, bytes, file }]
     aiSummary: '',
+    freeEntryMode: false, // transient UI flag — never persisted in saved invoice
     items: [
       { name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' },
     ],
@@ -69,6 +108,7 @@ export function renderScanView({
   for (const u of customUnits || []) {
     if (u && !activeUnits.includes(u)) activeUnits.push(u);
   }
+  // Read strictly from purchase invoices database
   const itemCatalog = buildItemCatalog(existingInvoices, draft.id);
   let activeMode = mode;
   let aiBusy = false;
@@ -78,7 +118,6 @@ export function renderScanView({
   let rawText = '';
   let enhanceContrast = false;
 
-  // Normalize imageParts if editing an older single-image invoice
   if (!Array.isArray(draft.imageParts)) {
     draft.imageParts = [];
   }
@@ -94,6 +133,12 @@ export function renderScanView({
   }
 
   const getAudit = () => auditInvoice(draft, existingInvoices, settings);
+
+  function getUnitDisplayLabel(u) {
+    const curVal = String(u || 'حبة').trim() || 'حبة';
+    const canon = normalizeUnit(curVal);
+    return activeUnits.find((x) => normalizeUnit(x) === canon) || curVal;
+  }
 
   function renderPriceSpikeBannerHtml(lr, cur) {
     if (!lr || lr.unitPriceDiff === null || Math.abs(lr.unitPriceDiff) < 0.01) return '';
@@ -186,11 +231,10 @@ export function renderScanView({
             ? `<div class="stack-sm mt-2">
                 ${audit.issues
                   .slice(0, 6)
-                  .map(
-                    (iss) => {
-                      const cls = iss.severity === 'danger' ? 'danger' : iss.severity === 'ok' ? 'ok' : 'warn';
-                      const ic = iss.severity === 'danger' ? 'alertOctagon' : iss.severity === 'ok' ? 'checkCircle' : 'alertTriangle';
-                      return `
+                  .map((iss) => {
+                    const cls = iss.severity === 'danger' ? 'danger' : iss.severity === 'ok' ? 'ok' : 'warn';
+                    const ic = iss.severity === 'danger' ? 'alertOctagon' : iss.severity === 'ok' ? 'checkCircle' : 'alertTriangle';
+                    return `
                   <div class="alert-item ${cls}" style="padding:8px 10px;">
                     ${icon(ic)}
                     <div>
@@ -198,8 +242,7 @@ export function renderScanView({
                       <div class="alert-desc">${escapeHtml(iss.detail)}</div>
                     </div>
                   </div>`;
-                    }
-                  )
+                  })
                   .join('')}
                 ${audit.issues.length > 6 ? `<div class="text-xs text-muted">+ ${audit.issues.length - 6} تنبيهات/ملاحظات إضافية بعد الحفظ</div>` : ''}
               </div>`
@@ -209,77 +252,28 @@ export function renderScanView({
     `;
   }
 
-  function renderUnitOptionsHtml(selectedUnit) {
-    const curVal = String(selectedUnit || 'حبة').trim() || 'حبة';
-    const curCanon = normalizeUnit(curVal);
-    const list = [...activeUnits];
-    const hasExact = list.includes(curVal);
-    const hasSyn = list.some((u) => normalizeUnit(u) === curCanon);
-    if (!hasExact && !hasSyn) {
-      list.unshift(curVal);
-    }
-    const matchedVal = hasExact ? curVal : list.find((u) => normalizeUnit(u) === curCanon) || curVal;
-
-    return `
-      ${list
-        .map((u) => `<option value="${escapeHtml(u)}" ${u === matchedVal ? 'selected' : ''}>${escapeHtml(u)}</option>`)
-        .join('')}
-      <option value="${ADD_UNIT_SENTINEL}">+ إضافة وحدة جديدة...</option>
-    `;
-  }
-
-  function renderAutocompleteHtml(query, idx) {
-    const nq = normalizeArabic(query || '');
-    if (!nq) return '';
-    const matches = itemCatalog
-      .filter((entry) => entry.normName.includes(nq) && entry.normName !== nq)
-      .slice(0, 6);
-    if (matches.length === 0) return '';
-
-    return `
-      <div class="ac-dropdown" role="listbox" aria-label="مقترحات الأصناف">
-        ${matches
-          .map(
-            (m) => `
-          <button
-            type="button"
-            class="ac-option"
-            role="option"
-            data-ac-pick="${idx}"
-            data-ac-name="${escapeHtml(m.name)}"
-            data-ac-unit="${escapeHtml(m.unit)}"
-          >
-            <span class="ac-name">${escapeHtml(m.name)}</span>
-            <span class="ac-meta">
-              ${m.unitPrice > 0 ? formatMoney(m.unitPrice, m.currency) : '—'}
-              <span class="ac-unit">/ ${escapeHtml(m.unit)}</span>
-            </span>
-          </button>`
-          )
-          .join('')}
-      </div>
-    `;
-  }
-
   function renderSimilarHintHtml(typedName, idx) {
+    if (draft.freeEntryMode) return '';
     const sim = findSimilarItem(typedName, itemCatalog, 0.8);
     if (!sim) return '';
     return `
       <button
         type="button"
         class="similar-item-hint"
-        data-ac-pick="${idx}"
-        data-ac-name="${escapeHtml(sim.name)}"
-        data-ac-unit="${escapeHtml(sim.unit)}"
+        tabindex="-1"
+        data-sim-pick="${idx}"
+        data-sim-name="${escapeHtml(sim.name)}"
+        data-sim-unit="${escapeHtml(sim.unit)}"
       >
         ${icon('info')}
-        <span>يوجد صنف مشابه: <strong>${escapeHtml(sim.name)}</strong> (${sim.unit}) — <u>اضغط للربط</u></span>
+        <span>يوجد صنف مشابه: <strong>${escapeHtml(sim.name)}</strong> (${escapeHtml(sim.unit)}) — <u>اضغط للربط</u></span>
       </button>
     `;
   }
 
-  function renderLineItemHtml(item, idx, lineResult) {
+  function renderLineItemHtml(item, idx, lineResult, isLast) {
     const cur = draft.currency || 'YER';
+    const freeMode = Boolean(draft.freeEntryMode);
     const cardCls = lineResult?.hasError
       ? 'has-error'
       : lineResult?.hasWarn
@@ -287,49 +281,148 @@ export function renderScanView({
         : lineResult?.hasSaving
           ? 'has-saving'
           : '';
-    const expected = lineResult?.expectedLine ?? toNumber(item.qty) * toNumber(item.unitPrice) - toNumber(item.discount);
+    const expected =
+      lineResult?.expectedLine ??
+      toNumber(item.qty) * toNumber(item.unitPrice) - toNumber(item.discount);
     const hasDiff = lineResult && Math.abs(lineResult.lineDiff) > (settings.roundingTolerance || 5);
+    const unitLabel = getUnitDisplayLabel(item.unit);
 
     return `
-      <div class="line-item-card ${cardCls}" data-line-idx="${idx}">
+      <div class="line-item-card ${freeMode ? 'scan-free-card' : ''} ${cardCls}" data-line-idx="${idx}">
         <div class="line-item-head">
           <span class="line-num num">${idx + 1}</span>
           <div class="ac-wrap flex-1">
             <input
               type="text"
-              class="input"
+              class="input scan-name-input"
+              dir="rtl"
+              enterkeyhint="next"
               data-field="name"
-              autocomplete="off"
+              data-idx="${idx}"
               placeholder="اسم الصنف (مثال: أرز بسمتي 10 كيلو)"
               value="${escapeHtml(item.name)}"
+              ${NO_AUTOFILL_ATTRS}
             />
-            <div class="ac-slot"></div>
           </div>
-          <button type="button" class="icon-btn" style="width:34px;height:34px;color:var(--danger);" data-remove-line="${idx}" aria-label="حذف البند">
+          <button
+            type="button"
+            class="icon-btn"
+            tabindex="-1"
+            style="width:34px;height:34px;color:var(--danger);flex-shrink:0;"
+            data-remove-line="${idx}"
+            aria-label="حذف البند"
+          >
             ${icon('trash')}
           </button>
         </div>
         <div class="similar-slot">${renderSimilarHintHtml(item.name, idx)}</div>
         <div class="form-grid-4">
+          ${
+            freeMode
+              ? `
+          <div class="field">
+            <label>الوحدة</label>
+            <input
+              type="text"
+              class="input scan-unit-input"
+              dir="rtl"
+              enterkeyhint="next"
+              data-field="unit"
+              data-idx="${idx}"
+              placeholder="حبة"
+              value="${escapeHtml(item.unit || '')}"
+              ${NO_AUTOFILL_ATTRS}
+            />
+          </div>
           <div class="field">
             <label>الكمية</label>
-            <input type="number" step="any" inputmode="decimal" class="input" data-field="qty" value="${escapeHtml(item.qty)}" />
+            <input
+              type="text"
+              inputmode="decimal"
+              enterkeyhint="next"
+              class="input num scan-qty-input-free"
+              data-field="qty"
+              data-idx="${idx}"
+              value="${escapeHtml(item.qty)}"
+              ${NO_AUTOFILL_ATTRS}
+            />
+          </div>`
+              : `
+          <div class="field">
+            <label>الكمية</label>
+            <div class="cashier-qty-combo scan-qty-combo">
+              <input
+                type="text"
+                inputmode="decimal"
+                enterkeyhint="next"
+                class="cashier-qty-input num"
+                data-field="qty"
+                data-idx="${idx}"
+                value="${escapeHtml(item.qty)}"
+                ${NO_AUTOFILL_ATTRS}
+              />
+              <button
+                type="button"
+                class="cashier-qty-arrow"
+                tabindex="-1"
+                data-scan-qty-popover="${idx}"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-label="اختيار سريع للكمية"
+              >▾</button>
+            </div>
           </div>
           <div class="field">
             <label>الوحدة</label>
-            <select class="select" data-field="unit" style="min-height:38px;padding:6px 8px;font-size:0.84rem;">
-              ${renderUnitOptionsHtml(item.unit)}
-            </select>
-          </div>
+            <button
+              type="button"
+              class="cashier-unit-btn scan-unit-btn"
+              tabindex="-1"
+              data-scan-unit-popover="${idx}"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              aria-label="اختيار الوحدة"
+            >
+              <span class="cashier-unit-label" data-scan-unit-label="${idx}">${escapeHtml(unitLabel)}</span>
+              <span class="cashier-dd-chevron" aria-hidden="true">▾</span>
+            </button>
+          </div>`
+          }
           <div class="field">
-            <label>سعر الوحدة</label>
-            <input type="number" step="any" inputmode="decimal" class="input" data-field="unitPrice" placeholder="0" value="${escapeHtml(item.unitPrice)}" />
+            <label>سعر الشراء</label>
+            <input
+              type="text"
+              inputmode="decimal"
+              enterkeyhint="next"
+              class="input num"
+              data-field="unitPrice"
+              data-idx="${idx}"
+              placeholder="0"
+              value="${escapeHtml(item.unitPrice)}"
+              ${NO_AUTOFILL_ATTRS}
+            />
           </div>
           <div class="field">
             <label>المسجل</label>
-            <input type="number" step="any" inputmode="decimal" class="input" data-field="lineTotal" placeholder="${Math.round(expected)}" value="${escapeHtml(item.lineTotal)}" />
+            <input
+              type="text"
+              inputmode="decimal"
+              enterkeyhint="next"
+              tabindex="-1"
+              class="input num"
+              data-field="lineTotal"
+              data-idx="${idx}"
+              placeholder="${Math.round(expected)}"
+              value="${escapeHtml(item.lineTotal)}"
+              ${NO_AUTOFILL_ATTRS}
+            />
           </div>
         </div>
+        ${
+          isLast
+            ? `<div class="scan-focus-sentinel" tabindex="0" data-sentinel-idx="${idx}" aria-hidden="true"></div>`
+            : ''
+        }
         <div class="line-spike-slot">${renderPriceSpikeBannerHtml(lineResult, cur)}</div>
         <div class="line-item-hint ${hasDiff ? 'danger' : 'ok'}">
           <span>المحسوب: ${formatMoney(expected, cur)}</span>
@@ -419,6 +512,7 @@ export function renderScanView({
 
   function buildHtml() {
     const audit = getAudit();
+    const freeMode = Boolean(draft.freeEntryMode);
     const datalistOpts = suppliers.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('');
 
     return `
@@ -491,13 +585,13 @@ export function renderScanView({
           <h3 class="section-title">${icon('fileText')} بيانات الفاتورة</h3>
           <div class="field">
             <label for="f-supplier">اسم المورد *</label>
-            <input id="f-supplier" list="suppliers-list" class="input" placeholder="مثال: شركة الروضة التجارية" value="${escapeHtml(draft.supplierName)}" />
+            <input id="f-supplier" list="suppliers-list" class="input" placeholder="مثال: شركة الروضة التجارية" value="${escapeHtml(draft.supplierName)}" ${NO_AUTOFILL_ATTRS} />
             <datalist id="suppliers-list">${datalistOpts}</datalist>
           </div>
           <div class="form-grid-2">
             <div class="field">
               <label for="f-inv-num">رقم الفاتورة</label>
-              <input id="f-inv-num" class="input" placeholder="INV-102" value="${escapeHtml(draft.invoiceNumber)}" />
+              <input id="f-inv-num" class="input" placeholder="INV-102" value="${escapeHtml(draft.invoiceNumber)}" ${NO_AUTOFILL_ATTRS} />
             </div>
             <div class="field">
               <label for="f-date">التاريخ</label>
@@ -514,14 +608,36 @@ export function renderScanView({
           </div>
         </section>
 
-        <!-- Line Items -->
+        <!-- Line Items (No <form> wrapper to suppress Android autofill bar) -->
         <section class="card stack-sm">
-          <div class="row-between">
+          <div class="row-between wrap" style="gap:8px;">
             <h3 class="section-title">${icon('list')} بنود الفاتورة (<span class="num" id="items-count">${draft.items.length}</span>)</h3>
-            <button type="button" class="btn btn-soft btn-sm" id="btn-add-line">${icon('plus')} إضافة بند</button>
+            <div class="row" style="gap:6px;flex-wrap:wrap;">
+              <button
+                type="button"
+                class="btn btn-sm cashier-free-btn scan-free-btn ${freeMode ? 'active' : ''}"
+                id="btn-scan-free-entry"
+                aria-pressed="${freeMode ? 'true' : 'false'}"
+              >
+                ${icon('zap')} <span>إدخال حر سريع</span>
+              </button>
+              <button type="button" class="btn btn-soft btn-sm" id="btn-add-line">${icon('plus')} إضافة بند</button>
+            </div>
           </div>
+          ${
+            freeMode
+              ? `<div class="cashier-hint-note cashier-free-note">
+                  ${icon('zap')}
+                  <span>وضع <strong>إدخال حر سريع</strong> نشط — تسلسل سريع: <strong>الصنف ← الوحدة ← الكمية ← سعر الشراء ← صف جديد</strong> بدون مقترحات أو قوائم.</span>
+                </div>`
+              : ''
+          }
           <div class="stack-sm" id="lines-container">
-            ${draft.items.map((it, idx) => renderLineItemHtml(it, idx, audit.lineResults[idx])).join('')}
+            ${draft.items
+              .map((it, idx) =>
+                renderLineItemHtml(it, idx, audit.lineResults[idx], idx === draft.items.length - 1)
+              )
+              .join('')}
           </div>
         </section>
 
@@ -531,21 +647,21 @@ export function renderScanView({
           <div class="form-grid-3">
             <div class="field">
               <label for="f-discount">خصم عام</label>
-              <input id="f-discount" type="number" step="any" inputmode="decimal" class="input" value="${escapeHtml(draft.discount)}" />
+              <input id="f-discount" type="text" inputmode="decimal" class="input num" value="${escapeHtml(draft.discount)}" ${NO_AUTOFILL_ATTRS} />
             </div>
             <div class="field">
               <label for="f-tax-rate">الضريبة %</label>
-              <input id="f-tax-rate" type="number" step="any" inputmode="decimal" class="input" value="${escapeHtml(draft.taxRate)}" />
+              <input id="f-tax-rate" type="text" inputmode="decimal" class="input num" value="${escapeHtml(draft.taxRate)}" ${NO_AUTOFILL_ATTRS} />
             </div>
             <div class="field">
               <label for="f-stated-tax">الضريبة المسجلة</label>
-              <input id="f-stated-tax" type="number" step="any" inputmode="decimal" class="input" placeholder="اختياري" value="${escapeHtml(draft.statedTax)}" />
+              <input id="f-stated-tax" type="text" inputmode="decimal" class="input num" placeholder="اختياري" value="${escapeHtml(draft.statedTax)}" ${NO_AUTOFILL_ATTRS} />
             </div>
           </div>
           <div class="form-grid-2">
             <div class="field">
               <label for="f-stated-total">الإجمالي المطبوع في الفاتورة *</label>
-              <input id="f-stated-total" type="number" step="any" inputmode="decimal" class="input fw-bold" placeholder="${Math.round(audit.computedTotal)}" value="${escapeHtml(draft.statedTotal)}" />
+              <input id="f-stated-total" type="text" inputmode="decimal" class="input num fw-bold" placeholder="${Math.round(audit.computedTotal)}" value="${escapeHtml(draft.statedTotal)}" ${NO_AUTOFILL_ATTRS} />
             </div>
             <div class="field" style="justify-content:flex-end;">
               <label class="row" style="gap:8px;min-height:44px;padding-inline:10px;background:var(--surface-subtle);border-radius:var(--r-sm);border:1px solid var(--border);cursor:pointer;">
@@ -556,7 +672,7 @@ export function renderScanView({
           </div>
           <div class="field">
             <label for="f-notes">ملاحظات داخلية</label>
-            <input id="f-notes" class="input" placeholder="مثال: رقم سند الاستلام أو اسم المندوب" value="${escapeHtml(draft.notes)}" />
+            <input id="f-notes" class="input" placeholder="مثال: رقم سند الاستلام أو اسم المندوب" value="${escapeHtml(draft.notes)}" ${NO_AUTOFILL_ATTRS} />
           </div>
         </section>
 
@@ -644,11 +760,422 @@ export function renderScanView({
     }
   }
 
+  // ===== Floating Popover & Autocomplete Portal State (strictly scoped to scan) =====
+  let popoverDocListener = null;
+  let acState = {
+    idx: null,
+    inputEl: null,
+    backdropEl: null,
+    portalEl: null,
+    repositionFn: null,
+  };
+  let acBaselineHeight = typeof window !== 'undefined' ? window.innerHeight || 0 : 0;
+  let isAdvancing = false;
+
+  function closeFloatingPopover(root) {
+    document.getElementById('scan-floating-popover')?.remove();
+    if (popoverDocListener) {
+      document.removeEventListener('pointerdown', popoverDocListener, true);
+      popoverDocListener = null;
+    }
+    root?.querySelectorAll?.('[data-scan-qty-popover],[data-scan-unit-popover]').forEach((b) => {
+      b.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function bindPopoverOutsideClose(root, anchorEl, popover) {
+    if (popoverDocListener) {
+      document.removeEventListener('pointerdown', popoverDocListener, true);
+    }
+    popoverDocListener = (ev) => {
+      if (popover.contains(ev.target) || anchorEl.contains(ev.target)) return;
+      closeFloatingPopover(root);
+    };
+    document.addEventListener('pointerdown', popoverDocListener, true);
+  }
+
+  function positionPopover(popover, anchorEl, { preferredWidth = 220, maxHeight = 250 } = {}) {
+    const rect = anchorEl.getBoundingClientRect();
+    const width = Math.min(preferredWidth, window.innerWidth - 20);
+    const idealLeft = rect.left + rect.width / 2 - width / 2;
+    const left = Math.max(10, Math.min(idealLeft, window.innerWidth - width - 10));
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const effMaxH = Math.max(140, Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow));
+
+    popover.style.width = `${Math.round(width)}px`;
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.maxHeight = `${Math.round(effMaxH)}px`;
+    if (openAbove) {
+      popover.style.bottom = `${Math.round(window.innerHeight - rect.top + 4)}px`;
+    } else {
+      popover.style.top = `${Math.round(rect.bottom + 4)}px`;
+    }
+  }
+
+  function closeAllAc(root) {
+    if (acState.repositionFn) {
+      window.visualViewport?.removeEventListener('resize', acState.repositionFn);
+      window.visualViewport?.removeEventListener('scroll', acState.repositionFn);
+      window.removeEventListener('resize', acState.repositionFn);
+      window.removeEventListener('scroll', acState.repositionFn, true);
+      acState.repositionFn = null;
+    }
+    document.getElementById('scan-floating-ac')?.remove();
+    document.getElementById('scan-ac-backdrop')?.remove();
+    document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
+    document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
+    root?.querySelectorAll?.('.ac-slot').forEach((s) => {
+      s.innerHTML = '';
+    });
+    acState = { idx: null, inputEl: null, backdropEl: null, portalEl: null, repositionFn: null };
+  }
+
+  function positionAutocompleteCard(portal, inputEl) {
+    if (!portal || !inputEl || !inputEl.isConnected) return;
+    const rect = inputEl.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const vvHeight = vv ? vv.height : window.innerHeight;
+    const vvOffsetTop = vv ? vv.offsetTop : 0;
+    const vvWidth = vv ? vv.width : window.innerWidth;
+
+    if ((window.innerHeight || 0) > acBaselineHeight) {
+      acBaselineHeight = window.innerHeight || acBaselineHeight;
+    }
+
+    const keyboardOpen =
+      window.innerHeight - vvHeight > 120 ||
+      (acBaselineHeight > 0 && acBaselineHeight - vvHeight > 120);
+
+    const spaceBelow = vvOffsetTop + vvHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - vvOffsetTop - 10;
+    const openAbove = keyboardOpen || spaceBelow < 220;
+
+    const cardWidth = Math.min(Math.max(rect.width + 60, 300), vvWidth - 20);
+    const rightEdge = Math.min(vvWidth - 10, Math.max(cardWidth + 10, rect.right + 4));
+    const leftPos = Math.max(10, rightEdge - cardWidth);
+
+    portal.style.width = `${Math.round(cardWidth)}px`;
+    portal.style.left = `${Math.round(leftPos)}px`;
+
+    if (openAbove) {
+      const maxH = Math.max(110, Math.min(340, spaceAbove - 6));
+      portal.style.top = 'auto';
+      portal.style.bottom = `${Math.round(Math.max(8, window.innerHeight - rect.top + 8))}px`;
+      portal.style.maxHeight = `${Math.round(maxH)}px`;
+      portal.dataset.placement = 'above';
+    } else {
+      const maxH = Math.max(140, Math.min(340, spaceBelow - 6));
+      portal.style.bottom = 'auto';
+      portal.style.top = `${Math.round(Math.max(8, rect.bottom + 8))}px`;
+      portal.style.maxHeight = `${Math.round(maxH)}px`;
+      portal.dataset.placement = 'below';
+    }
+  }
+
+  function pickCatalogItem(root, idx, chosenName, chosenUnit) {
+    if (!draft.items[idx]) return;
+    draft.items[idx].name = chosenName;
+    if (chosenUnit) {
+      const canon = normalizeUnit(chosenUnit);
+      const unified = activeUnits.find((u) => normalizeUnit(u) === canon) || chosenUnit;
+      draft.items[idx].unit = unified;
+    }
+    closeAllAc(root);
+    const card = root.querySelector(`[data-line-idx="${idx}"]`);
+    if (card) {
+      const nameInp = card.querySelector('[data-field="name"]');
+      if (nameInp) nameInp.value = draft.items[idx].name;
+      const unitLabel = card.querySelector(`[data-scan-unit-label="${idx}"]`);
+      if (unitLabel) unitLabel.textContent = getUnitDisplayLabel(draft.items[idx].unit);
+      const unitInp = card.querySelector('input[data-field="unit"]');
+      if (unitInp) unitInp.value = draft.items[idx].unit;
+      const simSlot = card.querySelector('.similar-slot');
+      if (simSlot) simSlot.innerHTML = '';
+    }
+    refreshLiveAuditOnly(root);
+
+    // Move focus immediately to Quantity WITHOUT closing keyboard & select all (30ms)
+    const qtyInp = card?.querySelector('[data-field="qty"]');
+    if (qtyInp) {
+      qtyInp.focus({ preventScroll: true });
+      scheduleSelectAll(qtyInp, 30);
+    }
+  }
+
+  function renderFloatingAutocomplete(root, idx, queryText) {
+    if (draft.freeEntryMode) return;
+    closeFloatingPopover(root);
+    const inputEl = root.querySelector(`[data-field="name"][data-idx="${idx}"]`);
+    if (!inputEl) return;
+
+    const nq = normalizeArabic(queryText || '');
+    const matches = nq
+      ? itemCatalog.filter((entry) => entry.normName.includes(nq)).slice(0, 20)
+      : itemCatalog.slice(0, 20);
+
+    let backdrop = acState.backdropEl;
+    let portal = acState.portalEl;
+
+    if (!backdrop || !portal || acState.idx !== idx || !portal.isConnected) {
+      closeAllAc(root);
+
+      backdrop = document.createElement('div');
+      backdrop.id = 'scan-ac-backdrop';
+      backdrop.className = 'cashier-ac-backdrop';
+      backdrop.setAttribute('aria-hidden', 'true');
+      const onBackdropDismiss = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAllAc(root);
+        inputEl.blur();
+      };
+      backdrop.addEventListener('pointerdown', onBackdropDismiss);
+      backdrop.addEventListener('click', onBackdropDismiss);
+      document.body.appendChild(backdrop);
+
+      portal = document.createElement('div');
+      portal.id = 'scan-floating-ac';
+      portal.className = 'cashier-floating-ac cashier-ac-card';
+      portal.setAttribute('role', 'listbox');
+      portal.setAttribute('aria-label', 'مقترحات أصناف المشتريات');
+      document.body.appendChild(portal);
+
+      inputEl.classList.add('ac-active-input');
+      inputEl.closest('.ac-wrap')?.classList.add('ac-active-wrap');
+
+      const reposition = () => positionAutocompleteCard(portal, inputEl);
+      window.visualViewport?.addEventListener('resize', reposition);
+      window.visualViewport?.addEventListener('scroll', reposition);
+      window.addEventListener('resize', reposition);
+      window.addEventListener('scroll', reposition, true);
+
+      acState = { idx, inputEl, backdropEl: backdrop, portalEl: portal, repositionFn: reposition };
+    }
+
+    if (!matches.length) {
+      portal.innerHTML = `
+        <div class="cashier-ac-empty">
+          لا توجد نتائج مطابقة في سجل المشتريات — اضغط خارج القائمة للاحتفاظ بالاسم كصنف جديد
+        </div>
+      `;
+    } else {
+      portal.innerHTML = matches
+        .map((m, mi) => {
+          const pNum =
+            m.unitPrice > 0
+              ? formatMoneyPlain(m.unitPrice, m.currency || draft.currency || 'YER').replace(/\s+\S+$/, '')
+              : '';
+          const supText = m.supplierName ? escapeHtml(m.supplierName) : '';
+          return `
+            <button
+              type="button"
+              class="cashier-ac-row scan-ac-row"
+              role="option"
+              data-scan-ac-idx="${mi}"
+            >
+              <span class="ac-row-name">${escapeHtml(m.name)}</span>
+              <span class="scan-ac-meta-col">
+                <span class="ac-row-price sale" dir="rtl">${pNum ? `<span class="num">${escapeHtml(pNum)}</span> / ` : ''}${escapeHtml(m.unit)}</span>
+                ${supText ? `<span class="scan-ac-supplier">${supText}</span>` : ''}
+              </span>
+            </button>
+          `;
+        })
+        .join('');
+
+      portal.querySelectorAll('[data-scan-ac-idx]').forEach((btn) => {
+        // Use pointerdown preventDefault so Android keeps keyboard open on tap
+        btn.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+        });
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const chosen = matches[Number(btn.dataset.scanAcIdx)];
+          if (chosen) {
+            pickCatalogItem(root, idx, chosen.name, chosen.unit);
+          }
+        });
+      });
+    }
+
+    positionAutocompleteCard(portal, inputEl);
+  }
+
+  function openScanQtyPopover(root, idx, anchorEl) {
+    const wasOpen =
+      anchorEl.getAttribute('aria-expanded') === 'true' &&
+      document.getElementById('scan-floating-popover');
+    closeAllAc(root);
+    closeFloatingPopover(root);
+    if (wasOpen) return;
+
+    const currentQty = toNumber(draft.items[idx]?.qty, 1);
+    const popover = document.createElement('div');
+    popover.id = 'scan-floating-popover';
+    popover.className = 'cashier-floating-popover';
+    popover.setAttribute('role', 'grid');
+    popover.setAttribute('aria-label', 'اختيار الكمية من 1 إلى 50');
+
+    const cells = Array.from({ length: 50 }, (_, i) => {
+      const n = i + 1;
+      return `<button type="button" class="cashier-qty-cell num ${currentQty === n ? 'active' : ''}" data-pick-qty="${n}">${n}</button>`;
+    }).join('');
+
+    popover.innerHTML = `
+      <div class="cashier-popover-head">اختر الكمية (1 – 50)</div>
+      <div class="cashier-qty-grid">${cells}</div>
+    `;
+
+    positionPopover(popover, anchorEl, { preferredWidth: 236, maxHeight: 248 });
+    anchorEl.setAttribute('aria-expanded', 'true');
+
+    popover.addEventListener('click', (e) => {
+      const pickBtn = e.target.closest('[data-pick-qty]');
+      if (!pickBtn) return;
+      const qtyVal = Number(pickBtn.dataset.pickQty);
+      if (!draft.items[idx]) return;
+      draft.items[idx].qty = qtyVal;
+      const qtyInp = root.querySelector(`[data-field="qty"][data-idx="${idx}"]`);
+      if (qtyInp) qtyInp.value = String(qtyVal);
+      refreshLiveAuditOnly(root);
+      closeFloatingPopover(root);
+    });
+
+    document.body.appendChild(popover);
+    bindPopoverOutsideClose(root, anchorEl, popover);
+
+    const activeCell = popover.querySelector('.cashier-qty-cell.active');
+    if (activeCell && currentQty > 15) {
+      activeCell.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  function openScanUnitPopover(root, idx, anchorEl) {
+    const wasOpen =
+      anchorEl.getAttribute('aria-expanded') === 'true' &&
+      document.getElementById('scan-floating-popover');
+    closeAllAc(root);
+    closeFloatingPopover(root);
+    if (wasOpen) return;
+
+    const currentLabel = getUnitDisplayLabel(draft.items[idx]?.unit);
+    const currentNorm = normalizeUnit(currentLabel);
+    const popover = document.createElement('div');
+    popover.id = 'scan-floating-popover';
+    popover.className = 'cashier-floating-popover';
+    popover.setAttribute('role', 'listbox');
+    popover.setAttribute('aria-label', 'اختيار الوحدة');
+
+    const unitOptionsHtml = activeUnits
+      .map((u) => {
+        const isActive = normalizeUnit(u) === currentNorm;
+        return `
+          <button type="button" class="cashier-unit-opt ${isActive ? 'active' : ''}" data-pick-unit="${escapeHtml(u)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">
+            <span>${escapeHtml(u)}</span>
+            ${isActive ? '<span class="cashier-unit-check" aria-hidden="true">✓</span>' : ''}
+          </button>
+        `;
+      })
+      .join('');
+
+    popover.innerHTML = `
+      <div class="cashier-popover-head">اختر الوحدة (إدارة الوحدات)</div>
+      <div class="cashier-unit-list">
+        ${unitOptionsHtml}
+        <button type="button" class="cashier-unit-opt add-new" data-pick-unit="${ADD_UNIT_SENTINEL}">
+          <span>+ إضافة وحدة جديدة...</span>
+        </button>
+      </div>
+    `;
+
+    positionPopover(popover, anchorEl, { preferredWidth: 180, maxHeight: 270 });
+    anchorEl.setAttribute('aria-expanded', 'true');
+
+    popover.addEventListener('click', async (e) => {
+      const pickBtn = e.target.closest('[data-pick-unit]');
+      if (!pickBtn) return;
+      const val = pickBtn.dataset.pickUnit;
+      closeFloatingPopover(root);
+      if (!draft.items[idx]) return;
+
+      let chosen = val;
+      if (val === ADD_UNIT_SENTINEL) {
+        const newUnit = (window.prompt('أدخل اسم الوحدة الجديدة (مثال: ربطة، طقم، جركل):') || '').trim();
+        if (!newUnit) return;
+        try {
+          const saved = onAddUnit ? await onAddUnit(newUnit) : newUnit;
+          chosen = saved;
+          if (!activeUnits.includes(saved)) activeUnits.push(saved);
+          showToast(`تمت إضافة الوحدة "${saved}"`, 'ok');
+        } catch (err) {
+          showToast(err?.message || 'تعذر إضافة الوحدة', 'warn');
+          return;
+        }
+      }
+
+      draft.items[idx].unit = chosen;
+      const labelEl = root.querySelector(`[data-scan-unit-label="${idx}"]`);
+      if (labelEl) labelEl.textContent = getUnitDisplayLabel(chosen);
+      refreshLiveAuditOnly(root);
+    });
+
+    document.body.appendChild(popover);
+    bindPopoverOutsideClose(root, anchorEl, popover);
+  }
+
   function rerender(root) {
+    closeAllAc(root);
+    closeFloatingPopover(root);
     const parent = root?.parentElement;
     if (!parent) return;
     parent.innerHTML = buildHtml();
     bind(parent);
+  }
+
+  function focusNameRowWithScroll(root, targetIdx) {
+    const targetInput = root.querySelector(`[data-field="name"][data-idx="${targetIdx}"]`);
+    if (!targetInput) return;
+    try {
+      targetInput.closest('.line-item-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch {
+      targetInput.scrollIntoView();
+    }
+    targetInput.focus({ preventScroll: true });
+    scheduleTextCaretAtEnd(targetInput);
+    if (!draft.freeEntryMode) {
+      requestAnimationFrame(() => {
+        if (acState.portalEl && acState.inputEl === targetInput) {
+          positionAutocompleteCard(acState.portalEl, targetInput);
+        }
+      });
+      setTimeout(() => {
+        if (acState.portalEl && acState.inputEl === targetInput) {
+          positionAutocompleteCard(acState.portalEl, targetInput);
+        }
+      }, 280);
+    }
+  }
+
+  function advanceFromPriceRow(root, idx) {
+    if (isAdvancing) return;
+    isAdvancing = true;
+    setTimeout(() => {
+      isAdvancing = false;
+    }, 180);
+
+    const nextIdx = idx + 1;
+    if (nextIdx < draft.items.length) {
+      focusNameRowWithScroll(root, nextIdx);
+      return;
+    }
+
+    // Last row: auto-create new row & scroll smoothly into view
+    draft.items.push({ name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' });
+    rerender(root.querySelector('#scan-root'));
+    focusNameRowWithScroll(root, draft.items.length - 1);
   }
 
   function bind(root) {
@@ -663,6 +1190,8 @@ export function renderScanView({
     });
 
     root.querySelector('#btn-reset-draft')?.addEventListener('click', () => {
+      closeAllAc(root);
+      closeFloatingPopover(root);
       onResetDraft?.();
     });
 
@@ -848,23 +1377,36 @@ export function renderScanView({
       refreshLiveAuditOnly(root);
     });
 
-    // Line item bindings (Autocomplete + >80% Similar Item Hint + Unified Unit Dropdown)
-    const linesContainer = root.querySelector('#lines-container');
+    // Free-Entry Quick Mode toggle
+    root.querySelector('#btn-scan-free-entry')?.addEventListener('click', () => {
+      draft.freeEntryMode = !draft.freeEntryMode;
+      closeAllAc(root);
+      closeFloatingPopover(root);
+      rerender(root.querySelector('#scan-root'));
+      showToast(
+        draft.freeEntryMode
+          ? 'تم تفعيل وضع «إدخال حر سريع» (الصنف ← الوحدة ← الكمية ← سعر الشراء ← صف جديد)'
+          : 'تم الرجوع للوضع العادي بالمقترحات وقائمة الوحدات',
+        'default',
+        2400
+      );
+    });
 
-    const closeAllAc = () => {
-      linesContainer?.querySelectorAll('.ac-slot').forEach((s) => (s.innerHTML = ''));
-    };
+    // Line item bindings (Floating Autocomplete + Popovers + Rapid Enter/Next + Focus Sentinel)
+    const linesContainer = root.querySelector('#lines-container');
+    const isNextKey = (e) =>
+      e.key === 'Enter' || e.keyCode === 13 || (e.key === 'Tab' && !e.shiftKey);
 
     linesContainer?.addEventListener('input', (e) => {
       const card = e.target.closest('[data-line-idx]');
       const field = e.target.dataset?.field;
       if (!card || !field) return;
       const idx = Number(card.dataset.lineIdx);
+      if (!draft.items[idx]) return;
       draft.items[idx][field] = e.target.value;
 
-      if (field === 'name') {
-        const acSlot = card.querySelector('.ac-slot');
-        if (acSlot) acSlot.innerHTML = renderAutocompleteHtml(e.target.value, idx);
+      if (field === 'name' && !draft.freeEntryMode) {
+        renderFloatingAutocomplete(root, idx, e.target.value);
         const simSlot = card.querySelector('.similar-slot');
         if (simSlot) simSlot.innerHTML = renderSimilarHintHtml(e.target.value, idx);
       }
@@ -873,71 +1415,119 @@ export function renderScanView({
     });
 
     linesContainer?.addEventListener('focusin', (e) => {
-      if (e.target.dataset?.field !== 'name') return;
-      const card = e.target.closest('[data-line-idx]');
-      if (!card) return;
-      const idx = Number(card.dataset.lineIdx);
-      closeAllAc();
-      const acSlot = card.querySelector('.ac-slot');
-      if (acSlot && e.target.value.trim()) {
-        acSlot.innerHTML = renderAutocompleteHtml(e.target.value, idx);
-      }
-    });
-
-    linesContainer?.addEventListener('change', async (e) => {
-      if (e.target.dataset?.field !== 'unit') return;
-      const card = e.target.closest('[data-line-idx]');
-      if (!card) return;
-      const idx = Number(card.dataset.lineIdx);
-      const val = e.target.value;
-
-      if (val === ADD_UNIT_SENTINEL) {
-        const newUnit = (window.prompt('أدخل اسم الوحدة الجديدة (مثال: ربطة، طقم، جركل):') || '').trim();
-        if (newUnit) {
-          try {
-            const saved = onAddUnit ? await onAddUnit(newUnit) : newUnit;
-            if (!activeUnits.includes(saved)) activeUnits.push(saved);
-            draft.items[idx].unit = saved;
-            showToast(`تمت إضافة الوحدة "${saved}"`, 'ok');
-          } catch (err) {
-            showToast(err?.message || 'تعذر إضافة الوحدة', 'warn');
-          }
-        }
-        rerender(root.querySelector('#scan-root'));
+      const el = e.target;
+      if (el.classList?.contains('scan-focus-sentinel')) {
+        const sIdx = Number(el.dataset.sentinelIdx);
+        advanceFromPriceRow(root, sIdx);
         return;
       }
 
-      draft.items[idx].unit = val;
-      refreshLiveAuditOnly(root);
+      const field = el.dataset?.field;
+      const card = el.closest('[data-line-idx]');
+      if (!card || !field) return;
+      const idx = Number(card.dataset.lineIdx);
+
+      if (field === 'name') {
+        scheduleTextCaretAtEnd(el);
+        if (!draft.freeEntryMode) {
+          renderFloatingAutocomplete(root, idx, el.value);
+        }
+      } else if (field === 'qty' || field === 'unitPrice' || field === 'lineTotal') {
+        scheduleSelectAll(el, 30);
+      } else if (field === 'unit' && el.tagName === 'INPUT') {
+        scheduleSelectAll(el, 30);
+      }
+    });
+
+    linesContainer?.addEventListener('focusout', (e) => {
+      const el = e.target;
+      if (el.dataset?.field === 'name' && !draft.freeEntryMode) {
+        setTimeout(() => {
+          if (document.activeElement !== el && acState.inputEl === el) {
+            closeAllAc(root);
+          }
+        }, 160);
+      }
+    });
+
+    const handleLineEnter = (e) => {
+      if (!isNextKey(e)) return;
+      const el = e.target;
+      const field = el.dataset?.field;
+      const card = el.closest('[data-line-idx]');
+      if (!card || !field) return;
+      const idx = Number(card.dataset.lineIdx);
+
+      e.preventDefault();
+      if (draft.items[idx]) {
+        draft.items[idx][field] = el.value;
+      }
+
+      if (field === 'name') {
+        closeAllAc(root);
+        if (draft.freeEntryMode) {
+          const unitInp = card.querySelector('input[data-field="unit"]');
+          if (unitInp) {
+            unitInp.focus();
+            scheduleSelectAll(unitInp, 30);
+          }
+        } else {
+          const qtyInp = card.querySelector('[data-field="qty"]');
+          if (qtyInp) {
+            qtyInp.focus();
+            scheduleSelectAll(qtyInp, 30);
+          }
+        }
+      } else if (field === 'unit') {
+        const qtyInp = card.querySelector('[data-field="qty"]');
+        if (qtyInp) {
+          qtyInp.focus();
+          scheduleSelectAll(qtyInp, 30);
+        }
+      } else if (field === 'qty') {
+        const priceInp = card.querySelector('[data-field="unitPrice"]');
+        if (priceInp) {
+          priceInp.focus();
+          scheduleSelectAll(priceInp, 30);
+        }
+      } else if (field === 'unitPrice') {
+        advanceFromPriceRow(root, idx);
+      }
+    };
+
+    linesContainer?.addEventListener('keydown', handleLineEnter);
+    linesContainer?.addEventListener('keyup', (e) => {
+      if (e.key === 'Enter' || e.keyCode === 13) {
+        const el = e.target;
+        if (el.dataset?.field === 'unitPrice' && el.closest('[data-line-idx]')) {
+          const idx = Number(el.closest('[data-line-idx]').dataset.lineIdx);
+          if (idx === draft.items.length - 1) {
+            advanceFromPriceRow(root, idx);
+          }
+        }
+      }
     });
 
     linesContainer?.addEventListener('click', (e) => {
-      // Pick from Autocomplete OR click "يوجد صنف مشابه - اضغط للربط"
-      const pick = e.target.closest('[data-ac-pick]');
-      if (pick) {
-        const idx = Number(pick.dataset.acPick);
-        const chosenName = pick.dataset.acName;
-        const chosenUnit = pick.dataset.acUnit;
-        draft.items[idx].name = chosenName;
-        if (chosenUnit) {
-          const canon = normalizeUnit(chosenUnit);
-          const unified = activeUnits.find((u) => normalizeUnit(u) === canon) || chosenUnit;
-          draft.items[idx].unit = unified;
-        }
-        closeAllAc();
-        const card = linesContainer.querySelector(`[data-line-idx="${idx}"]`);
-        if (card) {
-          const nameInp = card.querySelector('[data-field="name"]');
-          const unitSel = card.querySelector('[data-field="unit"]');
-          if (nameInp) nameInp.value = draft.items[idx].name;
-          if (unitSel) {
-            unitSel.innerHTML = renderUnitOptionsHtml(draft.items[idx].unit);
-          }
-          const simSlot = card.querySelector('.similar-slot');
-          if (simSlot) simSlot.innerHTML = '';
-        }
-        refreshLiveAuditOnly(root);
-        showToast(`تم ربط الصنف "${chosenName}" (${draft.items[idx].unit})`, 'ok');
+      const qtyPopBtn = e.target.closest('[data-scan-qty-popover]');
+      if (qtyPopBtn) {
+        e.stopPropagation();
+        openScanQtyPopover(root, Number(qtyPopBtn.dataset.scanQtyPopover), qtyPopBtn);
+        return;
+      }
+
+      const unitPopBtn = e.target.closest('[data-scan-unit-popover]');
+      if (unitPopBtn) {
+        e.stopPropagation();
+        openScanUnitPopover(root, Number(unitPopBtn.dataset.scanUnitPopover), unitPopBtn);
+        return;
+      }
+
+      const simPick = e.target.closest('[data-sim-pick]');
+      if (simPick) {
+        const idx = Number(simPick.dataset.simPick);
+        pickCatalogItem(root, idx, simPick.dataset.simName, simPick.dataset.simUnit);
+        showToast(`تم ربط الصنف "${simPick.dataset.simName}"`, 'ok');
         return;
       }
 
@@ -952,16 +1542,22 @@ export function renderScanView({
     });
 
     root.addEventListener('click', (e) => {
-      if (!e.target.closest('.ac-wrap')) {
-        closeAllAc();
+      if (!e.target.closest('.ac-wrap') && !e.target.closest('#scan-floating-ac')) {
+        closeAllAc(root);
+      }
+      if (
+        !e.target.closest('[data-scan-qty-popover]') &&
+        !e.target.closest('[data-scan-unit-popover]') &&
+        !e.target.closest('#scan-floating-popover')
+      ) {
+        closeFloatingPopover(root);
       }
     });
 
     root.querySelector('#btn-add-line')?.addEventListener('click', () => {
       draft.items.push({ name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' });
       rerender(root.querySelector('#scan-root'));
-      const cards = root.querySelectorAll('.line-item-card input[data-field="name"]');
-      cards[cards.length - 1]?.focus();
+      focusNameRowWithScroll(root, draft.items.length - 1);
     });
 
     root.querySelector('#btn-live-dispute')?.addEventListener('click', () => {
@@ -972,8 +1568,11 @@ export function renderScanView({
       );
     });
 
-    // Save invoice
+    // Save invoice (strictly to purchase invoices IndexedDB store!)
     root.querySelector('#btn-save-invoice')?.addEventListener('click', () => {
+      closeAllAc(root);
+      closeFloatingPopover(root);
+
       const cleanItems = draft.items
         .map((it) => ({
           name: String(it.name || '').trim(),
@@ -981,7 +1580,10 @@ export function renderScanView({
           unit: String(it.unit || 'وحدة').trim() || 'وحدة',
           unitPrice: toNumber(it.unitPrice, 0),
           discount: Math.max(0, toNumber(it.discount, 0)),
-          lineTotal: it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined ? toNumber(it.lineTotal) : '',
+          lineTotal:
+            it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined
+              ? toNumber(it.lineTotal)
+              : '',
         }))
         .filter((it) => it.name || it.unitPrice > 0);
 
@@ -1009,7 +1611,6 @@ export function renderScanView({
         imageUrl: draft.imageParts[0]?.dataUrl || draft.imageUrl || '',
         imageBytes: draft.imageParts.reduce((s, p) => s + (p.bytes || 0), 0) || draft.imageBytes || 0,
         imagePartsCount: draft.imageParts.length || (draft.imageUrl ? 1 : 0),
-        // Persist extra parts' dataUrls cleanly (stripped of non-serializable File object)
         extraImages: draft.imageParts.slice(1).map((p) => p.dataUrl),
         items: cleanItems,
       };
@@ -1022,6 +1623,11 @@ export function renderScanView({
       };
       onSave?.(finalRecord);
     });
+
+    return () => {
+      closeAllAc(root);
+      closeFloatingPopover(root);
+    };
   }
 
   return {

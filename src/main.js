@@ -359,10 +359,13 @@ function navigate(tab, opts = {}) {
     settingsView = opts.view === 'print-design' ? 'print-design' : 'main';
   }
   fabOpen = false;
-  document.body.classList.remove('cashier-kb-open');
+  document.body.classList.remove('cashier-kb-open', 'scan-kb-open');
   document.getElementById('cashier-floating-ac')?.remove();
   document.getElementById('cashier-ac-backdrop')?.remove();
   document.getElementById('cashier-floating-popover')?.remove();
+  document.getElementById('scan-floating-ac')?.remove();
+  document.getElementById('scan-ac-backdrop')?.remove();
+  document.getElementById('scan-floating-popover')?.remove();
   document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
   document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
   currentTab = tab;
@@ -724,6 +727,9 @@ async function bootstrap() {
       document.getElementById('cashier-floating-ac')?.remove();
       document.getElementById('cashier-ac-backdrop')?.remove();
       document.getElementById('cashier-floating-popover')?.remove();
+      document.getElementById('scan-floating-ac')?.remove();
+      document.getElementById('scan-ac-backdrop')?.remove();
+      document.getElementById('scan-floating-popover')?.remove();
       document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
       document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
       if (fabOpen) {
@@ -755,17 +761,15 @@ function initCashierKeyboardWatcher() {
   };
 
   const syncKbState = () => {
-    if (currentTab !== 'cashier' || cashierSubTab !== 'new') {
-      document.body.classList.remove('cashier-kb-open');
+    const inCashierNew = currentTab === 'cashier' && cashierSubTab === 'new';
+    const inScan = currentTab === 'scan';
+
+    if (!inCashierNew && !inScan) {
+      document.body.classList.remove('cashier-kb-open', 'scan-kb-open');
       return;
     }
-    const active = document.activeElement;
-    const fieldFocused = Boolean(
-      active &&
-        isTypingField(active) &&
-        active.closest('#cashier-new-view')
-    );
 
+    const active = document.activeElement;
     const curW = window.innerWidth || 0;
     if (Math.abs(curW - lastWidth) > 80) {
       lastWidth = curW;
@@ -777,7 +781,20 @@ function initCashierKeyboardWatcher() {
 
     const vv = window.visualViewport;
     const viewportShrunk = Boolean(vv && baselineHeight > 0 && baselineHeight - vv.height > 120);
-    document.body.classList.toggle('cashier-kb-open', fieldFocused || viewportShrunk);
+
+    if (inCashierNew) {
+      const cashierFocused = Boolean(
+        active && isTypingField(active) && active.closest('#cashier-new-view')
+      );
+      document.body.classList.toggle('cashier-kb-open', cashierFocused || viewportShrunk);
+      document.body.classList.remove('scan-kb-open');
+    } else if (inScan) {
+      const scanFocused = Boolean(
+        active && isTypingField(active) && active.closest('#scan-root')
+      );
+      document.body.classList.toggle('scan-kb-open', scanFocused || viewportShrunk);
+      document.body.classList.remove('cashier-kb-open');
+    }
   };
 
   document.addEventListener('focusin', (e) => {
@@ -785,7 +802,10 @@ function initCashierKeyboardWatcher() {
       clearTimeout(focusBlurTimer);
       focusBlurTimer = null;
     }
-    if (isTypingField(e.target) && e.target.closest('#cashier-new-view')) {
+    if (
+      isTypingField(e.target) &&
+      (e.target.closest('#cashier-new-view') || e.target.closest('#scan-root'))
+    ) {
       syncKbState();
     }
   });
