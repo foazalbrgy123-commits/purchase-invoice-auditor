@@ -409,7 +409,7 @@ export function renderScanView({
           />
           ${
             isLast
-              ? `<div class="scan-focus-sentinel" tabindex="0" data-sentinel-idx="${idx}" aria-hidden="true"></div>`
+              ? `<div class="scan-focus-sentinel" tabindex="0" data-kb-skip="true" data-sentinel-idx="${idx}" aria-hidden="true"></div>`
               : ''
           }
         </td>
@@ -1407,6 +1407,22 @@ export function renderScanView({
     bindInput('f-stated-tax', 'statedTax');
     bindInput('f-stated-total', 'statedTotal');
     bindInput('f-notes', 'notes');
+
+    // Always select all text on focus for header numeric inputs in scan view
+    ['#f-discount', '#f-tax-rate', '#f-stated-tax', '#f-stated-total'].forEach((sel) => {
+      const el = root.querySelector(sel);
+      el?.addEventListener('focus', () => scheduleSelectAll(el, 30));
+    });
+
+    // Cleanly dismiss open autocomplete/popovers when floating keyboard toolbar buttons are tapped
+    if (window.__piaScanDismissHandler) {
+      document.removeEventListener('pia:kb-nav-dismiss-popups', window.__piaScanDismissHandler);
+    }
+    window.__piaScanDismissHandler = () => {
+      closeAllAc(root);
+      closeFloatingPopover(root);
+    };
+    document.addEventListener('pia:kb-nav-dismiss-popups', window.__piaScanDismissHandler);
 
     root.querySelector('#f-tax-inc')?.addEventListener('change', (e) => {
       draft.taxInclusive = e.target.checked;

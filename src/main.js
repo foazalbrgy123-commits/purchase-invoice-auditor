@@ -26,6 +26,7 @@ import {
   updateSettings,
 } from './core/db.js';
 import { icon } from './core/icons.js';
+import { initKeyboardNavBar } from './core/kbNavBar.js';
 import { initLiveUpdater, notifyNativeAppReady } from './core/liveUpdater.js';
 import { buildSupplierGroups, getUnresolvedAlerts } from './core/suppliers.js';
 import {
@@ -919,6 +920,7 @@ async function bootstrap() {
   });
 
   initCashierKeyboardWatcher();
+  initKeyboardNavBar();
   subscribe(() => updateHeaderAlertBadges());
 
   // Render Quick Cashier IMMEDIATELY (before background stats / full archive / secondary fonts)

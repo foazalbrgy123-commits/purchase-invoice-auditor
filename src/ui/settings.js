@@ -21,7 +21,7 @@ import {
 } from '../core/nativeBluetoothPrinter.js';
 import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
-import { CURRENCIES, escapeHtml, formatBytes } from '../core/utils.js';
+import { CURRENCIES, escapeHtml, formatBytes, toNumber } from '../core/utils.js';
 import {
   closeModal,
   openClassicPrinterPickerModal,
@@ -264,17 +264,17 @@ export function renderSettingsView({
           </div>
           <div class="field">
             <label for="s-tax">الضريبة الافتراضية %</label>
-            <input id="s-tax" type="number" step="any" class="input" value="${escapeHtml(settings.defaultTaxRate ?? 0)}" />
+            <input id="s-tax" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="الضريبة الافتراضية" class="input num" value="${escapeHtml(settings.defaultTaxRate ?? 0)}" />
           </div>
         </div>
         <div class="form-grid-2">
           <div class="field">
             <label for="s-tol">هامش التقريب المسموح</label>
-            <input id="s-tol" type="number" step="any" class="input" value="${escapeHtml(settings.roundingTolerance ?? 5)}" />
+            <input id="s-tol" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="هامش التقريب" class="input num" value="${escapeHtml(settings.roundingTolerance ?? 5)}" />
           </div>
           <div class="field">
             <label for="s-spike">تنبيه ارتفاع السعر (%)</label>
-            <input id="s-spike" type="number" step="any" class="input" value="${escapeHtml(settings.priceSpikeThreshold ?? 10)}" />
+            <input id="s-spike" type="text" inputmode="decimal" enterkeyhint="done" data-kb-label="نسبة ارتفاع السعر" class="input num" value="${escapeHtml(settings.priceSpikeThreshold ?? 10)}" />
           </div>
         </div>
         <div class="field">
@@ -606,6 +606,21 @@ export function renderSettingsView({
         }
       });
 
+      ['#s-tax', '#s-tol', '#s-spike'].forEach((sel) => {
+        const el = root.querySelector(sel);
+        el?.addEventListener('focus', () => {
+          setTimeout(() => {
+            if (document.activeElement !== el) return;
+            try {
+              el.select();
+              el.setSelectionRange?.(0, String(el.value || '').length);
+            } catch {
+              // ignore
+            }
+          }, 30);
+        });
+      });
+
       root.querySelector('#btn-save-settings')?.addEventListener('click', () => {
         if (otaUrlInput) {
           setCustomOtaUrl(otaUrlInput.value);
@@ -615,9 +630,9 @@ export function renderSettingsView({
           geminiApiKey: root.querySelector('#s-gemini-key').value.trim(),
           storeName: root.querySelector('#s-store').value.trim() || 'متجرنا',
           defaultCurrency: root.querySelector('#s-currency').value,
-          defaultTaxRate: Number(root.querySelector('#s-tax').value) || 0,
-          roundingTolerance: Math.max(0, Number(root.querySelector('#s-tol').value) || 0),
-          priceSpikeThreshold: Math.max(1, Number(root.querySelector('#s-spike').value) || 10),
+          defaultTaxRate: Math.max(0, toNumber(root.querySelector('#s-tax').value, 0)),
+          roundingTolerance: Math.max(0, toNumber(root.querySelector('#s-tol').value, 0)),
+          priceSpikeThreshold: Math.max(1, toNumber(root.querySelector('#s-spike').value, 10)),
           theme: root.querySelector('#s-theme').value,
         });
         showToast('تم حفظ الإعدادات بنجاح', 'ok');

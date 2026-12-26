@@ -95,25 +95,7 @@ function scheduleSelectAll(el, delayMs = 10) {
 }
 
 function scheduleNumericFocusCaret(el) {
-  if (!el) return;
-  setTimeout(() => {
-    if (document.activeElement !== el) return;
-    try {
-      const raw = String(el.value ?? '').trim();
-      const len = String(el.value ?? '').length;
-      const numVal = raw !== '' ? Number(raw) : NaN;
-      const shouldSelectAll =
-        raw === '' || raw === '0' || raw === '1' || numVal === 0 || numVal === 1;
-      if (shouldSelectAll) {
-        el.select();
-        el.setSelectionRange?.(0, len);
-      } else {
-        el.setSelectionRange?.(len, len);
-      }
-    } catch {
-      // ignore
-    }
-  }, 10);
+  scheduleSelectAll(el, 30);
 }
 
 export function createEmptySaleDraft(settings = {}) {
@@ -366,6 +348,7 @@ export function renderCashierView({
             dir="rtl"
             class="cashier-input cashier-unit-input"
             data-cfield="unit"
+            data-kb-label="الوحدة"
             data-idx="${idx}"
             value="${escapeHtml(it.unit || '')}"
             placeholder="الوحدة..."
@@ -377,6 +360,7 @@ export function renderCashierView({
             type="button"
             class="cashier-unit-btn"
             data-unit-popover="${idx}"
+            tabindex="-1"
             aria-haspopup="listbox"
             aria-expanded="false"
             aria-label="اختيار الوحدة"
@@ -391,6 +375,7 @@ export function renderCashierView({
             inputmode="decimal"
             class="cashier-input cashier-qty-input-free num"
             data-cfield="qty"
+            data-kb-label="الكمية"
             data-idx="${idx}"
             value="${escapeHtml(it.qty ?? 1)}"
             aria-label="الكمية"
@@ -403,6 +388,7 @@ export function renderCashierView({
               inputmode="decimal"
               class="cashier-input cashier-qty-input num"
               data-cfield="qty"
+              data-kb-label="الكمية"
               data-idx="${idx}"
               value="${escapeHtml(it.qty ?? 1)}"
               aria-label="الكمية"
@@ -413,6 +399,7 @@ export function renderCashierView({
               type="button"
               class="cashier-qty-arrow"
               data-qty-popover="${idx}"
+              tabindex="-1"
               aria-haspopup="grid"
               aria-expanded="false"
               aria-label="قائمة الكميات السريعة"
@@ -429,6 +416,7 @@ export function renderCashierView({
               dir="rtl"
               class="cashier-input cashier-name-input"
               data-cfield="name"
+              data-kb-label="اسم الصنف"
               data-idx="${idx}"
               value="${escapeHtml(it.name || '')}"
               placeholder="اسم الصنف..."
@@ -446,6 +434,7 @@ export function renderCashierView({
             inputmode="decimal"
             class="cashier-input num"
             data-cfield="unitPrice"
+            data-kb-label="السعر"
             data-idx="${idx}"
             value="${escapeHtml(it.unitPrice ?? '')}"
             placeholder="0"
@@ -462,6 +451,7 @@ export function renderCashierView({
               type="button"
               class="cashier-del-btn"
               data-remove-row="${idx}"
+              tabindex="-1"
               title="حذف الصنف"
               aria-label="حذف الصنف"
             >${icon('close')}</button>
@@ -509,6 +499,8 @@ export function renderCashierView({
                 id="c-customer"
                 class="input"
                 dir="rtl"
+                data-kb-label="اسم العميل"
+                enterkeyhint="next"
                 value="${escapeHtml(saleDraft.customerName ?? '')}"
                 placeholder="عميل نقدي"
                 ${NO_AUTOFILL_ATTRS}
@@ -521,6 +513,8 @@ export function renderCashierView({
                 inputmode="decimal"
                 id="c-prev-balance"
                 class="input num"
+                data-kb-label="الرصيد السابق"
+                enterkeyhint="next"
                 value="${toNumber(saleDraft.previousBalance, 0) > 0 ? escapeHtml(saleDraft.previousBalance) : ''}"
                 placeholder="0"
                 ${NO_AUTOFILL_ATTRS}
@@ -536,6 +530,8 @@ export function renderCashierView({
                 inputmode="decimal"
                 id="c-discount"
                 class="input num"
+                data-kb-label="الخصم"
+                enterkeyhint="next"
                 value="${saleDraft.discount > 0 ? escapeHtml(saleDraft.discount) : ''}"
                 placeholder="0"
                 ${NO_AUTOFILL_ATTRS}
@@ -1050,7 +1046,8 @@ export function renderCashierView({
       (window.innerHeight - vvHeight > 120) ||
       (acBaselineHeight > 0 && acBaselineHeight - vvHeight > 120);
 
-    const spaceBelow = vvOffsetTop + vvHeight - rect.bottom - 10;
+    const kbBarClearance = document.body.classList.contains('pia-kb-bar-open') ? 54 : 0;
+    const spaceBelow = vvOffsetTop + vvHeight - kbBarClearance - rect.bottom - 10;
     const spaceAbove = rect.top - vvOffsetTop - 10;
     const openAbove = keyboardOpen || spaceBelow < 220;
 
@@ -1418,22 +1415,72 @@ export function renderCashierView({
       showToast('تم إلغاء التعديل وبدء فاتورة جديدة', 'default');
     });
 
-    root.querySelector('#c-customer')?.addEventListener('input', (e) => {
+    // Cleanly dismiss open autocomplete/popovers when floating keyboard toolbar buttons are tapped
+    if (window.__piaCashierDismissHandler) {
+      document.removeEventListener('pia:kb-nav-dismiss-popups', window.__piaCashierDismissHandler);
+    }
+    window.__piaCashierDismissHandler = () => {
+      closeAllAutocomplete(root);
+      closeFloatingPopover(root);
+    };
+    document.addEventListener('pia:kb-nav-dismiss-popups', window.__piaCashierDismissHandler);
+
+    const isHeaderNextKey = (e) =>
+      e.key === 'Enter' || e.keyCode === 13 || (e.key === 'Tab' && !e.shiftKey);
+
+    const cCustomer = root.querySelector('#c-customer');
+    const cPrevBalance = root.querySelector('#c-prev-balance');
+    const cDiscount = root.querySelector('#c-discount');
+
+    cCustomer?.addEventListener('input', (e) => {
       saleDraft.customerName = e.target.value;
     });
-    root.querySelector('#c-prev-balance')?.addEventListener('input', (e) => {
+    cCustomer?.addEventListener('focus', (e) => {
+      scheduleTextCaretAtEnd(e.target);
+    });
+    cCustomer?.addEventListener('keydown', (e) => {
+      if (isHeaderNextKey(e) && cPrevBalance) {
+        e.preventDefault();
+        cPrevBalance.focus();
+        scheduleSelectAll(cPrevBalance, 30);
+      }
+    });
+
+    cPrevBalance?.addEventListener('input', (e) => {
       saleDraft.previousBalance = e.target.value;
       updateTotalsDom(root);
     });
-    root.querySelector('#c-prev-balance')?.addEventListener('focus', (e) => {
-      scheduleSelectAll(e.target, 20);
+    cPrevBalance?.addEventListener('focus', (e) => {
+      scheduleSelectAll(e.target, 30);
     });
+    cPrevBalance?.addEventListener('keydown', (e) => {
+      if (isHeaderNextKey(e) && cDiscount) {
+        e.preventDefault();
+        cDiscount.focus();
+        scheduleSelectAll(cDiscount, 30);
+      }
+    });
+
     root.querySelector('#c-date')?.addEventListener('change', (e) => {
       saleDraft.date = e.target.value || todayISO();
     });
-    root.querySelector('#c-discount')?.addEventListener('input', (e) => {
+
+    cDiscount?.addEventListener('input', (e) => {
       saleDraft.discount = Math.max(0, toNumber(e.target.value, 0));
       updateTotalsDom(root);
+    });
+    cDiscount?.addEventListener('focus', (e) => {
+      scheduleSelectAll(e.target, 30);
+    });
+    cDiscount?.addEventListener('keydown', (e) => {
+      if (isHeaderNextKey(e)) {
+        const firstItemInput = root.querySelector('[data-cfield="name"][data-idx="0"]');
+        if (firstItemInput) {
+          e.preventDefault();
+          firstItemInput.focus();
+          scheduleTextCaretAtEnd(firstItemInput);
+        }
+      }
     });
     root.querySelectorAll('[data-pay-type]').forEach((btn) => {
       btn.addEventListener('click', () => {
