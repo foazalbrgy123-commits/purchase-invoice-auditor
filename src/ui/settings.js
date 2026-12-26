@@ -7,6 +7,14 @@ import {
 } from '../core/backup.js';
 import { icon } from '../core/icons.js';
 import {
+  checkAndApplyLiveUpdate,
+  getCustomOtaUrl,
+  getLiveUpdaterState,
+  isNativeOtaSupported,
+  setCustomOtaUrl,
+  subscribeLiveUpdater,
+} from '../core/liveUpdater.js';
+import {
   clearDefaultClassicPrinter,
   getSavedClassicPrinterLocal,
   isClassicSppAvailable,
@@ -61,33 +69,59 @@ export function renderSettingsView({
         <p class="text-xs text-muted" style="margin:2px 0 0;">إدارة الذكاء الاصطناعي، قواعد التدقيق، الطباعة الحرارية، والتخزين المحلي</p>
       </div>
 
-      <!-- PWA Install & Instant Updates -->
-      <section class="card stack-sm">
+      <!-- App Updates (Self-Hosted Live OTA for APK + Instant SW for PWA) -->
+      ${(() => {
+        const isApkOta = isNativeOtaSupported();
+        const ota = getLiveUpdaterState();
+        const displayVersion = isApkOta ? ota.activeBundleVersion || updater.currentVersion : updater.currentVersion;
+        const customOtaUrl = getCustomOtaUrl();
+        const statusColor =
+          ota.status === 'up_to_date'
+            ? 'var(--ok)'
+            : ota.status === 'downloading' || ota.status === 'applying' || ota.status === 'checking'
+              ? 'var(--brand)'
+              : ota.status === 'error'
+                ? 'var(--danger)'
+                : 'var(--ink-muted)';
+        const statusLabel = isApkOta
+          ? ota.statusText || 'جاهز للتحقق'
+          : updater.updateReady
+            ? 'يتوفر تحديث جديد جاهز للتطبيق'
+            : updater.checking
+              ? 'جاري التحقق من وجود تحديثات...'
+              : 'التطبيق يعمل بأحدث نسخة';
+        return `
+      <section class="card stack-sm" id="ota-updates-card">
         <div class="row-between">
-          <h3 class="section-title">${icon('smartphone')} تطبيق الأندرويد والتحديثات الفورية</h3>
+          <h3 class="section-title">${icon('smartphone')} تطبيق الأندرويد والتحديثات المباشرة (OTA)</h3>
           <span class="badge ${updater.online ? 'badge-ok' : 'badge-warn'}">${updater.online ? 'متصل' : 'دون اتصال'}</span>
         </div>
         <div class="card-subtle stack-sm text-sm">
           <div class="row-between">
             <span class="text-muted">إصدار التطبيق الحالي</span>
-            <strong class="num">${escapeHtml(updater.currentVersion)}</strong>
+            <strong class="num" id="ota-current-version">${escapeHtml(displayVersion)}</strong>
           </div>
           <div class="row-between">
-            <span class="text-muted">حالة Service Worker</span>
-            <span class="fw-semi" style="color:${updater.swActive ? 'var(--ok)' : 'var(--ink-muted)'};">
-              ${updater.swActive ? 'نشط (تخزين فوري)' : 'وضع التطوير / جاري التهيئة'}
+            <span class="text-muted">حالة التحديث</span>
+            <span class="fw-semi" id="ota-status-label" style="color:${statusColor};">
+              ${escapeHtml(statusLabel)}
             </span>
           </div>
           <div class="row-between">
-            <span class="text-muted">وضع التثبيت</span>
-            <span class="fw-semi">${updater.isInstalled ? 'مثبت كتطبيق مستقل' : 'متاح للتثبيت كـ PWA'}</span>
+            <span class="text-muted">وضع التحديث</span>
+            <span class="fw-semi">${isApkOta ? 'تحديث مباشر ذاتي الاستضافة (APK OTA)' : updater.isInstalled ? 'PWA مثبت (Service Worker)' : 'متصفح / متاح للتثبيت كـ PWA'}</span>
+          </div>
+          <div id="ota-progress-wrap" style="display:${ota.status === 'downloading' || ota.status === 'applying' ? 'block' : 'none'};margin-top:2px;">
+            <div style="width:100%;height:7px;background:var(--border);border-radius:999px;overflow:hidden;">
+              <div id="ota-progress-bar" style="width:${ota.progress || 0}%;height:100%;background:var(--brand);transition:width 140ms linear;"></div>
+            </div>
           </div>
         </div>
 
         <div class="toggle-row">
           <div class="toggle-info">
-            <div class="toggle-title">التحديث الفوري التلقائي</div>
-            <div class="toggle-desc">تطبيق أي إصدار جديد يُنشر على Netlify فوراً دون تدخل</div>
+            <div class="toggle-title">التحديث التلقائي المباشر</div>
+            <div class="toggle-desc">${isApkOta ? 'يفحص ويثبّت تحديثات الواجهة في الخلفية عند توفر الإنترنت فقط' : 'تطبيق أي إصدار جديد يُنشر على Netlify فوراً دون تدخل'}</div>
           </div>
           <label class="switch">
             <input type="checkbox" id="s-auto-update" ${settings.autoUpdate ? 'checked' : ''} />
@@ -95,17 +129,34 @@ export function renderSettingsView({
           </label>
         </div>
 
+        ${
+          isApkOta
+            ? `<div class="field">
+                <label for="s-ota-url">رابط خادم التحديثات (اختياري — Netlify)</label>
+                <input
+                  type="url"
+                  id="s-ota-url"
+                  class="input"
+                  dir="ltr"
+                  placeholder="اتركه فارغاً لاستخدام GitHub Releases تلقائياً"
+                  value="${escapeHtml(customOtaUrl)}"
+                />
+              </div>`
+            : ''
+        }
+
         <div class="form-grid-2">
           <button type="button" class="btn btn-soft" id="btn-check-update">
-            ${icon('refresh')} ${updater.checking ? 'جاري الفحص...' : 'فحص التحديثات الآن'}
+            ${icon('refresh')} <span>${ota.status === 'checking' || ota.status === 'downloading' || updater.checking ? 'جاري الفحص...' : 'التحقق من وجود تحديثات'}</span>
           </button>
           ${
-            updater.canInstall
+            updater.canInstall && !isApkOta
               ? `<button type="button" class="btn btn-primary" id="btn-install-pwa">${icon('download')} تثبيت التطبيق</button>`
               : `<button type="button" class="btn btn-secondary" id="btn-force-reload">${icon('zap')} تحديث الكاش فوراً</button>`
           }
         </div>
-      </section>
+      </section>`;
+      })()}
 
       <!-- AI Configuration -->
       <section class="card stack-sm">
@@ -467,12 +518,75 @@ export function renderSettingsView({
         onSaveSettings({ autoUpdate: e.target.checked });
       });
 
+      // Live OTA status subscription (updates version, status label & progress bar in place)
+      const otaUrlInput = root.querySelector('#s-ota-url');
+      otaUrlInput?.addEventListener('change', (e) => {
+        const saved = setCustomOtaUrl(e.target.value);
+        e.target.value = saved;
+        showToast(saved ? 'تم حفظ رابط خادم التحديثات المخصص' : 'تمت العودة إلى GitHub Releases تلقائياً', 'ok');
+      });
+
+      const unsubscribeOta = subscribeLiveUpdater((ota) => {
+        const verEl = root.querySelector('#ota-current-version');
+        if (verEl && ota.activeBundleVersion) verEl.textContent = ota.activeBundleVersion;
+
+        const lbl = root.querySelector('#ota-status-label');
+        if (lbl) {
+          lbl.textContent = ota.statusText || 'جاهز للتحقق';
+          lbl.style.color =
+            ota.status === 'up_to_date'
+              ? 'var(--ok)'
+              : ota.status === 'downloading' || ota.status === 'applying' || ota.status === 'checking'
+                ? 'var(--brand)'
+                : ota.status === 'error'
+                  ? 'var(--danger)'
+                  : 'var(--ink-muted)';
+        }
+
+        const pWrap = root.querySelector('#ota-progress-wrap');
+        const pBar = root.querySelector('#ota-progress-bar');
+        const showBar = ota.status === 'downloading' || ota.status === 'applying';
+        if (pWrap) pWrap.style.display = showBar ? 'block' : 'none';
+        if (pBar) pBar.style.width = `${Math.max(0, Math.min(100, ota.progress || 0))}%`;
+
+        const checkBtnSpan = root.querySelector('#btn-check-update span');
+        const checkBtn = root.querySelector('#btn-check-update');
+        const busy = ota.status === 'checking' || ota.status === 'downloading' || ota.status === 'applying';
+        if (checkBtn) checkBtn.disabled = busy;
+        if (checkBtnSpan) {
+          checkBtnSpan.textContent = busy
+            ? ota.status === 'downloading'
+              ? `جاري التحميل... ${ota.progress || 0}%`
+              : 'جاري الفحص...'
+            : 'التحقق من وجود تحديثات';
+        }
+      });
+
       root.querySelector('#btn-check-update')?.addEventListener('click', async () => {
+        if (isNativeOtaSupported()) {
+          if (otaUrlInput) {
+            setCustomOtaUrl(otaUrlInput.value);
+          }
+          const res = await checkAndApplyLiveUpdate({
+            manual: true,
+            autoApply: true,
+            onToast: showToast,
+          });
+          if (res.status === 'up_to_date') {
+            showToast('التطبيق محدّث لآخر إصدار', 'ok');
+          } else if (res.status === 'offline') {
+            showToast('لا يوجد اتصال بالإنترنت لفحص التحديثات', 'warn');
+          } else if (res.status === 'error') {
+            showToast(res.error || 'تعذر التحقق من التحديثات', 'danger', 3800);
+          }
+          return;
+        }
+
         const res = await checkForUpdates({ manual: true, autoApply: false });
         if (res.status === 'update_available') {
           showToast('تم العثور على إصدار جديد! اضغط تحديث الكاش لتطبيقه.', 'ok');
         } else if (res.status === 'up_to_date' || res.status === 'ok') {
-          showToast('أنت تستخدم أحدث إصدار من التطبيق', 'ok');
+          showToast('التطبيق محدّث لآخر إصدار', 'ok');
         } else if (res.status === 'offline') {
           showToast('لا يوجد اتصال بالإنترنت لفحص التحديثات', 'warn');
         } else {
@@ -493,6 +607,9 @@ export function renderSettingsView({
       });
 
       root.querySelector('#btn-save-settings')?.addEventListener('click', () => {
+        if (otaUrlInput) {
+          setCustomOtaUrl(otaUrlInput.value);
+        }
         onSaveSettings({
           aiMode: root.querySelector('#s-ai-mode').value,
           geminiApiKey: root.querySelector('#s-gemini-key').value.trim(),
@@ -515,6 +632,10 @@ export function renderSettingsView({
           onClearAll?.();
         }
       });
+
+      return () => {
+        unsubscribeOta();
+      };
     },
   };
 }

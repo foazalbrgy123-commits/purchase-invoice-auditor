@@ -1,5 +1,5 @@
 [build]
-  command = "npm run build"
+  command = "npm run build && node scripts/make-ota-bundle.mjs --out dist"
   publish = "dist"
   functions = "netlify/functions"
 

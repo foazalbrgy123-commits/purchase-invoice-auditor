@@ -6,6 +6,13 @@
   "server": {
     "androidScheme": "https"
   },
+  "plugins": {
+    "CapacitorUpdater": {
+      "autoUpdate": false,
+      "resetWhenUpdate": false,
+      "appReadyTimeout": 10000
+    }
+  },
   "android": {
     "buildOptions": {
       "releaseType": "APK"

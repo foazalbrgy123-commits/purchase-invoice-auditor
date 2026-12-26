@@ -26,6 +26,7 @@ import {
   updateSettings,
 } from './core/db.js';
 import { icon } from './core/icons.js';
+import { initLiveUpdater, notifyNativeAppReady } from './core/liveUpdater.js';
 import { buildSupplierGroups, getUnresolvedAlerts } from './core/suppliers.js';
 import {
   applyInstantUpdate,
@@ -832,6 +833,9 @@ function scheduleIdle(fn, delayMs = 450) {
 }
 
 async function bootstrap() {
+  // Confirm active OTA bundle booted cleanly immediately (prevents @capgo/capacitor-updater rollback)
+  notifyNativeAppReady();
+
   // Fast initial DB read: settings + sales + salePrices + customItems + latest 30 invoices ONLY
   await initDB({ initialInvoiceLimit: ARCHIVE_PAGE_SIZE });
   const settings = getSettings();
@@ -875,6 +879,11 @@ async function bootstrap() {
   });
 
   initPWAUpdater({
+    getAutoUpdate: () => getSettings().autoUpdate !== false,
+    onToast: showToast,
+  });
+
+  initLiveUpdater({
     getAutoUpdate: () => getSettings().autoUpdate !== false,
     onToast: showToast,
   });
