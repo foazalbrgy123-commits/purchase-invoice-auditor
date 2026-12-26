@@ -72,7 +72,7 @@ export function separateNumbersAndArabic(text) {
 function formatPrintDateTime(prefs) {
   const now = new Date();
   const parts = [];
-  if (prefs.showDate) {
+  if (prefs.showPrintDate) {
     parts.push(
       now.toLocaleDateString('ar-YE', {
         year: 'numeric',
@@ -92,114 +92,317 @@ function formatPrintDateTime(prefs) {
   return parts.join(' - ');
 }
 
-function buildReceiptHeaderHtml({ docTitle, m }) {
-  const { prefs, sizes, borderThick, ruleStyle, headerPadBottom, logoMaxPx, is58, fontWeight } = m;
+function buildHeaderBlockHtml(m) {
+  const {
+    prefs,
+    sizes,
+    headerFontStack,
+    headerFontWeight,
+    headerLineHeight,
+    headerPadBottom,
+    borderThick,
+    ruleStyle,
+    logoMaxPx,
+    is58,
+  } = m;
+
+  const model = prefs.headerModel || 'data-only';
   const shopNameText = String(prefs.shopName || '').trim();
   const addressText = String(prefs.address || '').trim();
   const phonesText = String(prefs.phones || '').trim();
 
   const logoImgHtml = prefs.logoBase64
-    ? `<img src="${prefs.logoBase64}" alt="شعار المحل" class="th-logo" style="display:block;max-width:${logoMaxPx}px;max-height:${Math.round(logoMaxPx * 0.72)}px;width:auto;height:auto;object-fit:contain;filter:grayscale(1) contrast(2.2);background:#ffffff;margin:${prefs.logoPosition === 'side' ? '0' : '0 auto 6px'};" />`
+    ? `<img src="${prefs.logoBase64}" alt="شعار المحل" class="th-logo" style="display:block;max-width:${logoMaxPx}px;max-height:${Math.round(logoMaxPx * 0.72)}px;width:auto;height:auto;object-fit:contain;filter:grayscale(1) contrast(2.2);background:#ffffff;margin:${model === 'logo-top' || model === 'logo-only' || model === 'logo-bottom' ? '0 auto' : '0'};" />`
     : '';
 
-  const textLines = `
-    ${prefs.showShopName && shopNameText ? `<div class="th-brand" style="font-size:${sizes.brand}px;line-height:${m.lineHeight};color:#000000;font-weight:${fontWeight};">${escapeHtml(separateNumbersAndArabic(shopNameText))}</div>` : ''}
-    ${prefs.showAddress && addressText ? `<div class="th-address" style="font-size:${Math.max(11, sizes.footer)}px;line-height:${m.lineHeight};color:#000000;font-weight:${fontWeight};padding-top:2px;">${escapeHtml(separateNumbersAndArabic(addressText))}</div>` : ''}
-    ${prefs.showPhones && phonesText ? `<div class="th-phones" dir="ltr" style="font-size:${Math.max(11, sizes.footer)}px;line-height:${m.lineHeight};color:#000000;font-weight:${fontWeight};padding-top:1px;letter-spacing:0.3px;">${escapeHtml(phonesText)}</div>` : ''}
-    <div class="th-sub" style="font-size:${sizes.title}px;line-height:${Math.max(1.2, m.lineHeight - 0.05)};color:#000000;font-weight:${fontWeight};padding-top:${is58 ? 3 : 5}px;">${escapeHtml(docTitle)}</div>
-  `;
+  const addressLine =
+    prefs.showAddress && addressText
+      ? `<div class="th-address" style="font-family:${headerFontStack};font-size:${sizes.contact}px;line-height:${headerLineHeight};color:#000000;font-weight:${headerFontWeight};padding-top:2px;">${escapeHtml(separateNumbersAndArabic(addressText))}</div>`
+      : '';
 
-  if (logoImgHtml && prefs.logoPosition === 'side') {
+  const phonesLine =
+    prefs.showPhones && phonesText
+      ? `<div class="th-phones" dir="ltr" style="font-family:${headerFontStack};font-size:${sizes.contact}px;line-height:${headerLineHeight};color:#000000;font-weight:${headerFontWeight};padding-top:2px;letter-spacing:0.3px;">${escapeHtml(phonesText)}</div>`
+      : '';
+
+  const brandLine =
+    prefs.showShopName && shopNameText
+      ? `<div class="th-brand" style="font-family:${headerFontStack};font-size:${sizes.brand}px;line-height:${headerLineHeight};color:#000000;font-weight:${headerFontWeight};">${escapeHtml(separateNumbersAndArabic(shopNameText))}</div>`
+      : '';
+
+  const dataStackHtml = `${brandLine}${addressLine}${phonesLine}`;
+  const dividerCss = prefs.showHeaderDivider
+    ? `border-bottom:${borderThick}px ${ruleStyle} #000000;`
+    : 'border-bottom:0;';
+  const padBottom = `${headerPadBottom}px`;
+
+  if (model === 'logo-only') {
     return `
-      <div class="th-header th-header-side" style="display:flex;align-items:center;justify-content:space-between;gap:${is58 ? 6 : 12}px;padding:${is58 ? 4 : 6}px 4px ${headerPadBottom}px;border-bottom:${borderThick}px ${ruleStyle} #000000;text-align:right;">
-        <div style="flex:1;min-width:0;">${textLines}</div>
+      <div class="th-header th-hdr-logo-only" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+        ${logoImgHtml || `<div class="text-xs" style="font-size:${sizes.footer}px;">(لا يوجد شعار مرفوع)</div>`}
+      </div>
+    `;
+  }
+
+  if (model === 'data-only' || !logoImgHtml) {
+    return `
+      <div class="th-header th-hdr-${model}" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+        ${dataStackHtml}
+      </div>
+    `;
+  }
+
+  if (model === 'logo-top') {
+    return `
+      <div class="th-header th-hdr-logo-top" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+        <div style="margin-bottom:5px;">${logoImgHtml}</div>
+        ${dataStackHtml}
+      </div>
+    `;
+  }
+
+  if (model === 'logo-bottom') {
+    return `
+      <div class="th-header th-hdr-logo-bottom" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+        ${dataStackHtml}
+        <div style="margin-top:6px;">${logoImgHtml}</div>
+      </div>
+    `;
+  }
+
+  if (model === 'logo-right') {
+    return `
+      <div class="th-header th-hdr-logo-right" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:${is58 ? 6 : 12}px;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+        <div style="flex-shrink:0;display:flex;align-items:center;justify-content:center;">${logoImgHtml}</div>
+        <div style="flex:1;min-width:0;text-align:left;">${dataStackHtml}</div>
+      </div>
+    `;
+  }
+
+  if (model === 'logo-left') {
+    return `
+      <div class="th-header th-hdr-logo-left" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:${is58 ? 6 : 12}px;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+        <div style="flex:1;min-width:0;text-align:right;">${dataStackHtml}</div>
         <div style="flex-shrink:0;display:flex;align-items:center;justify-content:center;">${logoImgHtml}</div>
       </div>
     `;
   }
 
+  // 'logo-side'
   return `
-    <div class="th-header th-header-top" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${headerPadBottom}px;border-bottom:${borderThick}px ${ruleStyle} #000000;">
-      ${logoImgHtml}
-      ${textLines}
+    <div class="th-header th-hdr-logo-side" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:${is58 ? 6 : 12}px;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+      <div style="flex:1;min-width:0;text-align:center;">${dataStackHtml}</div>
+      <div style="flex-shrink:0;display:flex;align-items:center;justify-content:center;">${logoImgHtml}</div>
+    </div>
+  `;
+}
+
+function buildDocTitleBarHtml(docTitle, m) {
+  const { prefs, headerFontStack, headerFontWeight, sizes, borderThick, ruleStyle, is58, radius } = m;
+  const layout = prefs.docLayout || 'two-col';
+  const titleText = escapeHtml(separateNumbersAndArabic(docTitle));
+
+  if (layout === 'bar') {
+    return `
+      <div class="th-sub th-layout-bar" style="text-align:center;font-family:${headerFontStack};font-size:${sizes.title}px;line-height:${Math.max(1.25, m.lineHeight)};color:#ffffff;background:#000000;font-weight:${headerFontWeight};border-radius:${radius > 0 ? Math.min(8, radius) : 0}px;padding:${is58 ? 5 : 7}px 8px ${is58 ? 9 : 12}px;margin:6px 0;">
+        ${titleText}
+      </div>
+    `;
+  }
+
+  if (layout === 'formal') {
+    return `
+      <div class="th-sub th-layout-formal" style="text-align:center;font-family:${headerFontStack};font-size:${sizes.title}px;line-height:${Math.max(1.25, m.lineHeight)};color:#000000;font-weight:${headerFontWeight};padding:${is58 ? 5 : 7}px 6px ${is58 ? 10 : 13}px;margin:5px 0;border-top:${borderThick}px double #000000;border-bottom:${borderThick}px double #000000;">
+        ${titleText}
+      </div>
+    `;
+  }
+
+  if (layout === 'simple') {
+    return `
+      <div class="th-sub th-layout-simple" style="text-align:center;font-family:${headerFontStack};font-size:${sizes.title}px;line-height:${Math.max(1.25, m.lineHeight)};color:#000000;font-weight:${headerFontWeight};padding:${is58 ? 4 : 6}px 4px ${is58 ? 8 : 11}px;">
+        ${titleText}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="th-sub th-layout-${layout}" style="text-align:center;font-family:${headerFontStack};font-size:${sizes.title}px;line-height:${Math.max(1.25, m.lineHeight)};color:#000000;font-weight:${headerFontWeight};padding:${is58 ? 4 : 5}px 4px ${is58 ? 10 : 14}px;border-bottom:${borderThick}px ${ruleStyle} #000000;">
+      ${titleText}
+    </div>
+  `;
+}
+
+function buildMetaSectionHtml({ rightLines, leftLines, m }) {
+  const { prefs, sizes, fontWeight, lineHeight, borderHeader, ruleStyle, radius, cellGapPx, is58 } = m;
+  const layout = prefs.docLayout || 'two-col';
+  const boxBorder = `${borderHeader}px ${ruleStyle} #000000`;
+  const gapPx = m.isSeparated ? Math.max(4, cellGapPx) : is58 ? 5 : 8;
+  const extraPadRows = Math.max(0, (Number(prefs.fixedHeaderRows) || 1) - 1) * (is58 ? 14 : 20);
+  const padBottom = (is58 ? 10 : 13) + extraPadRows;
+
+  const rHtml = rightLines.map((l) => `<div style="overflow-wrap:anywhere;">${l}</div>`).join('');
+  const lHtml = leftLines.map((l) => `<div style="overflow-wrap:anywhere;">${l}</div>`).join('');
+
+  if (layout === 'simple' || layout === 'classic' || layout === 'bar') {
+    return `
+      <div class="th-meta-grid th-meta-${layout}" style="display:grid;grid-template-columns:1.2fr 1fr;gap:${is58 ? 4 : 6}px ${gapPx}px;padding:${m.padMetaY}px 4px ${padBottom}px;font-size:${sizes.meta}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;${layout === 'simple' ? '' : `border-bottom:${borderHeader}px ${ruleStyle} #000000;margin-bottom:6px;`}">
+        <div style="text-align:right;display:flex;flex-direction:column;gap:3px;">${rHtml}</div>
+        <div style="text-align:left;display:flex;flex-direction:column;gap:3px;">${lHtml}</div>
+      </div>
+    `;
+  }
+
+  if (layout === 'cards' || layout === 'formal') {
+    const frameR = m.isRounded ? radius : 0;
+    return `
+      <div class="th-dual-boxes th-meta-${layout}" style="display:flex;flex-direction:column;gap:${Math.max(4, gapPx - 2)}px;margin:${is58 ? 6 : 8}px 0;box-sizing:border-box;">
+        <div style="border:${boxBorder};border-radius:${frameR}px;padding:${is58 ? 6 : 8}px ${is58 ? 8 : 12}px ${padBottom}px;text-align:center;font-size:${sizes.meta}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;overflow-wrap:anywhere;">${rHtml}</div>
+        <div style="border:${boxBorder};border-radius:${frameR}px;padding:${is58 ? 5 : 7}px ${is58 ? 8 : 12}px ${is58 ? 9 : 12}px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:${Math.max(10, sizes.meta - 1)}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;">${lHtml}</div>
+      </div>
+    `;
+  }
+
+  // Default: 'two-col' side-by-side boxes respecting cellShape & cellGap!
+  return `
+    <div class="th-dual-boxes th-meta-two-col" style="display:grid;grid-template-columns:1.2fr 1fr;gap:${m.isSeparated ? gapPx : 0}px;margin:${is58 ? 6 : 9}px 0;box-sizing:border-box;">
+      <div class="th-customer-box" style="border:${boxBorder};border-radius:${m.isSeparated ? radius : radius > 0 ? `0 ${radius}px ${radius}px 0` : 0}px;padding:${is58 ? 6 : 8}px ${is58 ? 8 : 12}px ${padBottom}px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;font-size:${sizes.meta}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;overflow-wrap:anywhere;box-sizing:border-box;">
+        ${rHtml}
+      </div>
+      <div class="th-invmeta-box" style="border:${boxBorder};${!m.isSeparated ? 'border-right:0;' : ''}border-radius:${m.isSeparated ? radius : radius > 0 ? `${radius}px 0 0 ${radius}px` : 0}px;padding:${is58 ? 6 : 7}px ${is58 ? 7 : 11}px ${padBottom}px;display:flex;flex-direction:column;justify-content:center;gap:4px;text-align:right;font-size:${Math.max(10, sizes.meta - 1)}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;box-sizing:border-box;">
+        ${lHtml}
+      </div>
+    </div>
+  `;
+}
+
+function buildItemsStatementHtml(items, m) {
+  if (!m.prefs.showItemsInStatement || !Array.isArray(items) || items.length === 0) return '';
+  const summary = items
+    .map((it) => {
+      const name = separateNumbersAndArabic(it.name || '');
+      const qty = Number(it.qty) || 0;
+      return name ? `${name} (${qty})` : '';
+    })
+    .filter(Boolean)
+    .join(' ، ');
+  if (!summary) return '';
+  return `
+    <div class="th-items-statement" style="border:1px ${m.ruleStyle} #000000;border-radius:${m.boxRadius}px;padding:6px 10px 10px;margin:5px 0;font-size:${Math.max(10, m.sizes.footer)}px;line-height:${m.lineHeight};font-weight:${m.fontWeight};color:#000000;text-align:right;overflow-wrap:anywhere;">
+      البيان: ${escapeHtml(summary)}
     </div>
   `;
 }
 
 function buildReceiptSignatureHtml(m) {
-  const { prefs, sizes, fontWeight, is58, boxRadius, ruleStyle } = m;
-  if (!prefs.showSignature) return '';
+  const { prefs, sizes, fontWeight, is58, boxRadius, ruleStyle, signatureSpacePx } = m;
+  if (!prefs.showSignature && signatureSpacePx <= 0) return '';
+  const minH = Math.max(is58 ? 38 : 48, (is58 ? 34 : 44) + signatureSpacePx);
+  if (!prefs.showSignature) {
+    return `<div style="height:${signatureSpacePx}px;width:100%;"></div>`;
+  }
   return `
-    <div class="th-signature" style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;border:1.5px ${ruleStyle} #000000;border-radius:${boxRadius}px;padding:${is58 ? 6 : 10}px ${is58 ? 6 : 10}px;margin:${is58 ? 6 : 8}px 0 4px;font-size:${Math.max(11, sizes.footer)}px;font-weight:${fontWeight};color:#000000;min-height:${is58 ? 40 : 54}px;box-sizing:border-box;page-break-inside:avoid;break-inside:avoid;">
+    <div class="th-signature" style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;border:1.5px ${ruleStyle} #000000;border-radius:${boxRadius}px;padding:${is58 ? 6 : 8}px ${is58 ? 8 : 12}px ${is58 ? 10 : 12}px;margin:${is58 ? 6 : 8}px 0 4px;font-size:${Math.max(11, sizes.footer)}px;font-weight:${fontWeight};color:#000000;min-height:${minH}px;box-sizing:border-box;page-break-inside:avoid;break-inside:avoid;">
       <div style="white-space:nowrap;">توقيع المستلم / الختم:</div>
-      <div style="flex:1;border-bottom:1.5px ${ruleStyle} #000000;height:1px;margin-bottom:3px;"></div>
+      <div style="flex:1;border-bottom:1.5px ${ruleStyle} #000000;height:1px;margin-bottom:4px;"></div>
     </div>
   `;
 }
 
-function buildReceiptFooterHtml({ m, extraLine = '' }) {
-  const { prefs, sizes, fontWeight, is58, ruleStyle } = m;
+function buildReceiptFooterHtml({ m, extraLine = '', closingRule = true }) {
+  const { prefs, sizes, fontWeight, is58, borderThick, ruleStyle, bottomPaperMarginPx } = m;
   const noteText = String(prefs.footerNote || '').trim();
   const stamp = formatPrintDateTime(prefs);
-  const phonesText = String(prefs.phones || '').trim();
 
   return `
-    <div style="border-top:1.5px ${ruleStyle === 'dashed' ? 'dashed' : 'dashed'} #000000;margin:${is58 ? 6 : 9}px 0 4px;width:100%;height:0;"></div>
-    <div class="th-footer" style="text-align:center;font-size:${sizes.footer}px;color:#000000;font-weight:${fontWeight};line-height:${Math.max(1.3, m.lineHeight)};padding:4px 0 ${is58 ? 6 : 8}px;">
+    <div class="th-footer" style="text-align:center;font-size:${Math.max(11, sizes.footer)}px;color:#000000;font-weight:${fontWeight};line-height:${Math.max(1.35, m.lineHeight)};padding:${is58 ? 6 : 8}px 6px ${is58 ? 8 : 12}px;">
       ${noteText ? `<div class="th-footer-note">${escapeHtml(separateNumbersAndArabic(noteText))}</div>` : ''}
-      ${prefs.showPhones && phonesText ? `<div dir="ltr" class="th-footer-phones" style="font-size:${sizes.footer + 1}px;letter-spacing:0.4px;">${escapeHtml(phonesText)}</div>` : ''}
-      ${extraLine ? `<div>${escapeHtml(extraLine)}</div>` : ''}
-      ${stamp ? `<div class="th-footer-stamp" style="font-size:${Math.max(10, sizes.footer - 2)}px;padding-top:2px;">${escapeHtml(stamp)}</div>` : ''}
+      ${extraLine ? `<div style="padding-top:2px;">${escapeHtml(extraLine)}</div>` : ''}
+      ${stamp ? `<div class="th-footer-stamp" style="font-size:${Math.max(10, sizes.footer - 2)}px;padding-top:3px;">${escapeHtml(stamp)}</div>` : ''}
     </div>
+    ${closingRule ? `<div style="border-top:${borderThick}px ${ruleStyle} #000000;margin:2px 0 4px;width:100%;height:0;"></div>` : ''}
+    ${bottomPaperMarginPx > 0 ? `<div style="height:${bottomPaperMarginPx}px;width:100%;"></div>` : ''}
   `;
 }
 
 function wrapReceiptTable(tableInnerHtml, m) {
   const { borderThick, ruleStyle, radius, fontStack, fontWeight, sizes } = m;
-  if (radius > 0) {
+  if (radius > 0 && m.prefs.docLayout !== 'simple') {
     return `
       <div class="th-table-frame" style="border:${borderThick}px ${ruleStyle} #000000;border-radius:${radius}px;overflow:hidden;box-sizing:border-box;">
-        <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.table}px;box-sizing:border-box;">
+        <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:collapse;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.table}px;box-sizing:border-box;">
           ${tableInnerHtml}
         </table>
       </div>
     `;
   }
   return `
-    <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0;border-top:${borderThick}px ${ruleStyle} #000000;border-bottom:${borderThick}px ${ruleStyle} #000000;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.table}px;box-sizing:border-box;">
+    <table class="th-table" style="table-layout:fixed;width:100%;border-collapse:collapse;border-spacing:0;border-top:${borderThick}px ${ruleStyle} #000000;border-bottom:${borderThick}px ${ruleStyle} #000000;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.table}px;box-sizing:border-box;">
       ${tableInnerHtml}
     </table>
   `;
 }
 
+const ARABIC_WEEKDAYS = [
+  'الأحد',
+  'الاثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+  'السبت',
+];
+
+function formatCommercialDate(isoDate) {
+  const raw = String(isoDate || '').trim();
+  const match = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (!match) return raw || '—';
+  const y = Number(match[1]);
+  const mo = Number(match[2]);
+  const d = Number(match[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  const dayName = Number.isNaN(dt.getTime()) ? '' : ARABIC_WEEKDAYS[dt.getUTCDay()];
+  const slashDate = `${y}/${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`;
+  return dayName ? `${dayName} ${slashDate}` : slashDate;
+}
+
+function formatNumberCommas(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 100) / 100;
+  const hasDecimals = Math.abs(rounded - Math.round(rounded)) > 0.001;
+  return rounded.toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  });
+}
+
 /**
- * Generates a crisp, reference-style pure black-and-white thermal receipt
- * automatically applying ALL user preferences from «تصميم وإعدادات الطباعة»
- * (paperSize 80/58/A4, templateStyle, borderStyle, spacing, logo, shop/address/phones,
- * typography, showDate/showTime/showSignature, footerNote).
+ * Purchase Invoice Audit Thermal Receipt (576px / 80mm default)
+ * Fully connected to all «تصميم المستندات والمعاينة» settings.
  */
 export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = null) {
   const m = getThermalMetrics(prefsOverride || getThermalSettings());
-  const { prefs, widthPx, fontStack, fontWeight, sizes, is58, borderThick, borderHeader, ruleStyle, vSepStyle, rowSepStyle, boxRadius, radius, padOuter, lineHeight } = m;
+  const { prefs, widthPx, fontStack, fontWeight, sizes, is58, borderThick, borderHeader, ruleStyle, vSepStyle, rowSepStyle, boxRadius, padOuter, lineHeight, pageFrameCss } = m;
 
   const cur = invoice.currency || settings.defaultCurrency || 'YER';
+  const curLabel = String(prefs.labelCurrency || cur).trim() || cur;
   const a = invoice.audit || {};
   const st = getStatusInfo(invoice);
   const items = Array.isArray(invoice.items) ? invoice.items : [];
   const lineResults = Array.isArray(a.lineResults) ? a.lineResults : [];
+  const totalQtyClean = Math.round(items.reduce((s, it) => s + Math.max(0, Number(it.qty) || 0), 0) * 1000) / 1000;
   const issues = (a.issues || []).filter(
     (i) => i.severity === 'danger' || i.type === 'price_spike' || i.severity === 'warn'
   );
 
-  const formatNumOnly = (val) => formatMoneyPlain(val, cur).replace(/\s+\S+$/, '');
   const discountVal = Number(invoice.discount) || 0;
-  const discountText =
-    discountVal > 0 ? `- ${formatMoneyPlain(discountVal, cur)}` : '0.00';
+  const discountText = discountVal > 0 ? `- ${formatNumberCommas(discountVal)} ${curLabel}` : '0.00';
 
   const kvRow = (label, valueHtml, { extraStyle = '', valueDir = '', wrap = false } = {}) => `
     <tr>
-      <td align="right" style="text-align:right;vertical-align:top;white-space:nowrap;padding:${is58 ? 3 : 5}px ${m.padCellX}px ${is58 ? 3 : 5}px ${is58 ? 5 : 8}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};${extraStyle}">${label}</td>
-      <td align="left" ${valueDir ? `dir="${valueDir}"` : ''} style="text-align:left;vertical-align:top;padding:${is58 ? 3 : 5}px ${m.padCellX}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};${wrap ? 'overflow-wrap:anywhere;' : 'white-space:nowrap;'}${extraStyle}">${valueHtml}</td>
+      <td align="right" style="text-align:right;vertical-align:top;white-space:nowrap;padding:${is58 ? 3 : 5}px ${m.padCellX}px ${is58 ? 5 : 8}px ${is58 ? 5 : 8}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};${extraStyle}">${label}</td>
+      <td align="left" ${valueDir ? `dir="${valueDir}"` : ''} style="text-align:left;vertical-align:top;padding:${is58 ? 3 : 5}px ${m.padCellX}px ${is58 ? 5 : 8}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};${wrap ? 'overflow-wrap:anywhere;' : 'white-space:nowrap;'}${extraStyle}">${valueHtml}</td>
     </tr>
   `;
 
@@ -248,14 +451,14 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
                 ${flag ? `<div style="font-size:${sizes.itemFlag}px;line-height:1.3;padding-top:2px;">${escapeHtml(separateNumbersAndArabic(flag))}</div>` : ''}
               </td>
               <td style="${tdBase}${vSepStyle}text-align:center;overflow-wrap:anywhere;">${escapeHtml(unitText)}</td>
-              <td style="${tdBase}${vSepStyle}text-align:center;white-space:nowrap;">${Number(it.qty) || 0}</td>
-              <td style="${tdBase}${vSepStyle}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumOnly(it.unitPrice))}</td>
-              <td style="${tdBase}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumOnly(lineTotal))}</td>
+              <td style="${tdBase}${vSepStyle}text-align:center;white-space:nowrap;">${escapeHtml(formatNumberCommas(Number(it.qty) || 0))}</td>
+              <td style="${tdBase}${vSepStyle}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumberCommas(it.unitPrice))}</td>
+              <td style="${tdBase}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumberCommas(lineTotal))}</td>
             </tr>
           `;
         })
         .join('')
-    : `<tr class="th-item-row"><td colspan="5" style="text-align:center;padding:${m.padCellY}px 4px;font-size:${sizes.table}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">لا توجد بنود تفصيلية</td></tr>`;
+    : `<tr class="th-item-row"><td colspan="5" style="text-align:center;padding:${m.padCellY}px 4px ${m.padCellBottom}px;font-size:${sizes.table}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">لا توجد بنود تفصيلية</td></tr>`;
 
   const alertsBlock =
     issues.length > 0
@@ -273,30 +476,28 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
       : '';
 
   const supplierLabel = separateNumbersAndArabic(invoice.supplierName || 'غير محدد');
-  const outerBorder = radius > 0 ? `border:1.5px ${ruleStyle} #000000;border-radius:${radius}px;` : '';
+  const auditTitle = String(prefs.labelAuditTitle || 'سند تدقيق فاتورة مشتريات').trim();
+
+  const metaHtml = buildMetaSectionHtml({
+    rightLines: [`المورد: ${escapeHtml(supplierLabel)}`],
+    leftLines: [
+      `رقم <span dir="ltr" style="display:inline-block;">${escapeHtml(invoice.invoiceNumber || 'بدون رقم')}</span>`,
+      `التاريخ : <span style="display:inline-block;">${escapeHtml(separateNumbersAndArabic(formatCommercialDate(invoice.date)))}</span>`,
+    ],
+    m,
+  });
 
   return `
     <div
-      class="thermal-receipt th-tpl-${prefs.templateStyle} th-brd-${prefs.borderStyle}"
+      class="thermal-receipt th-tpl-${prefs.templateStyle} th-cell-${prefs.cellShape} th-frame-${prefs.pageFrame} th-layout-${prefs.docLayout} th-hdr-model-${prefs.headerModel}"
       dir="rtl"
       lang="ar"
-      style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;${outerBorder}"
+      style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;${pageFrameCss}"
     >
-      <!-- 1. Header & Logo -->
-      ${buildReceiptHeaderHtml({ docTitle: 'سند تدقيق فاتورة مشتريات', m })}
+      ${buildHeaderBlockHtml(m)}
+      ${buildDocTitleBarHtml(auditTitle, m)}
+      ${metaHtml}
 
-      <!-- 2. Invoice Metadata (2-column Grid) -->
-      <div
-        class="th-meta-grid"
-        style="display:grid;grid-template-columns:1.25fr 0.75fr;gap:${is58 ? 4 : 6}px ${is58 ? 6 : 10}px;padding:${m.padMetaY}px ${m.padMetaX}px;font-size:${sizes.meta}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};box-sizing:border-box;"
-      >
-        <div style="text-align:right;overflow-wrap:anywhere;">المورد: ${escapeHtml(supplierLabel)}</div>
-        ${prefs.showDate ? `<div style="text-align:left;white-space:nowrap;">التاريخ: <span dir="ltr">${escapeHtml(invoice.date || '—')}</span></div>` : `<div style="text-align:left;white-space:nowrap;">العملة: ${escapeHtml(cur)}</div>`}
-        <div style="text-align:right;overflow-wrap:anywhere;">رقم الفاتورة: <span dir="ltr">${escapeHtml(invoice.invoiceNumber || 'بدون رقم')}</span></div>
-        ${prefs.showDate ? `<div style="text-align:left;white-space:nowrap;">العملة: ${escapeHtml(cur)}</div>` : '<div></div>'}
-      </div>
-
-      <!-- 3. 5-Column Bordered Items Table -->
       ${wrapReceiptTable(
         `
         <colgroup>
@@ -320,19 +521,19 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
         m
       )}
 
-      <!-- 4. Totals & Audit Summary -->
       <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;margin-top:4px;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.totals}px;">
         <tbody>
-          ${kvRow('الإجمالي الفرعي:', escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur)), { extraStyle: `font-size:${sizes.totals}px;` })}
+          ${prefs.showTotalQty ? kvRow('إجمالي الكمية:', escapeHtml(formatNumberCommas(totalQtyClean)), { extraStyle: `font-size:${sizes.totals}px;` }) : ''}
+          ${kvRow('الإجمالي الفرعي:', `${escapeHtml(formatNumberCommas(a.computedSubtotal ?? invoice.statedTotal))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.totals}px;` })}
           ${kvRow('الخصم:', escapeHtml(discountText), { extraStyle: `font-size:${sizes.totals}px;` })}
-          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${invoice.taxRate}%):`, escapeHtml(formatMoneyPlain(a.computedTax, cur)), { extraStyle: `font-size:${sizes.totals}px;` }) : ''}
+          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${invoice.taxRate}%):`, `${escapeHtml(formatNumberCommas(a.computedTax))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.totals}px;` }) : ''}
           ${solidRuleRow}
-          ${kvRow('الإجمالي النهائي:', escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur)), { extraStyle: `font-size:${sizes.grandTotal}px;` })}
+          ${kvRow('الإجمالي النهائي:', `${escapeHtml(formatNumberCommas(a.computedTotal ?? invoice.statedTotal))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.grandTotal}px;` })}
           ${
             Math.abs(a.totalDiff || 0) > 0.01
               ? `
-            ${kvRow('المسجل بالفاتورة:', escapeHtml(formatMoneyPlain(invoice.statedTotal, cur)), { extraStyle: `font-size:${sizes.auditDiff}px;` })}
-            ${kvRow('الفرق المكتشف:', `${escapeHtml(formatMoneyPlain(Math.abs(a.totalDiff), cur))} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}`, { extraStyle: `font-size:${sizes.auditDiff}px;` })}
+            ${kvRow('المسجل بالفاتورة:', `${escapeHtml(formatNumberCommas(invoice.statedTotal))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.auditDiff}px;` })}
+            ${kvRow('الفرق المكتشف:', `${escapeHtml(formatNumberCommas(Math.abs(a.totalDiff)))} ${escapeHtml(curLabel)} ${a.totalDiff > 0 ? '(زيادة)' : '(نقص)'}`, { extraStyle: `font-size:${sizes.auditDiff}px;` })}
           `
               : ''
           }
@@ -341,55 +542,22 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
 
       <div
         class="th-status-box"
-        style="text-align:center;border:${borderHeader}px ${ruleStyle} #000000;border-radius:${boxRadius}px;padding:${is58 ? 6 : 8}px 6px ${is58 ? 8 : 11}px;margin:${is58 ? 6 : 8}px 0 4px;font-size:${sizes.status}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};page-break-inside:avoid;break-inside:avoid;"
+        style="text-align:center;border:${borderHeader}px ${ruleStyle} #000000;border-radius:${boxRadius}px;padding:${is58 ? 6 : 8}px 6px ${is58 ? 10 : 13}px;margin:${is58 ? 6 : 8}px 0 4px;font-size:${sizes.status}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};page-break-inside:avoid;break-inside:avoid;"
       >
         حالة التدقيق: ${escapeHtml(st.short)} (${a.score ?? 100}/100)
       </div>
 
+      ${buildItemsStatementHtml(items, m)}
       ${alertsBlock}
       ${buildReceiptSignatureHtml(m)}
-      ${buildReceiptFooterHtml({ m, extraLine: 'مدقق فواتير تموينات التعاون' })}
+      ${buildReceiptFooterHtml({ m, extraLine: 'مدقق فواتير تموينات التعاون', closingRule: true })}
     </div>
   `;
 }
 
-const ARABIC_WEEKDAYS = [
-  'الأحد',
-  'الاثنين',
-  'الثلاثاء',
-  'الأربعاء',
-  'الخميس',
-  'الجمعة',
-  'السبت',
-];
-
-function formatCommercialDate(isoDate) {
-  const raw = String(isoDate || '').trim();
-  const match = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (!match) return raw || '—';
-  const y = Number(match[1]);
-  const mo = Number(match[2]);
-  const d = Number(match[3]);
-  const dt = new Date(Date.UTC(y, mo - 1, d));
-  const dayName = Number.isNaN(dt.getTime()) ? '' : ARABIC_WEEKDAYS[dt.getUTCDay()];
-  const slashDate = `${y}/${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`;
-  return dayName ? `${dayName} ${slashDate}` : slashDate;
-}
-
-function formatNumberCommas(val) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return '0';
-  const rounded = Math.round(n * 100) / 100;
-  const hasDecimals = Math.abs(rounded - Math.round(rounded)) > 0.001;
-  return rounded.toLocaleString('en-US', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: hasDecimals ? 2 : 0,
-  });
-}
-
 /**
- * Official Commercial Thermal Sales Receipt (80mm / 576px default, adapts to 58mm / A4 & Print Designer settings).
- * Pure black-and-white 1-bit Monochrome ready, preserving separateNumbersAndArabic Regex.
+ * Official Commercial Thermal Sales Receipt (576px / 80mm default)
+ * Fully connected to all «تصميم المستندات والمعاينة» settings + offline Arabic Tafqeet.
  */
 export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null) {
   const m = getThermalMetrics(prefsOverride || getThermalSettings());
@@ -400,14 +568,13 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
     fontWeight,
     sizes,
     is58,
-    isRounded,
     borderThick,
     borderHeader,
     ruleStyle,
     padOuter,
     lineHeight,
-    logoMaxPx,
-    headerPadBottom,
+    pageFrameCss,
+    radius,
   } = m;
 
   const items = Array.isArray(sale.items) ? sale.items : [];
@@ -424,68 +591,32 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
       ? Number(sale.total) || 0
       : Math.max(0, subtotalVal - discountVal);
 
+  const curLabel = String(prefs.labelCurrency || 'ر.ي').trim() || 'ر.ي';
+  const balLabel = String(prefs.labelBalance || 'الرصيد عليكم').trim() || 'الرصيد عليكم';
   const isCredit = sale.paymentType === 'credit' || sale.paymentType === 'آجل';
-  const invoiceTypeTitle = isCredit ? 'فاتورة بيع آجل' : 'فاتورة بيع نقد';
+  const invoiceTypeTitle = isCredit
+    ? String(prefs.labelCreditTitle || 'فاتورة بيع آجل').trim()
+    : String(prefs.labelCashTitle || 'فاتورة بيع نقد').trim();
 
   const rawCustomer = String(sale.customerName || '').trim();
   const isCashCustomer = !rawCustomer || rawCustomer === 'عميل نقدي';
+  const custPrefix = String(prefs.labelCustomerPrefix ?? 'السيد /').trim();
+  const custSuffix = String(prefs.labelCustomerSuffix ?? 'المحترم').trim();
   const customerDisplay = isCashCustomer
     ? 'عميل نقدي'
-    : `السيد / ${separateNumbersAndArabic(rawCustomer)} المحترم`;
+    : [custPrefix, separateNumbersAndArabic(rawCustomer), custSuffix].filter(Boolean).join(' ');
 
   const prevBalanceVal = Math.max(0, Number(sale.previousBalance) || 0);
-  const hasPrevBalance = prevBalanceVal > 0;
-  const balanceDueVal = hasPrevBalance
+  const showBalanceBox = prefs.showBalanceInReceipt && prevBalanceVal > 0;
+  const balanceDueVal = showBalanceBox
     ? isCredit
       ? Math.round((prevBalanceVal + totalVal) * 100) / 100
       : Math.round(prevBalanceVal * 100) / 100
     : 0;
 
-  const cardRadius = isRounded ? (is58 ? 8 : 12) : 0;
   const boxBorder = `${borderHeader}px ${ruleStyle} #000000`;
-
-  // Header contact single-line assembly (honors showAddress / showPhones toggles)
-  const addressText = prefs.showAddress ? String(prefs.address || '').trim() : '';
-  const phonesText = prefs.showPhones ? String(prefs.phones || '').trim() : '';
-  const contactParts = [];
-  if (addressText) {
-    contactParts.push(`<span>العنوان: ${escapeHtml(separateNumbersAndArabic(addressText))}</span>`);
-  }
-  if (phonesText) {
-    contactParts.push(`<span>هاتف: <span dir="ltr" style="display:inline-block;">${escapeHtml(phonesText)}</span></span>`);
-  }
-  const contactLineHtml = contactParts.length
-    ? `<div class="th-address" style="font-size:${Math.max(11, sizes.meta - 1)}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};padding-top:3px;">${contactParts.join(' &nbsp; ')}</div>`
-    : '';
-
-  const shopNameText = String(prefs.shopName || '').trim();
-  const logoImgHtml = prefs.logoBase64
-    ? `<img src="${prefs.logoBase64}" alt="شعار المحل" class="th-logo" style="display:block;max-width:${logoMaxPx}px;max-height:${Math.round(logoMaxPx * 0.72)}px;width:auto;height:auto;object-fit:contain;filter:grayscale(1) contrast(2.2);background:#ffffff;margin:${prefs.logoPosition === 'side' ? '0' : '0 auto 5px'};" />`
-    : '';
-
-  const headerTopLines = `
-    ${prefs.showShopName && shopNameText ? `<div class="th-brand" style="font-size:${sizes.brand}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">${escapeHtml(separateNumbersAndArabic(shopNameText))}</div>` : ''}
-    ${contactLineHtml}
-  `;
-
-  const headerHtml =
-    logoImgHtml && prefs.logoPosition === 'side'
-      ? `
-        <div class="th-header th-header-side" style="display:flex;align-items:center;justify-content:space-between;gap:${is58 ? 6 : 12}px;padding:${is58 ? 4 : 6}px 4px ${Math.max(10, headerPadBottom + 4)}px;border-bottom:${borderThick}px ${ruleStyle} #000000;text-align:right;">
-          <div style="flex:1;min-width:0;text-align:center;">${headerTopLines}</div>
-          <div style="flex-shrink:0;display:flex;align-items:center;justify-content:center;">${logoImgHtml}</div>
-        </div>
-      `
-      : `
-        <div class="th-header th-header-top" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${Math.max(10, headerPadBottom + 4)}px;border-bottom:${borderThick}px ${ruleStyle} #000000;">
-          ${logoImgHtml}
-          ${headerTopLines}
-        </div>
-      `;
-
-  // Clean horizontal-only table rows (no cluttered vertical borders!)
   const thBase =
-    `border-top:${borderThick}px ${ruleStyle} #000000;border-bottom:${borderThick}px ${ruleStyle} #000000;padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom + 4}px;font-size:${sizes.table}px;line-height:${Math.max(1.2, lineHeight - 0.05)};color:#000000;font-weight:${fontWeight};vertical-align:middle;white-space:nowrap;`;
+    `border-top:${borderThick}px ${ruleStyle} #000000;border-bottom:${borderThick}px ${ruleStyle} #000000;padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom}px;font-size:${sizes.table}px;line-height:${Math.max(1.2, lineHeight - 0.05)};color:#000000;font-weight:${fontWeight};vertical-align:middle;white-space:nowrap;`;
 
   const rowsHtml = items.length
     ? items
@@ -498,8 +629,8 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
           const isLast = idx === items.length - 1;
           const rowBorder = isLast
             ? `border-bottom:${borderThick}px ${ruleStyle} #000000;`
-            : `border-bottom:${prefs.templateStyle === 'dashed' ? '1px dashed #000000' : '1px solid #000000'};`;
-          const tdBase = `padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom + 4}px;vertical-align:middle;color:#000000;font-weight:${fontWeight};font-size:${sizes.table}px;line-height:${lineHeight};${rowBorder}`;
+            : `border-bottom:${prefs.templateStyle === 'receipt' ? '1px dashed #000000' : '1px solid #000000'};`;
+          const tdBase = `padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom}px;vertical-align:middle;color:#000000;font-weight:${fontWeight};font-size:${sizes.table}px;line-height:${lineHeight};${rowBorder}`;
 
           return `
             <tr class="th-item-row" style="page-break-inside:avoid;break-inside:avoid;">
@@ -512,51 +643,32 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
           `;
         })
         .join('')
-    : `<tr class="th-item-row"><td colspan="5" style="text-align:center;padding:${m.padCellY}px 4px ${m.padCellBottom + 4}px;border-bottom:${borderThick}px ${ruleStyle} #000000;font-size:${sizes.table}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">لا توجد أصناف</td></tr>`;
+    : `<tr class="th-item-row"><td colspan="5" style="text-align:center;padding:${m.padCellY}px 4px ${m.padCellBottom}px;border-bottom:${borderThick}px ${ruleStyle} #000000;font-size:${sizes.table}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">لا توجد أصناف</td></tr>`;
 
   const formattedDate = formatCommercialDate(sale.date);
   const totalTafqeet = separateNumbersAndArabic(tafqeetYemeni(totalVal));
-  const balanceTafqeet = hasPrevBalance ? separateNumbersAndArabic(tafqeetYemeni(balanceDueVal)) : '';
+  const balanceTafqeet = showBalanceBox ? separateNumbersAndArabic(tafqeetYemeni(balanceDueVal)) : '';
 
-  const footerNoteText = String(prefs.footerNote || '').trim();
-  const timeStamp = prefs.showTime
-    ? new Date().toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit' })
-    : '';
+  const metaHtml = buildMetaSectionHtml({
+    rightLines: [escapeHtml(customerDisplay)],
+    leftLines: [
+      `رقم <span dir="ltr" style="display:inline-block;">${escapeHtml(sale.invoiceNumber || '—')}</span>`,
+      `التاريخ : <span style="display:inline-block;">${escapeHtml(separateNumbersAndArabic(formattedDate))}</span>`,
+    ],
+    m,
+  });
 
   return `
     <div
-      class="thermal-receipt thermal-sales-receipt th-tpl-${prefs.templateStyle} th-brd-${prefs.borderStyle}"
+      class="thermal-receipt thermal-sales-receipt th-tpl-${prefs.templateStyle} th-cell-${prefs.cellShape} th-frame-${prefs.pageFrame} th-layout-${prefs.docLayout} th-hdr-model-${prefs.headerModel}"
       dir="rtl"
       lang="ar"
-      style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;"
+      style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;${pageFrameCss}"
     >
-      <!-- 1. Commercial Top Header -->
-      ${headerHtml}
-      <div class="th-sub" style="text-align:center;font-size:${sizes.title}px;line-height:${Math.max(1.25, lineHeight)};color:#000000;font-weight:${fontWeight};padding:${is58 ? 4 : 5}px 4px ${is58 ? 10 : 14}px;border-bottom:${borderThick}px ${ruleStyle} #000000;">
-        ${escapeHtml(invoiceTypeTitle)}
-      </div>
+      ${buildHeaderBlockHtml(m)}
+      ${buildDocTitleBarHtml(invoiceTypeTitle, m)}
+      ${metaHtml}
 
-      <!-- 2. Two Side-by-Side Rounded Boxes (Customer | Invoice# & Arabic Date) -->
-      <div
-        class="th-dual-boxes"
-        style="display:grid;grid-template-columns:1.2fr 1fr;gap:${is58 ? 5 : 8}px;margin:${is58 ? 6 : 10}px 0;box-sizing:border-box;"
-      >
-        <div
-          class="th-customer-box"
-          style="border:${boxBorder};border-radius:${cardRadius}px;padding:${is58 ? 6 : 8}px ${is58 ? 8 : 12}px ${is58 ? 10 : 14}px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:${sizes.meta}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;overflow-wrap:anywhere;box-sizing:border-box;"
-        >
-          ${escapeHtml(customerDisplay)}
-        </div>
-        <div
-          class="th-invmeta-box"
-          style="border:${boxBorder};border-radius:${cardRadius}px;padding:${is58 ? 6 : 7}px ${is58 ? 7 : 11}px ${is58 ? 10 : 14}px;display:flex;flex-direction:column;justify-content:center;gap:4px;text-align:right;font-size:${Math.max(10, sizes.meta - 1)}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;box-sizing:border-box;"
-        >
-          <div style="white-space:nowrap;">رقم <span dir="ltr" style="display:inline-block;">${escapeHtml(sale.invoiceNumber || '—')}</span></div>
-          ${prefs.showDate ? `<div style="overflow-wrap:anywhere;">التاريخ : <span style="display:inline-block;">${escapeHtml(separateNumbersAndArabic(formattedDate))}</span></div>` : ''}
-        </div>
-      </div>
-
-      <!-- 3. 5-Column Clean Horizontal-Only Table -->
       <table
         class="th-table"
         style="table-layout:fixed;width:100%;border-collapse:collapse;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.table}px;box-sizing:border-box;"
@@ -580,13 +692,12 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
         <tbody>${rowsHtml}</tbody>
       </table>
 
-      <!-- 4. Totals Row (Single Line: Qty right | Total flush left) -->
       ${
         discountVal > 0
           ? `<table style="width:100%;border-collapse:collapse;margin-top:4px;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${Math.max(11, sizes.totals - 2)}px;">
               <tr>
-                <td align="right" style="text-align:right;padding:4px 4px 2px;white-space:nowrap;">المجموع: ${escapeHtml(formatNumberCommas(subtotalVal))} ر.ي</td>
-                <td align="left" style="text-align:left;padding:4px 4px 2px;white-space:nowrap;">الخصم: - ${escapeHtml(formatNumberCommas(discountVal))} ر.ي</td>
+                <td align="right" style="text-align:right;padding:4px 4px 2px;white-space:nowrap;">المجموع: ${escapeHtml(formatNumberCommas(subtotalVal))} ${escapeHtml(curLabel)}</td>
+                <td align="left" style="text-align:left;padding:4px 4px 2px;white-space:nowrap;">الخصم: - ${escapeHtml(formatNumberCommas(discountVal))} ${escapeHtml(curLabel)}</td>
               </tr>
             </table>`
           : ''
@@ -596,41 +707,34 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
         style="width:100%;border-collapse:collapse;margin-top:2px;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.grandTotal}px;page-break-inside:avoid;break-inside:avoid;"
       >
         <tr>
-          <td align="right" style="text-align:right;padding:${is58 ? 6 : 8}px 4px ${is58 ? 8 : 11}px;white-space:nowrap;line-height:${lineHeight};">الكمية ${escapeHtml(formatNumberCommas(totalQtyClean))}</td>
-          <td align="left" style="text-align:left;padding:${is58 ? 6 : 8}px 4px ${is58 ? 8 : 11}px;white-space:nowrap;line-height:${lineHeight};">الإجمالي ${escapeHtml(formatNumberCommas(totalVal))} ر.ي</td>
+          <td align="right" style="text-align:right;padding:${is58 ? 6 : 8}px 4px ${is58 ? 8 : 11}px;white-space:nowrap;line-height:${lineHeight};">${prefs.showTotalQty ? `الكمية ${escapeHtml(formatNumberCommas(totalQtyClean))}` : ''}</td>
+          <td align="left" style="text-align:left;padding:${is58 ? 6 : 8}px 4px ${is58 ? 8 : 11}px;white-space:nowrap;line-height:${lineHeight};">الإجمالي ${escapeHtml(formatNumberCommas(totalVal))} ${escapeHtml(curLabel)}</td>
         </tr>
       </table>
 
-      <!-- 5. Tafqeet Box (Rounded Rectangle) -->
       <div
         class="th-tafqeet-box"
-        style="border:${boxBorder};border-radius:${cardRadius}px;padding:${is58 ? 6 : 8}px ${is58 ? 10 : 14}px ${is58 ? 11 : 15}px;margin:${is58 ? 5 : 7}px 0;text-align:center;font-size:${Math.max(11, sizes.totals - 1)}px;font-weight:${fontWeight};line-height:${lineHeight};color:#000000;box-sizing:border-box;overflow-wrap:anywhere;page-break-inside:avoid;break-inside:avoid;"
+        style="border:${boxBorder};border-radius:${radius}px;padding:${is58 ? 6 : 8}px ${is58 ? 10 : 14}px ${is58 ? 11 : 15}px;margin:${is58 ? 5 : 7}px 0;text-align:center;font-size:${Math.max(11, sizes.totals - 1)}px;font-weight:${fontWeight};line-height:${lineHeight};color:#000000;box-sizing:border-box;overflow-wrap:anywhere;page-break-inside:avoid;break-inside:avoid;"
       >
         ${escapeHtml(totalTafqeet)}
       </div>
 
-      <!-- 6. Optional Previous Balance Box -->
       ${
-        hasPrevBalance
+        showBalanceBox
           ? `
         <div
           class="th-balance-box"
-          style="border:${borderThick}px ${ruleStyle} #000000;border-radius:${cardRadius}px;padding:${is58 ? 6 : 8}px ${is58 ? 10 : 16}px ${is58 ? 11 : 15}px;margin:${is58 ? 5 : 7}px 0;text-align:center;font-size:${Math.max(11, sizes.totals - 1)}px;font-weight:${fontWeight};line-height:${lineHeight};color:#000000;box-sizing:border-box;overflow-wrap:anywhere;page-break-inside:avoid;break-inside:avoid;"
+          style="border:${borderThick}px ${ruleStyle} #000000;border-radius:${radius}px;padding:${is58 ? 6 : 8}px ${is58 ? 10 : 16}px ${is58 ? 11 : 15}px;margin:${is58 ? 5 : 7}px 0;text-align:center;font-size:${Math.max(11, sizes.totals - 1)}px;font-weight:${fontWeight};line-height:${lineHeight};color:#000000;box-sizing:border-box;overflow-wrap:anywhere;page-break-inside:avoid;break-inside:avoid;"
         >
-          <div>الرصيد عليكم ${escapeHtml(formatNumberCommas(balanceDueVal))} ر.ي</div>
+          <div>${escapeHtml(balLabel)} ${escapeHtml(formatNumberCommas(balanceDueVal))} ${escapeHtml(curLabel)}</div>
           <div style="font-size:${Math.max(10, sizes.meta - 1)}px;padding-top:2px;">(${escapeHtml(balanceTafqeet)})</div>
         </div>`
           : ''
       }
 
+      ${buildItemsStatementHtml(items, m)}
       ${buildReceiptSignatureHtml(m)}
-
-      <!-- 7. Commercial Footer Policy + Closing Rule -->
-      <div class="th-footer" style="text-align:center;font-size:${Math.max(11, sizes.footer)}px;color:#000000;font-weight:${fontWeight};line-height:${Math.max(1.35, lineHeight)};padding:${is58 ? 6 : 8}px 6px ${is58 ? 8 : 12}px;">
-        ${footerNoteText ? `<div class="th-footer-note">${escapeHtml(separateNumbersAndArabic(footerNoteText))}</div>` : ''}
-        ${timeStamp ? `<div class="th-footer-stamp" style="font-size:${Math.max(10, sizes.footer - 2)}px;padding-top:3px;">${escapeHtml(timeStamp)}</div>` : ''}
-      </div>
-      <div style="border-top:${borderThick}px ${ruleStyle} #000000;margin:2px 0 ${is58 ? 4 : 6}px;width:100%;height:0;"></div>
+      ${buildReceiptFooterHtml({ m, closingRule: true })}
     </div>
   `;
 }
@@ -674,19 +778,23 @@ export async function renderThermalReceiptCanvas(
   { threshold = 190, thermalSettings = null, htmlBuilder = null } = {}
 ) {
   const m = getThermalMetrics(thermalSettings || getThermalSettings());
-  const { widthPx, fontFamily, fontWeight, sizes } = m;
+  const { widthPx, bodyFontMeta, headerFontMeta, fontWeight, headerFontWeight, sizes } = m;
   const builder = typeof htmlBuilder === 'function' ? htmlBuilder : buildThermalReceiptHtml;
 
-  if (document.fonts?.load && (fontFamily === 'Cairo' || fontFamily === 'Tajawal')) {
+  if (document.fonts?.load) {
     try {
-      await Promise.all([
-        document.fonts.load(`${fontWeight} ${sizes.title}px "${fontFamily}"`),
-        document.fonts.load(`${fontWeight} ${sizes.brand}px "${fontFamily}"`),
-        document.fonts.load(`${fontWeight} ${sizes.table}px "${fontFamily}"`),
-      ]);
+      const fams = new Set([bodyFontMeta.familyName, headerFontMeta.familyName]);
+      const loads = [];
+      for (const fam of fams) {
+        if (!fam) continue;
+        loads.push(document.fonts.load(`${fontWeight} ${sizes.table}px "${fam}"`));
+        loads.push(document.fonts.load(`${headerFontWeight} ${sizes.brand}px "${fam}"`));
+        loads.push(document.fonts.load(`${headerFontWeight} ${sizes.title}px "${fam}"`));
+      }
+      await Promise.all(loads);
       await document.fonts.ready;
     } catch {
-      // fallback gracefully to Tahoma / Arial offline
+      // fallback gracefully to system Arabic fonts offline
     }
   }
 

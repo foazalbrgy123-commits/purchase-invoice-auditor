@@ -4257,3 +4257,117 @@ body.cashier-kb-open #cashier-root {
     max-height: 290px;
   }
 }
+
+/* ===== Document Designer Extensions («تصميم المستندات والمعاينة») ===== */
+.pd-has-fixed-bar {
+  padding-bottom: 88px;
+}
+
+.pd-preview-stage.is-pdf-mode {
+  background: #e5e7eb;
+  padding: 14px 12px;
+}
+
+:root[data-theme='dark'] .pd-preview-stage.is-pdf-mode {
+  background: #1f2937;
+}
+
+.pd-preview-stage.is-pdf-mode .pd-preview-canvas-wrap {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  border: 1px solid #9ca3af;
+}
+
+.pd-tabs-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.pd-tabs-row .seg-btn {
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 6px 6px;
+  white-space: nowrap;
+}
+
+.pd-mode-switch {
+  flex-shrink: 0;
+  width: 108px;
+}
+
+.pd-chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pd-chips-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pd-chip {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-strong, var(--border));
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+
+.pd-chip.active {
+  background: var(--brand, #0b6e4f);
+  border-color: var(--brand, #0b6e4f);
+  color: #ffffff;
+}
+
+.pd-chip:active {
+  transform: scale(0.97);
+}
+
+.pd-toggle-row {
+  padding-block: 4px;
+}
+
+.pd-fixed-bottom-bar {
+  position: fixed;
+  inset-block-end: 0;
+  inset-inline: 0;
+  z-index: 45;
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid var(--border-strong, var(--border));
+  padding: 8px 12px calc(10px + var(--safe-bottom));
+  display: grid;
+  grid-template-columns: 0.9fr 1.5fr 0.7fr;
+  gap: 7px;
+  box-shadow: 0 -6px 22px rgba(0, 0, 0, 0.1);
+}
+
+.pd-fixed-bottom-bar .btn {
+  min-height: 44px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding-inline: 8px;
+  white-space: nowrap;
+  gap: 5px;
+}
+
+.pd-fixed-bottom-bar .btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+@media (min-width: 960px) {
+  .pd-fixed-bottom-bar {
+    inset-inline-start: var(--rail-w);
+  }
+}

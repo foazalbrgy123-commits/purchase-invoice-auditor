@@ -1,6 +1,6 @@
 // Settings View — AI configuration, Audit rules, Thermal Print Settings, Instant PWA updates, Install Android App, & Local Storage Manager
 import { icon } from '../core/icons.js';
-import { getThermalSettings } from '../core/thermalSettings.js';
+import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
 import { CURRENCIES, escapeHtml, formatBytes } from '../core/utils.js';
 import { openThermalPreviewModal, showToast } from './modals.js';
@@ -16,6 +16,21 @@ export function renderSettingsView({
   onClearAll,
 }) {
   const thermalPrefs = getThermalSettings();
+  const bodyFontLabel = getDocFontMeta(thermalPrefs.bodyFont).label;
+  const tplLabel =
+    thermalPrefs.templateStyle === 'compact'
+      ? 'مضغوط'
+      : thermalPrefs.templateStyle === 'receipt'
+        ? 'إيصال'
+        : 'كلاسيكي';
+  const layoutLabels = {
+    classic: 'كلاسيكي',
+    cards: 'بطاقات',
+    bar: 'شريط',
+    formal: 'رسمي',
+    'two-col': 'عمودان',
+    simple: 'بسيط',
+  };
 
   const usagePct =
     storageStats.quotaBytes > 0
@@ -101,24 +116,24 @@ export function renderSettingsView({
         </div>
       </section>
 
-      <!-- Print Design & Thermal Settings Entry Card -->
+      <!-- Document Design & Preview Entry Card -->
       <section class="card stack-sm" id="thermal-settings-card">
         <div class="row-between">
-          <h3 class="section-title">${icon('printer')} تصميم وإعدادات الطباعة</h3>
-          <span class="badge badge-neutral" id="th-settings-badge" dir="ltr">${thermalPrefs.paperSize === 'a4' ? 'A4' : `${thermalPrefs.paperSize}mm`} • ${thermalPrefs.fontSize}px</span>
+          <h3 class="section-title">${icon('printer')} تصميم المستندات والمعاينة</h3>
+          <span class="badge badge-neutral" id="th-settings-badge" dir="ltr">${thermalPrefs.paperSize === 'a4' ? 'A4' : `${thermalPrefs.paperSize}mm`} • ${escapeHtml(bodyFontLabel)}</span>
         </div>
         <p class="text-xs text-muted" style="margin:0;">
-          معاينة حية مثبتة لـ <strong>فاتورة المبيعات</strong> و<strong>سند مدقق المشتريات</strong>: مقاس الورق، قالب البكرة، شعار المحل، العنوان، الخطوط، التوقيع والتذييل.
+          تحكم كامل بقالب البكرة، شكل الخلايا، التخطيط، إطار الصفحة، الشعار، الخطوط الـ 9، عرض البيانات، الكلمات الدلالية والتواقيع لـ <strong>فاتورة المبيعات</strong> و<strong>سند مدقق المشتريات</strong>.
         </p>
         <div class="card-subtle row-between text-xs" style="gap:8px;flex-wrap:wrap;">
-          <span>القالب: <strong>${thermalPrefs.templateStyle === 'compact' ? 'مضغوط' : thermalPrefs.templateStyle === 'dashed' ? 'خطوط متقطعة' : 'كلاسيكي'}</strong></span>
-          <span>الحواف: <strong>${thermalPrefs.borderStyle === 'rounded' ? 'ناعمة' : 'حادة'}</strong></span>
-          <span>الخط: <strong>${escapeHtml(thermalPrefs.fontFamily)} (${thermalPrefs.fontWeight})</strong></span>
+          <span>القالب: <strong>${tplLabel}</strong></span>
+          <span>التخطيط: <strong>${layoutLabels[thermalPrefs.docLayout] || 'عمودان'}</strong></span>
+          <span>الخط: <strong>${escapeHtml(bodyFontLabel)}</strong></span>
           <span>الشعار: <strong>${thermalPrefs.logoBase64 ? 'مرفوع' : 'بدون'}</strong></span>
         </div>
         <div class="form-grid-2 mt-1">
           <button type="button" class="btn btn-primary" id="btn-open-print-designer">
-            ${icon('edit')} فتح مصمم الطباعة
+            ${icon('edit')} فتح تصميم المستندات
           </button>
           <button type="button" class="btn btn-soft" id="btn-th-quick-preview">
             ${icon('eye')} معاينة سريعة

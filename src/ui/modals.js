@@ -579,7 +579,7 @@ export function openThermalPreviewModal(
     bodyHtml: `
       <div class="stack-sm">
         <div class="card-subtle text-xs text-muted" style="text-align:center;line-height:1.5;">
-          المقاس: <strong>${paperLabel}</strong> • الخط: <strong>${escapeHtml(m.fontFamily)}</strong> • الحجم: <strong>${m.prefs.fontSize}px</strong> • السماكة: <strong>${m.fontWeight}</strong><br />
+          المقاس: <strong>${paperLabel}</strong> • الخط: <strong>${escapeHtml(m.fontFamily)}</strong> • الحجم: <strong>${m.sizes.fontSize}px</strong> • السماكة: <strong>${m.fontWeight}</strong><br />
           <span class="text-xs">(العنوان: ${m.base80.title}px • التذييل: ${m.base80.footer}px${m.is58 ? ' — متناسب تلقائياً لورق 58mm' : ''})</span>
         </div>
         <div class="thermal-preview-stage" id="quick-thermal-preview-stage">

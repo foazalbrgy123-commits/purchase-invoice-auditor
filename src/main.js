@@ -213,8 +213,10 @@ function getShellHtml() {
     }
 
     ${
-      isCashier
-        ? `
+      currentTab === 'settings' && settingsView === 'print-design'
+        ? ''
+        : isCashier
+          ? `
       <nav class="bottom-nav cashier-bottom-nav" aria-label="شريط الكاشير السريع">
         <button type="button" class="nav-item ${cashierSubTab === 'new' ? 'active' : ''}" data-cashier-nav="new">
           ${icon('receipt')}
@@ -229,7 +231,7 @@ function getShellHtml() {
           <span>مدقق المشتريات</span>
         </button>
       </nav>`
-        : `
+          : `
       <nav class="bottom-nav" aria-label="شريط التنقل">
         ${navItems
           .map((item) =>
@@ -612,8 +614,12 @@ function render() {
           render();
           window.scrollTo({ top: 0, behavior: 'instant' });
         },
-        onSaved() {
-          // keep user right inside the designer after saving
+        async onSaved(nextDesign) {
+          try {
+            await updateSettings({ documentDesignSettings: nextDesign });
+          } catch {
+            // localStorage remains primary instant store
+          }
         },
       });
     } else {
