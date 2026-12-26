@@ -15,6 +15,7 @@ import {
 } from '../core/db.js';
 import { icon } from '../core/icons.js';
 import { buildSalesReceiptHtml } from '../core/printer.js';
+import { tafqeetYemeni } from '../core/tafqeet.js';
 import {
   COMMON_UNITS,
   compressInvoiceImage,
@@ -123,8 +124,9 @@ export function createEmptySaleDraft(settings = {}) {
     isEditing: false,
     createdAt: null,
     date: todayISO(),
-    customerName: 'عميل نقدي',
+    customerName: '', // optional: prints as "السيد / [الاسم] المحترم", or "عميل نقدي" if empty
     paymentType: 'cash', // 'cash' | 'credit'
+    previousBalance: '', // optional numeric field for "الرصيد السابق (اختياري)"
     currency: settings.defaultCurrency || 'YER',
     discount: 0,
     freeEntryMode: false,
@@ -250,14 +252,24 @@ function formatPurchaseHintText(hint, fallbackCur = 'YER') {
 function calcSaleTotals(draft) {
   const items = Array.isArray(draft.items) ? draft.items : [];
   let subtotal = 0;
+  let totalQty = 0;
   for (const it of items) {
     const qty = Math.max(0, toNumber(it.qty, 0));
     const price = Math.max(0, toNumber(it.unitPrice, 0));
+    if (String(it.name || '').trim()) {
+      totalQty = roundMoney(totalQty + qty, 3);
+    }
     subtotal = roundMoney(subtotal + qty * price, 2);
   }
   const discount = Math.max(0, toNumber(draft.discount, 0));
   const total = Math.max(0, roundMoney(subtotal - discount, 2));
-  return { subtotal, discount, total };
+  const previousBalance = Math.max(0, toNumber(draft.previousBalance, 0));
+  const isCredit = draft.paymentType === 'credit' || draft.paymentType === 'آجل';
+  const balanceDue =
+    previousBalance > 0
+      ? roundMoney(isCredit ? previousBalance + total : previousBalance, 2)
+      : 0;
+  return { subtotal, discount, total, totalQty, previousBalance, balanceDue, isCredit };
 }
 
 function formatSaleTime(ts) {
@@ -481,24 +493,38 @@ export function renderCashierView({
 
         <!-- Invoice Header Fields -->
         <div class="card stack-sm cashier-header-card">
+          <div class="field">
+            <label>نوع الفاتورة</label>
+            <div class="segmented cashier-pay-seg">
+              <button type="button" class="pay-cash ${saleDraft.paymentType === 'cash' ? 'active' : ''}" data-pay-type="cash">فاتورة بيع نقد</button>
+              <button type="button" class="pay-credit ${saleDraft.paymentType === 'credit' ? 'active' : ''}" data-pay-type="credit">فاتورة بيع آجل</button>
+            </div>
+          </div>
+
           <div class="form-grid-2">
             <div class="field">
-              <label for="c-customer">اسم العميل</label>
+              <label for="c-customer">اسم العميل (اختياري)</label>
               <input
                 type="text"
                 id="c-customer"
                 class="input"
-                value="${escapeHtml(saleDraft.customerName ?? 'عميل نقدي')}"
+                dir="rtl"
+                value="${escapeHtml(saleDraft.customerName ?? '')}"
                 placeholder="عميل نقدي"
                 ${NO_AUTOFILL_ATTRS}
               />
             </div>
             <div class="field">
-              <label>نوع الفاتورة</label>
-              <div class="segmented cashier-pay-seg">
-                <button type="button" class="pay-cash ${saleDraft.paymentType === 'cash' ? 'active' : ''}" data-pay-type="cash">نقد</button>
-                <button type="button" class="pay-credit ${saleDraft.paymentType === 'credit' ? 'active' : ''}" data-pay-type="credit">آجل</button>
-              </div>
+              <label for="c-prev-balance">الرصيد السابق (اختياري)</label>
+              <input
+                type="text"
+                inputmode="decimal"
+                id="c-prev-balance"
+                class="input num"
+                value="${toNumber(saleDraft.previousBalance, 0) > 0 ? escapeHtml(saleDraft.previousBalance) : ''}"
+                placeholder="0"
+                ${NO_AUTOFILL_ATTRS}
+              />
             </div>
           </div>
 
@@ -506,10 +532,8 @@ export function renderCashierView({
             <div class="field">
               <label for="c-discount">الخصم (اختياري)</label>
               <input
-                type="number"
+                type="text"
                 inputmode="decimal"
-                step="any"
-                min="0"
                 id="c-discount"
                 class="input num"
                 value="${saleDraft.discount > 0 ? escapeHtml(saleDraft.discount) : ''}"
@@ -606,8 +630,24 @@ export function renderCashierView({
           </div>
           <div class="divider"></div>
           <div class="row-between cashier-grand-row">
-            <span>الإجمالي النهائي</span>
+            <span>الإجمالي النهائي <span class="text-xs text-muted fw-normal" id="c-total-qty-badge">(الكمية: <span class="num">${totals.totalQty}</span>)</span></span>
             <strong id="c-grand-total" style="color:var(--brand);">${formatMoney(totals.total, cur)}</strong>
+          </div>
+          <div class="card-subtle text-xs" id="c-tafqeet-box" style="text-align:center;font-weight:700;padding:7px 10px;color:var(--ink);">
+            ${escapeHtml(tafqeetYemeni(totals.total))}
+          </div>
+          <div
+            class="card-subtle stack-sm text-xs"
+            id="c-balance-box"
+            style="${totals.previousBalance > 0 ? '' : 'display:none;'}border:1px solid #fdba74;background:rgba(234,88,12,0.06);padding:8px 10px;"
+          >
+            <div class="row-between">
+              <strong style="color:#c2410c;">الرصيد عليكم ${totals.isCredit ? '(السابق + الفاتورة)' : '(الرصيد السابق)'}</strong>
+              <strong id="c-balance-due" style="color:#c2410c;">${formatMoney(totals.balanceDue, cur)}</strong>
+            </div>
+            <div id="c-balance-tafqeet" style="color:var(--ink-muted);text-align:center;font-weight:600;">
+              ${totals.previousBalance > 0 ? escapeHtml(tafqeetYemeni(totals.balanceDue)) : ''}
+            </div>
           </div>
 
           <div class="cashier-save-actions mt-1">
@@ -688,7 +728,7 @@ export function renderCashierView({
                           <span class="badge ${isCredit ? 'badge-warn' : 'badge-ok'}">${isCredit ? 'آجل' : 'نقد'}</span>
                         </div>
                         <div class="text-xs text-muted mt-1">
-                          ${escapeHtml(formatSaleTime(s.updatedAt || s.createdAt))} • ${itemCount} ${itemCount === 1 ? 'صنف' : itemCount === 2 ? 'صنفان' : 'أصناف'}${Number(s.discount) > 0 ? ` • خصم: ${escapeHtml(formatMoneyPlain(s.discount, s.currency || cur))}` : ''}
+                          ${escapeHtml(formatSaleTime(s.updatedAt || s.createdAt))} • ${itemCount} ${itemCount === 1 ? 'صنف' : itemCount === 2 ? 'صنفان' : 'أصناف'}${Number(s.discount) > 0 ? ` • خصم: ${escapeHtml(formatMoneyPlain(s.discount, s.currency || cur))}` : ''}${Number(s.previousBalance) > 0 ? ` • <strong style="color:#c2410c;">الرصيد عليكم: ${escapeHtml(formatMoneyPlain(isCredit ? Number(s.previousBalance) + Number(s.total || 0) : Number(s.previousBalance), s.currency || cur))}</strong>` : ''}
                         </div>
                       </div>
                       <div class="cashier-sale-amount">
@@ -744,8 +784,25 @@ export function renderCashierView({
     const discDisp = root.querySelector('#c-discount-display');
     if (discRow) discRow.style.display = totals.discount > 0 ? '' : 'none';
     if (discDisp) discDisp.innerHTML = `- ${formatMoney(totals.discount, cur)}`;
+    const qtyBadge = root.querySelector('#c-total-qty-badge');
+    if (qtyBadge) qtyBadge.innerHTML = `(الكمية: <span class="num">${totals.totalQty}</span>)`;
     const grandEl = root.querySelector('#c-grand-total');
     if (grandEl) grandEl.innerHTML = formatMoney(totals.total, cur);
+    const tafqeetEl = root.querySelector('#c-tafqeet-box');
+    if (tafqeetEl) tafqeetEl.textContent = tafqeetYemeni(totals.total);
+
+    const balBox = root.querySelector('#c-balance-box');
+    const balEl = root.querySelector('#c-balance-due');
+    const balTaf = root.querySelector('#c-balance-tafqeet');
+    if (balBox) {
+      balBox.style.display = totals.previousBalance > 0 ? '' : 'none';
+      const labelEl = balBox.querySelector('strong');
+      if (labelEl) {
+        labelEl.textContent = `الرصيد عليكم ${totals.isCredit ? '(السابق + الفاتورة)' : '(الرصيد السابق)'}`;
+      }
+    }
+    if (balEl) balEl.innerHTML = formatMoney(totals.balanceDue, cur);
+    if (balTaf) balTaf.textContent = totals.previousBalance > 0 ? tafqeetYemeni(totals.balanceDue) : '';
   }
 
   function updateRowDom(root, idx) {
@@ -1200,6 +1257,12 @@ export function renderCashierView({
     );
     const discount = Math.max(0, toNumber(saleDraft.discount, 0));
     const total = Math.max(0, roundMoney(subtotal - discount, 2));
+    const previousBalance = Math.max(0, toNumber(saleDraft.previousBalance, 0));
+    const isCredit = saleDraft.paymentType === 'credit' || saleDraft.paymentType === 'آجل';
+    const balanceDue =
+      previousBalance > 0
+        ? roundMoney(isCredit ? previousBalance + total : previousBalance, 2)
+        : 0;
 
     return {
       id: saleDraft.id || uid('sale'),
@@ -1207,7 +1270,9 @@ export function renderCashierView({
       invoiceNumber: overrideMeta.invoiceNumber ?? (saleDraft.invoiceNumber || 'معاينة'),
       date: saleDraft.date || todayISO(),
       customerName: String(saleDraft.customerName || '').trim() || 'عميل نقدي',
-      paymentType: saleDraft.paymentType === 'credit' ? 'credit' : 'cash',
+      paymentType: isCredit ? 'credit' : 'cash',
+      previousBalance,
+      balanceDue,
       currency: cur,
       subtotal,
       discount,
@@ -1305,6 +1370,11 @@ export function renderCashierView({
           const cloned = JSON.parse(JSON.stringify(sale));
           onReplaceDraft?.({
             ...cloned,
+            customerName:
+              cloned.customerName && cloned.customerName !== 'عميل نقدي'
+                ? cloned.customerName
+                : '',
+            previousBalance: Number(cloned.previousBalance) > 0 ? cloned.previousBalance : '',
             isEditing: true,
           });
           onChangeSubTab?.('new');
@@ -1351,6 +1421,13 @@ export function renderCashierView({
     root.querySelector('#c-customer')?.addEventListener('input', (e) => {
       saleDraft.customerName = e.target.value;
     });
+    root.querySelector('#c-prev-balance')?.addEventListener('input', (e) => {
+      saleDraft.previousBalance = e.target.value;
+      updateTotalsDom(root);
+    });
+    root.querySelector('#c-prev-balance')?.addEventListener('focus', (e) => {
+      scheduleSelectAll(e.target, 20);
+    });
     root.querySelector('#c-date')?.addEventListener('change', (e) => {
       saleDraft.date = e.target.value || todayISO();
     });
@@ -1364,6 +1441,7 @@ export function renderCashierView({
         root.querySelectorAll('[data-pay-type]').forEach((b) =>
           b.classList.toggle('active', b.dataset.payType === saleDraft.paymentType)
         );
+        updateTotalsDom(root);
       });
     });
 

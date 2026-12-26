@@ -1,6 +1,7 @@
 // Thermal Receipt Printing (80mm / 58mm) & Crisp A4 RTL Arabic PDF Export Engine
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
+import { tafqeetYemeni } from './tafqeet.js';
 import { getThermalMetrics, getThermalSettings } from './thermalSettings.js';
 import { escapeHtml, formatDateArabic, formatMoneyPlain } from './utils.js';
 
@@ -352,18 +353,66 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
   `;
 }
 
+const ARABIC_WEEKDAYS = [
+  'الأحد',
+  'الاثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+  'السبت',
+];
+
+function formatCommercialDate(isoDate) {
+  const raw = String(isoDate || '').trim();
+  const match = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (!match) return raw || '—';
+  const y = Number(match[1]);
+  const mo = Number(match[2]);
+  const d = Number(match[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  const dayName = Number.isNaN(dt.getTime()) ? '' : ARABIC_WEEKDAYS[dt.getUTCDay()];
+  const slashDate = `${y}/${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`;
+  return dayName ? `${dayName} ${slashDate}` : slashDate;
+}
+
+function formatNumberCommas(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 100) / 100;
+  const hasDecimals = Math.abs(rounded - Math.round(rounded)) > 0.001;
+  return rounded.toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  });
+}
+
 /**
- * Crisp pure black-and-white thermal sales receipt template for «الكاشير السريع»
- * automatically applying ALL user preferences from «تصميم وإعدادات الطباعة»
- * (NO audit status box, NO purchase price hint!).
+ * Official Commercial Thermal Sales Receipt (80mm / 576px default, adapts to 58mm / A4 & Print Designer settings).
+ * Pure black-and-white 1-bit Monochrome ready, preserving separateNumbersAndArabic Regex.
  */
 export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null) {
   const m = getThermalMetrics(prefsOverride || getThermalSettings());
-  const { prefs, widthPx, fontStack, fontWeight, sizes, is58, borderThick, borderHeader, ruleStyle, vSepStyle, rowSepStyle, radius, padOuter, lineHeight } = m;
+  const {
+    prefs,
+    widthPx,
+    fontStack,
+    fontWeight,
+    sizes,
+    is58,
+    isRounded,
+    borderThick,
+    borderHeader,
+    ruleStyle,
+    padOuter,
+    lineHeight,
+    logoMaxPx,
+    headerPadBottom,
+  } = m;
 
-  const cur = sale.currency || settings.defaultCurrency || 'YER';
   const items = Array.isArray(sale.items) ? sale.items : [];
-  const formatNumOnly = (val) => formatMoneyPlain(val, cur).replace(/\s+\S+$/, '');
+  const totalQtyVal = items.reduce((sum, it) => sum + Math.max(0, Number(it.qty) || 0), 0);
+  const totalQtyClean = Math.round(totalQtyVal * 1000) / 1000;
 
   const subtotalVal =
     sale.subtotal !== undefined && sale.subtotal !== null
@@ -375,78 +424,143 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
       ? Number(sale.total) || 0
       : Math.max(0, subtotalVal - discountVal);
 
-  const paymentLabel = sale.paymentType === 'credit' || sale.paymentType === 'آجل' ? 'آجل' : 'نقد';
-  const customerLabel = separateNumbersAndArabic(sale.customerName || 'عميل نقدي');
+  const isCredit = sale.paymentType === 'credit' || sale.paymentType === 'آجل';
+  const invoiceTypeTitle = isCredit ? 'فاتورة بيع آجل' : 'فاتورة بيع نقد';
 
-  const kvRow = (label, valueHtml, { extraStyle = '' } = {}) => `
-    <tr>
-      <td align="right" style="text-align:right;vertical-align:top;white-space:nowrap;padding:${is58 ? 3 : 5}px ${m.padCellX}px ${is58 ? 3 : 5}px ${is58 ? 5 : 8}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};${extraStyle}">${label}</td>
-      <td align="left" style="text-align:left;vertical-align:top;padding:${is58 ? 3 : 5}px ${m.padCellX}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};white-space:nowrap;${extraStyle}">${valueHtml}</td>
-    </tr>
+  const rawCustomer = String(sale.customerName || '').trim();
+  const isCashCustomer = !rawCustomer || rawCustomer === 'عميل نقدي';
+  const customerDisplay = isCashCustomer
+    ? 'عميل نقدي'
+    : `السيد / ${separateNumbersAndArabic(rawCustomer)} المحترم`;
+
+  const prevBalanceVal = Math.max(0, Number(sale.previousBalance) || 0);
+  const hasPrevBalance = prevBalanceVal > 0;
+  const balanceDueVal = hasPrevBalance
+    ? isCredit
+      ? Math.round((prevBalanceVal + totalVal) * 100) / 100
+      : Math.round(prevBalanceVal * 100) / 100
+    : 0;
+
+  const cardRadius = isRounded ? (is58 ? 8 : 12) : 0;
+  const boxBorder = `${borderHeader}px ${ruleStyle} #000000`;
+
+  // Header contact single-line assembly (honors showAddress / showPhones toggles)
+  const addressText = prefs.showAddress ? String(prefs.address || '').trim() : '';
+  const phonesText = prefs.showPhones ? String(prefs.phones || '').trim() : '';
+  const contactParts = [];
+  if (addressText) {
+    contactParts.push(`<span>العنوان: ${escapeHtml(separateNumbersAndArabic(addressText))}</span>`);
+  }
+  if (phonesText) {
+    contactParts.push(`<span>هاتف: <span dir="ltr" style="display:inline-block;">${escapeHtml(phonesText)}</span></span>`);
+  }
+  const contactLineHtml = contactParts.length
+    ? `<div class="th-address" style="font-size:${Math.max(11, sizes.meta - 1)}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};padding-top:3px;">${contactParts.join(' &nbsp; ')}</div>`
+    : '';
+
+  const shopNameText = String(prefs.shopName || '').trim();
+  const logoImgHtml = prefs.logoBase64
+    ? `<img src="${prefs.logoBase64}" alt="شعار المحل" class="th-logo" style="display:block;max-width:${logoMaxPx}px;max-height:${Math.round(logoMaxPx * 0.72)}px;width:auto;height:auto;object-fit:contain;filter:grayscale(1) contrast(2.2);background:#ffffff;margin:${prefs.logoPosition === 'side' ? '0' : '0 auto 5px'};" />`
+    : '';
+
+  const headerTopLines = `
+    ${prefs.showShopName && shopNameText ? `<div class="th-brand" style="font-size:${sizes.brand}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">${escapeHtml(separateNumbersAndArabic(shopNameText))}</div>` : ''}
+    ${contactLineHtml}
   `;
 
-  const solidRuleRow = `
-    <tr>
-      <td colspan="2" style="padding:3px 0;margin:0;">
-        <div style="border-top:${borderThick}px ${ruleStyle} #000000;width:100%;height:0;"></div>
-      </td>
-    </tr>
-  `;
+  const headerHtml =
+    logoImgHtml && prefs.logoPosition === 'side'
+      ? `
+        <div class="th-header th-header-side" style="display:flex;align-items:center;justify-content:space-between;gap:${is58 ? 6 : 12}px;padding:${is58 ? 4 : 6}px 4px ${Math.max(10, headerPadBottom + 4)}px;border-bottom:${borderThick}px ${ruleStyle} #000000;text-align:right;">
+          <div style="flex:1;min-width:0;text-align:center;">${headerTopLines}</div>
+          <div style="flex-shrink:0;display:flex;align-items:center;justify-content:center;">${logoImgHtml}</div>
+        </div>
+      `
+      : `
+        <div class="th-header th-header-top" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${Math.max(10, headerPadBottom + 4)}px;border-bottom:${borderThick}px ${ruleStyle} #000000;">
+          ${logoImgHtml}
+          ${headerTopLines}
+        </div>
+      `;
 
+  // Clean horizontal-only table rows (no cluttered vertical borders!)
   const thBase =
-    `border-bottom:${borderHeader}px ${ruleStyle} #000000;padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom}px;font-size:${sizes.table}px;line-height:${Math.max(1.2, lineHeight - 0.05)};color:#000000;font-weight:${fontWeight};vertical-align:middle;white-space:nowrap;`;
+    `border-top:${borderThick}px ${ruleStyle} #000000;border-bottom:${borderThick}px ${ruleStyle} #000000;padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom + 4}px;font-size:${sizes.table}px;line-height:${Math.max(1.2, lineHeight - 0.05)};color:#000000;font-weight:${fontWeight};vertical-align:middle;white-space:nowrap;`;
 
   const rowsHtml = items.length
     ? items
         .map((it, idx) => {
-          const isLast = idx === items.length - 1;
           const qty = Number(it.qty) || 0;
           const unitPrice = Number(it.unitPrice) || 0;
           const lineTotal = qty * unitPrice;
           const itemName = separateNumbersAndArabic(it.name || `صنف ${idx + 1}`);
           const unitText = separateNumbersAndArabic(it.unit || 'حبة') || 'حبة';
-          const rowBorder = isLast ? 'border-bottom:0;' : `border-bottom:${rowSepStyle};`;
-          const tdBase = `padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom}px;vertical-align:middle;color:#000000;font-weight:${fontWeight};font-size:${sizes.table}px;line-height:${lineHeight};${rowBorder}`;
+          const isLast = idx === items.length - 1;
+          const rowBorder = isLast
+            ? `border-bottom:${borderThick}px ${ruleStyle} #000000;`
+            : `border-bottom:${prefs.templateStyle === 'dashed' ? '1px dashed #000000' : '1px solid #000000'};`;
+          const tdBase = `padding:${m.padCellY}px ${m.padCellX}px ${m.padCellBottom + 4}px;vertical-align:middle;color:#000000;font-weight:${fontWeight};font-size:${sizes.table}px;line-height:${lineHeight};${rowBorder}`;
 
           return `
             <tr class="th-item-row" style="page-break-inside:avoid;break-inside:avoid;">
-              <td style="${tdBase}${vSepStyle}text-align:right;overflow-wrap:anywhere;">${escapeHtml(itemName)}</td>
-              <td style="${tdBase}${vSepStyle}text-align:center;overflow-wrap:anywhere;">${escapeHtml(unitText)}</td>
-              <td style="${tdBase}${vSepStyle}text-align:center;white-space:nowrap;">${qty}</td>
-              <td style="${tdBase}${vSepStyle}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumOnly(unitPrice))}</td>
-              <td style="${tdBase}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumOnly(lineTotal))}</td>
+              <td style="${tdBase}text-align:right;overflow-wrap:anywhere;">${escapeHtml(itemName)}</td>
+              <td style="${tdBase}text-align:center;overflow-wrap:anywhere;">${escapeHtml(unitText)}</td>
+              <td style="${tdBase}text-align:center;white-space:nowrap;">${escapeHtml(formatNumberCommas(qty))}</td>
+              <td style="${tdBase}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumberCommas(unitPrice))}</td>
+              <td style="${tdBase}text-align:center;direction:ltr;white-space:nowrap;">${escapeHtml(formatNumberCommas(lineTotal))}</td>
             </tr>
           `;
         })
         .join('')
-    : `<tr class="th-item-row"><td colspan="5" style="text-align:center;padding:${m.padCellY}px 4px;font-size:${sizes.table}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">لا توجد أصناف</td></tr>`;
+    : `<tr class="th-item-row"><td colspan="5" style="text-align:center;padding:${m.padCellY}px 4px ${m.padCellBottom + 4}px;border-bottom:${borderThick}px ${ruleStyle} #000000;font-size:${sizes.table}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};">لا توجد أصناف</td></tr>`;
 
-  const outerBorder = radius > 0 ? `border:1.5px ${ruleStyle} #000000;border-radius:${radius}px;` : '';
+  const formattedDate = formatCommercialDate(sale.date);
+  const totalTafqeet = separateNumbersAndArabic(tafqeetYemeni(totalVal));
+  const balanceTafqeet = hasPrevBalance ? separateNumbersAndArabic(tafqeetYemeni(balanceDueVal)) : '';
+
+  const footerNoteText = String(prefs.footerNote || '').trim();
+  const timeStamp = prefs.showTime
+    ? new Date().toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit' })
+    : '';
 
   return `
     <div
       class="thermal-receipt thermal-sales-receipt th-tpl-${prefs.templateStyle} th-brd-${prefs.borderStyle}"
       dir="rtl"
       lang="ar"
-      style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;${outerBorder}"
+      style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;"
     >
-      <!-- 1. Header & Logo -->
-      ${buildReceiptHeaderHtml({ docTitle: 'فاتورة مبيعات', m })}
-
-      <!-- 2. Sales Metadata (2-column Grid) -->
-      <div
-        class="th-meta-grid"
-        style="display:grid;grid-template-columns:1.15fr 0.85fr;gap:${is58 ? 4 : 6}px ${is58 ? 6 : 10}px;padding:${m.padMetaY}px ${m.padMetaX}px;font-size:${sizes.meta}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};box-sizing:border-box;"
-      >
-        <div style="text-align:right;overflow-wrap:anywhere;">رقم الفاتورة: <span dir="ltr">${escapeHtml(sale.invoiceNumber || '—')}</span></div>
-        ${prefs.showDate ? `<div style="text-align:left;white-space:nowrap;">التاريخ: <span dir="ltr">${escapeHtml(sale.date || '—')}</span></div>` : `<div style="text-align:left;white-space:nowrap;">نوع الدفع: ${escapeHtml(paymentLabel)}</div>`}
-        <div style="text-align:right;overflow-wrap:anywhere;">العميل: ${escapeHtml(customerLabel)}</div>
-        ${prefs.showDate ? `<div style="text-align:left;white-space:nowrap;">نوع الدفع: ${escapeHtml(paymentLabel)}</div>` : '<div></div>'}
+      <!-- 1. Commercial Top Header -->
+      ${headerHtml}
+      <div class="th-sub" style="text-align:center;font-size:${sizes.title}px;line-height:${Math.max(1.25, lineHeight)};color:#000000;font-weight:${fontWeight};padding:${is58 ? 4 : 5}px 4px ${is58 ? 10 : 14}px;border-bottom:${borderThick}px ${ruleStyle} #000000;">
+        ${escapeHtml(invoiceTypeTitle)}
       </div>
 
-      <!-- 3. 5-Column Bordered Items Table -->
-      ${wrapReceiptTable(
-        `
+      <!-- 2. Two Side-by-Side Rounded Boxes (Customer | Invoice# & Arabic Date) -->
+      <div
+        class="th-dual-boxes"
+        style="display:grid;grid-template-columns:1.2fr 1fr;gap:${is58 ? 5 : 8}px;margin:${is58 ? 6 : 10}px 0;box-sizing:border-box;"
+      >
+        <div
+          class="th-customer-box"
+          style="border:${boxBorder};border-radius:${cardRadius}px;padding:${is58 ? 6 : 8}px ${is58 ? 8 : 12}px ${is58 ? 10 : 14}px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:${sizes.meta}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;overflow-wrap:anywhere;box-sizing:border-box;"
+        >
+          ${escapeHtml(customerDisplay)}
+        </div>
+        <div
+          class="th-invmeta-box"
+          style="border:${boxBorder};border-radius:${cardRadius}px;padding:${is58 ? 6 : 7}px ${is58 ? 7 : 11}px ${is58 ? 10 : 14}px;display:flex;flex-direction:column;justify-content:center;gap:4px;text-align:right;font-size:${Math.max(10, sizes.meta - 1)}px;line-height:${lineHeight};font-weight:${fontWeight};color:#000000;box-sizing:border-box;"
+        >
+          <div style="white-space:nowrap;">رقم <span dir="ltr" style="display:inline-block;">${escapeHtml(sale.invoiceNumber || '—')}</span></div>
+          ${prefs.showDate ? `<div style="overflow-wrap:anywhere;">التاريخ : <span style="display:inline-block;">${escapeHtml(separateNumbersAndArabic(formattedDate))}</span></div>` : ''}
+        </div>
+      </div>
+
+      <!-- 3. 5-Column Clean Horizontal-Only Table -->
+      <table
+        class="th-table"
+        style="table-layout:fixed;width:100%;border-collapse:collapse;border-spacing:0;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.table}px;box-sizing:border-box;"
+      >
         <colgroup>
           <col style="width:38%;" />
           <col style="width:15%;" />
@@ -456,30 +570,67 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
         </colgroup>
         <thead>
           <tr>
-            <th style="${thBase}${vSepStyle}text-align:right;">الصنف</th>
-            <th style="${thBase}${vSepStyle}text-align:center;">الوحدة</th>
-            <th style="${thBase}${vSepStyle}text-align:center;">الكمية</th>
-            <th style="${thBase}${vSepStyle}text-align:center;">السعر</th>
+            <th style="${thBase}text-align:right;">الصنف</th>
+            <th style="${thBase}text-align:center;">الوحدة</th>
+            <th style="${thBase}text-align:center;">الكمية</th>
+            <th style="${thBase}text-align:center;">السعر</th>
             <th style="${thBase}text-align:center;">الإجمالي</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
-        `,
-        m
-      )}
-
-      <!-- 4. Totals -->
-      <table class="th-kv" style="width:100%;border-collapse:separate;border-spacing:0;margin-top:4px;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.totals}px;">
-        <tbody>
-          ${kvRow('المجموع الفرعي:', escapeHtml(formatMoneyPlain(subtotalVal, cur)), { extraStyle: `font-size:${sizes.totals}px;` })}
-          ${discountVal > 0 ? kvRow('الخصم:', escapeHtml(`- ${formatMoneyPlain(discountVal, cur)}`), { extraStyle: `font-size:${sizes.totals}px;` }) : ''}
-          ${solidRuleRow}
-          ${kvRow('الإجمالي النهائي:', escapeHtml(formatMoneyPlain(totalVal, cur)), { extraStyle: `font-size:${sizes.grandTotal}px;` })}
-        </tbody>
       </table>
 
+      <!-- 4. Totals Row (Single Line: Qty right | Total flush left) -->
+      ${
+        discountVal > 0
+          ? `<table style="width:100%;border-collapse:collapse;margin-top:4px;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${Math.max(11, sizes.totals - 2)}px;">
+              <tr>
+                <td align="right" style="text-align:right;padding:4px 4px 2px;white-space:nowrap;">المجموع: ${escapeHtml(formatNumberCommas(subtotalVal))} ر.ي</td>
+                <td align="left" style="text-align:left;padding:4px 4px 2px;white-space:nowrap;">الخصم: - ${escapeHtml(formatNumberCommas(discountVal))} ر.ي</td>
+              </tr>
+            </table>`
+          : ''
+      }
+      <table
+        class="th-total-line"
+        style="width:100%;border-collapse:collapse;margin-top:2px;color:#000000;font-family:${fontStack};font-weight:${fontWeight};font-size:${sizes.grandTotal}px;page-break-inside:avoid;break-inside:avoid;"
+      >
+        <tr>
+          <td align="right" style="text-align:right;padding:${is58 ? 6 : 8}px 4px ${is58 ? 8 : 11}px;white-space:nowrap;line-height:${lineHeight};">الكمية ${escapeHtml(formatNumberCommas(totalQtyClean))}</td>
+          <td align="left" style="text-align:left;padding:${is58 ? 6 : 8}px 4px ${is58 ? 8 : 11}px;white-space:nowrap;line-height:${lineHeight};">الإجمالي ${escapeHtml(formatNumberCommas(totalVal))} ر.ي</td>
+        </tr>
+      </table>
+
+      <!-- 5. Tafqeet Box (Rounded Rectangle) -->
+      <div
+        class="th-tafqeet-box"
+        style="border:${boxBorder};border-radius:${cardRadius}px;padding:${is58 ? 6 : 8}px ${is58 ? 10 : 14}px ${is58 ? 11 : 15}px;margin:${is58 ? 5 : 7}px 0;text-align:center;font-size:${Math.max(11, sizes.totals - 1)}px;font-weight:${fontWeight};line-height:${lineHeight};color:#000000;box-sizing:border-box;overflow-wrap:anywhere;page-break-inside:avoid;break-inside:avoid;"
+      >
+        ${escapeHtml(totalTafqeet)}
+      </div>
+
+      <!-- 6. Optional Previous Balance Box -->
+      ${
+        hasPrevBalance
+          ? `
+        <div
+          class="th-balance-box"
+          style="border:${borderThick}px ${ruleStyle} #000000;border-radius:${cardRadius}px;padding:${is58 ? 6 : 8}px ${is58 ? 10 : 16}px ${is58 ? 11 : 15}px;margin:${is58 ? 5 : 7}px 0;text-align:center;font-size:${Math.max(11, sizes.totals - 1)}px;font-weight:${fontWeight};line-height:${lineHeight};color:#000000;box-sizing:border-box;overflow-wrap:anywhere;page-break-inside:avoid;break-inside:avoid;"
+        >
+          <div>الرصيد عليكم ${escapeHtml(formatNumberCommas(balanceDueVal))} ر.ي</div>
+          <div style="font-size:${Math.max(10, sizes.meta - 1)}px;padding-top:2px;">(${escapeHtml(balanceTafqeet)})</div>
+        </div>`
+          : ''
+      }
+
       ${buildReceiptSignatureHtml(m)}
-      ${buildReceiptFooterHtml({ m })}
+
+      <!-- 7. Commercial Footer Policy + Closing Rule -->
+      <div class="th-footer" style="text-align:center;font-size:${Math.max(11, sizes.footer)}px;color:#000000;font-weight:${fontWeight};line-height:${Math.max(1.35, lineHeight)};padding:${is58 ? 6 : 8}px 6px ${is58 ? 8 : 12}px;">
+        ${footerNoteText ? `<div class="th-footer-note">${escapeHtml(separateNumbersAndArabic(footerNoteText))}</div>` : ''}
+        ${timeStamp ? `<div class="th-footer-stamp" style="font-size:${Math.max(10, sizes.footer - 2)}px;padding-top:3px;">${escapeHtml(timeStamp)}</div>` : ''}
+      </div>
+      <div style="border-top:${borderThick}px ${ruleStyle} #000000;margin:2px 0 ${is58 ? 4 : 6}px;width:100%;height:0;"></div>
     </div>
   `;
 }

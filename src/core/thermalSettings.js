@@ -13,7 +13,7 @@ export const DEFAULT_THERMAL_SETTINGS = Object.freeze({
   // أ) الورق والقالب الحراري
   paperSize: '80', // '80' (576px / 72mm) | '58' (384px / 48mm) | 'a4' (794px / 210mm)
   templateStyle: 'classic', // 'classic' | 'compact' | 'dashed'
-  borderStyle: 'sharp', // 'sharp' | 'rounded'
+  borderStyle: 'rounded', // 'sharp' | 'rounded' (12px commercial boxes by default)
   rowSpacing: 8, // px vertical padding inside table item rows (2..18)
   headerSpacing: 10, // px bottom padding / gap below header (2..24)
 
@@ -22,9 +22,9 @@ export const DEFAULT_THERMAL_SETTINGS = Object.freeze({
   logoPosition: 'top', // 'top' (أعلى الوسط) | 'side' (بجانب البيانات)
   shopName: 'تموينات التعاون للمواد الغذائية والبهارات',
   showShopName: true,
-  address: 'صنعاء – جولة مصعب – شارع فلسطين',
+  address: 'جولة مصعب',
   showAddress: true,
-  phones: '772258489 - 771805942',
+  phones: '772258489',
   showPhones: true,
 
   // ج) الخطوط والمقاسات
@@ -38,7 +38,7 @@ export const DEFAULT_THERMAL_SETTINGS = Object.freeze({
   showTime: true,
   showDate: true,
   showSignature: false,
-  footerNote: 'شكراً لتسوقكم من تموينات التعاون',
+  footerNote: 'البضاعة المباعة لا ترد ولا تستبدل بعد خروجها من المحل.',
 });
 
 function clampNum(val, min, max, fallback) {
@@ -391,16 +391,17 @@ export function buildSampleSalesReceipt(settings = {}) {
   return {
     invoiceNumber: 'S-2026-014',
     date: '2026-12-26',
-    customerName: 'عميل نقدي',
-    paymentType: 'cash',
+    customerName: 'أحمد محمد علي',
+    paymentType: 'credit',
+    previousBalance: 10000,
     currency: settings.defaultCurrency || 'YER',
-    subtotal: 12750,
-    discount: 250,
-    total: 12500,
+    subtotal: 6900,
+    discount: 0,
+    total: 6900,
     items: [
-      { name: 'سكر الأسرة 5 كجم', unit: 'كيس', qty: 1, unitPrice: 4800 },
-      { name: 'حليب مجفف 400 جم', unit: 'علبة', qty: 2, unitPrice: 2650 },
-      { name: 'مكرونة 400 جم', unit: 'حبة', qty: 5, unitPrice: 530 },
+      { name: 'زيت الجبل 1 لتر', unit: 'حبة', qty: 2, unitPrice: 2000 },
+      { name: 'شاي أسود 500 جم', unit: 'علبة', qty: 1, unitPrice: 1700 },
+      { name: 'سكر أبيض 2 كجم', unit: 'كيس', qty: 1, unitPrice: 1200 },
     ],
   };
 }

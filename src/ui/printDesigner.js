@@ -241,7 +241,7 @@ export function renderPrintDesignerView({
                 <label for="pd-address" class="fw-semi text-sm">العنوان</label>
                 ${renderSwitchInput('pd-show-address', initialDraft.showAddress, 'إظهار العنوان')}
               </div>
-              <input type="text" id="pd-address" class="input" dir="rtl" value="${escapeHtml(initialDraft.address)}" placeholder="صنعاء – جولة مصعب – شارع فلسطين" />
+              <input type="text" id="pd-address" class="input" dir="rtl" value="${escapeHtml(initialDraft.address)}" placeholder="جولة مصعب" />
             </div>
 
             <!-- أرقام التواصل -->
@@ -250,7 +250,7 @@ export function renderPrintDesignerView({
                 <label for="pd-phones" class="fw-semi text-sm">أرقام التواصل</label>
                 ${renderSwitchInput('pd-show-phones', initialDraft.showPhones, 'إظهار أرقام التواصل')}
               </div>
-              <input type="text" id="pd-phones" class="input" dir="ltr" style="text-align:left;" value="${escapeHtml(initialDraft.phones)}" placeholder="772258489 - 771805942" />
+              <input type="text" id="pd-phones" class="input" dir="ltr" style="text-align:left;" value="${escapeHtml(initialDraft.phones)}" placeholder="772258489" />
             </div>
           </div>
         </details>
@@ -356,7 +356,7 @@ export function renderPrintDesignerView({
                 class="textarea"
                 rows="2"
                 dir="rtl"
-                placeholder="شكراً لتسوقكم من تموينات التعاون"
+                placeholder="البضاعة المباعة لا ترد ولا تستبدل بعد خروجها من المحل."
               >${escapeHtml(initialDraft.footerNote)}</textarea>
             </div>
           </div>
