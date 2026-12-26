@@ -13,6 +13,15 @@ import {
   sendEscPosBytes,
 } from '../core/bluetoothPrinter.js';
 import {
+  CLASSIC_SPP_CHUNK_SIZE,
+  disconnectClassicPrinter,
+  getSavedClassicPrinter,
+  isClassicSppAvailable,
+  listPairedClassicPrinters,
+  printEscPosViaClassicSpp,
+  saveDefaultClassicPrinter,
+} from '../core/nativeBluetoothPrinter.js';
+import {
   cancelPendingPrintJobs,
   enqueuePrintJob,
   getPrintQueueState,
@@ -427,12 +436,325 @@ function showBleErrorModal(err, invoice, settings, options = {}) {
   });
 }
 
+export function openClassicPrinterPickerModal({ onSelect, title = 'اختيار الطابعة الحرارية المقترنة (SPP)' } = {}) {
+  openModal({
+    title,
+    bodyHtml: `
+      <div class="stack-sm" id="classic-bt-picker-body">
+        <div class="ai-progress">
+          <span class="spinner"></span>
+          <span>جاري قراءة الأجهزة المقترنة من إعدادات البلوتوث...</span>
+        </div>
+      </div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-secondary btn-block" data-modal-close>إغلاق</button>`,
+    async onMount(root) {
+      const bodyEl = root.querySelector('#classic-bt-picker-body');
+      try {
+        const [pairedRes, currentSaved] = await Promise.all([
+          listPairedClassicPrinters(),
+          getSavedClassicPrinter(),
+        ]);
+        if (!bodyEl) return;
+
+        if (!pairedRes?.enabled) {
+          bodyEl.innerHTML = `
+            <div class="alert-item warn">
+              ${icon('alertTriangle')}
+              <div>
+                <div class="alert-title">البلوتوث مغلق على الهاتف</div>
+                <div class="alert-desc">فعّل البلوتوث من شريط الإشعارات وتأكد من اقتران الطابعة (مثل RPP300 / فواز 2)، ثم أعد المحاولة.</div>
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        const devices = Array.isArray(pairedRes.devices) ? pairedRes.devices : [];
+        if (devices.length === 0) {
+          bodyEl.innerHTML = `
+            <div class="alert-item warn">
+              ${icon('info')}
+              <div>
+                <div class="alert-title">لا توجد أجهزة بلوتوث مقترنة</div>
+                <div class="alert-desc">افتح إعدادات البلوتوث في الهاتف واقترن بالطابعة الحرارية أولاً (رمز الاقتران المعتاد 0000 أو 1234)، ثم ارجع لاختيارها هنا.</div>
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        bodyEl.innerHTML = `
+          <div class="text-xs text-muted">اختر الطابعة لحفظ عنوانها (MAC Address) للاتصال الفوري التلقائي:</div>
+          <div class="stack-sm" id="classic-bt-devices-list">
+            ${devices
+              .map((d, i) => {
+                const isDef =
+                  currentSaved?.address &&
+                  currentSaved.address.toLowerCase() === String(d.address || '').toLowerCase();
+                return `
+              <button type="button" class="btn ${isDef ? 'btn-soft' : 'btn-secondary'} btn-block" data-pick-spp="${i}" style="justify-content:space-between;min-height:52px;text-align:right;">
+                <span style="display:flex;flex-direction:column;align-items:flex-start;min-width:0;">
+                  <strong style="font-size:0.88rem;">${escapeHtml(d.name || 'جهاز بلوتوث')}</strong>
+                  <span class="text-xs text-muted num" dir="ltr">${escapeHtml(d.address || '')}</span>
+                </span>
+                ${isDef ? `<span class="badge badge-ok">افتراضية ✓</span>` : `<span class="text-xs fw-semi" style="color:var(--brand);">اختيار</span>`}
+              </button>`;
+              })
+              .join('')}
+          </div>
+        `;
+
+        bodyEl.querySelectorAll('[data-pick-spp]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const dev = devices[Number(btn.dataset.pickSpp)];
+            if (!dev?.address) return;
+            try {
+              const saved = await saveDefaultClassicPrinter({
+                name: dev.name || dev.address,
+                address: dev.address,
+              });
+              closeModal();
+              onSelect?.(saved);
+            } catch (err) {
+              showToast(err?.message || 'تعذر حفظ الطابعة', 'danger');
+            }
+          });
+        });
+      } catch (err) {
+        if (!bodyEl) return;
+        bodyEl.innerHTML = `
+          <div class="alert-item danger">
+            ${icon('alertOctagon')}
+            <div>
+              <div class="alert-title">تعذر قراءة الطابعات المقترنة</div>
+              <div class="alert-desc">${escapeHtml(err?.message || 'تأكد من منح صلاحية الأجهزة القريبة للبلوتوث.')}</div>
+            </div>
+          </div>
+        `;
+      }
+    },
+  });
+}
+
+async function handleClassicSppPrint(invoice, settings, options = {}) {
+  const effectivePrefs = options.thermalSettings || getThermalSettings();
+  let targetPrinter = options.classicPrinter || (await getSavedClassicPrinter());
+
+  if (!targetPrinter?.address) {
+    openClassicPrinterPickerModal({
+      title: 'اختر الطابعة الحرارية للطباعة السريعة (SPP)',
+      onSelect(picked) {
+        handleClassicSppPrint(invoice, settings, {
+          ...options,
+          thermalSettings: effectivePrefs,
+          classicPrinter: picked,
+        });
+      },
+    });
+    return;
+  }
+
+  const printerName = targetPrinter.name || targetPrinter.address;
+  const invLabel = invoice?.invoiceNumber ? `#${invoice.invoiceNumber}` : 'فاتورة حرارية';
+  const qBefore = getPrintQueueState();
+  const isQueuedBehind = qBefore.printing;
+
+  let modalClosed = false;
+  let statusEl = null;
+  let barEl = null;
+  let metaEl = null;
+  let stateEl = null;
+  let footerEl = null;
+
+  openModal({
+    title: `طباعة SPP سريعة — ${printerName}`,
+    bodyHtml: `
+      <div class="stack-sm" id="ble-print-state">
+        <div class="ai-progress">
+          <span class="spinner"></span>
+          <span id="ble-status-text">${
+            isQueuedBehind
+              ? `تمت إضافة الفاتورة للطابور (#${qBefore.totalPendingIncludingActive + 1})...`
+              : 'جاري تجهيز الفاتورة وإرسالها في الخلفية عبر SPP...'
+          }</span>
+        </div>
+        <div style="width:100%;height:10px;background:#e5e7eb;border-radius:999px;overflow:hidden;">
+          <div id="ble-progress-bar" style="width:0%;height:100%;background:var(--brand,#0b6e4f);transition:width 80ms linear;"></div>
+        </div>
+        <div class="text-xs text-muted" id="ble-meta-text" style="text-align:center;">
+          Classic Bluetooth SPP • دفعات <span class="num">${CLASSIC_SPP_CHUNK_SIZE}B</span> مباشرة • خدمة أمامية + WakeLock
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <div style="display:flex;gap:6px;width:100%;">
+        <button type="button" class="btn btn-secondary flex-1" id="btn-spp-change-printer">تغيير الطابعة</button>
+        <button type="button" class="btn btn-secondary flex-1" data-modal-close>إخفاء (يستمر بالخلفية)</button>
+      </div>
+    `,
+    onMount(root) {
+      stateEl = root.querySelector('#ble-print-state');
+      statusEl = root.querySelector('#ble-status-text');
+      barEl = root.querySelector('#ble-progress-bar');
+      metaEl = root.querySelector('#ble-meta-text');
+      footerEl = root.querySelector('.modal-footer');
+
+      root.querySelector('#btn-spp-change-printer')?.addEventListener('click', () => {
+        openClassicPrinterPickerModal({
+          onSelect(picked) {
+            showToast(`تم اختيار "${picked.name}" كطابعة افتراضية`, 'ok');
+          },
+        });
+      });
+    },
+    onClose() {
+      modalClosed = true;
+    },
+  });
+
+  const { promise } = enqueuePrintJob(
+    async ({ setProgress }) => {
+      setProgress(5, 'جاري طباعة الفاتورة...');
+
+      const canvas = await renderThermalReceiptCanvas(invoice, settings, {
+        threshold: 190,
+        thermalSettings: effectivePrefs,
+        htmlBuilder: options.htmlBuilder || null,
+      });
+
+      const raster = encodeCanvasToEscPosRasterWithStats(canvas, {
+        threshold: 190,
+        feedLines: 3,
+      });
+      const kb = (raster.bytes.length / 1024).toFixed(1);
+
+      if (!modalClosed && metaEl) {
+        metaEl.textContent = `الحجم: ${kb} KB (${canvas.width}×${raster.encodedHeight}px) • SPP OutputStream ${CLASSIC_SPP_CHUNK_SIZE}B`;
+      }
+
+      const nativeRes = await printEscPosViaClassicSpp({
+        bytes: raster.bytes,
+        address: targetPrinter.address,
+        name: printerName,
+        onProgress({ sent, percent }) {
+          setProgress(percent, 'جاري طباعة الفاتورة...');
+          if (!modalClosed) {
+            if (barEl) barEl.style.width = `${percent}%`;
+            if (statusEl) {
+              statusEl.textContent = `جاري الطباعة عبر ${printerName}... ${percent}% (${(sent / 1024).toFixed(1)}/${kb} KB)`;
+            }
+          }
+        },
+      });
+
+      return { kb, nativeRes, raster };
+    },
+    { label: invLabel, bannerText: 'جاري طباعة الفاتورة...' }
+  );
+
+  try {
+    const res = await promise;
+    const secs = ((Number(res.nativeRes?.durationMs) || 0) / 1000).toFixed(2);
+    showToast(`تمت الطباعة الفورية على ${printerName} (${secs} ث)`, 'ok');
+
+    if (!modalClosed && stateEl) {
+      stateEl.innerHTML = `
+        <div class="alert-item ok">
+          ${icon('checkCircle')}
+          <div>
+            <div class="alert-title">تمت الطباعة عبر البلوتوث الكلاسيكي بنجاح</div>
+            <div class="alert-desc">
+              الطابعة: <strong>${escapeHtml(printerName)}</strong> • الحجم: <span class="num">${res.kb} KB</span> • الزمن: <span class="num">${secs} ث</span> • <span class="num">${CLASSIC_SPP_CHUNK_SIZE}B</span> OutputStream.
+            </div>
+          </div>
+        </div>
+        <div class="card-subtle text-xs text-muted">
+          تمت الطباعة في خدمة خلفية مع <code>PARTIAL_WAKE_LOCK</code> حتى عند إطفاء الشاشة.
+        </div>
+      `;
+    }
+
+    if (!modalClosed && footerEl) {
+      footerEl.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+          <button type="button" class="btn btn-primary flex-1" id="btn-spp-print-again">
+            ${icon('printer')} <span>طباعة مرة أخرى</span>
+          </button>
+          <button type="button" class="btn btn-secondary flex-1" id="btn-spp-disconnect">
+            <span>فصل / تغيير الطابعة</span>
+          </button>
+        </div>
+      `;
+      footerEl.querySelector('#btn-spp-print-again')?.addEventListener('click', () => {
+        handleClassicSppPrint(invoice, settings, options);
+      });
+      footerEl.querySelector('#btn-spp-disconnect')?.addEventListener('click', async () => {
+        await disconnectClassicPrinter();
+        openClassicPrinterPickerModal({
+          onSelect(picked) {
+            showToast(`تم اختيار "${picked.name}" كطابعة افتراضية`, 'ok');
+          },
+        });
+      });
+    }
+  } catch (err) {
+    const msg = err?.message || 'تعذرت الطباعة عبر البلوتوث الكلاسيكي';
+    if (msg === 'NO_DEFAULT_PRINTER') {
+      openClassicPrinterPickerModal({
+        onSelect(picked) {
+          handleClassicSppPrint(invoice, settings, { ...options, classicPrinter: picked });
+        },
+      });
+      return;
+    }
+    if (!modalClosed && stateEl) {
+      stateEl.innerHTML = `
+        <div class="alert-item danger">
+          ${icon('alertOctagon')}
+          <div>
+            <div class="alert-title">فشل الإرسال للطابعة المقترنة (SPP)</div>
+            <div class="alert-desc">${escapeHtml(msg)}</div>
+          </div>
+        </div>
+      `;
+      if (footerEl) {
+        footerEl.innerHTML = `
+          <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+            <button type="button" class="btn btn-primary flex-1" id="btn-spp-retry">${icon('printer')} <span>إعادة المحاولة</span></button>
+            <button type="button" class="btn btn-secondary flex-1" id="btn-spp-pick">تغيير الطابعة</button>
+          </div>
+        `;
+        footerEl.querySelector('#btn-spp-retry')?.addEventListener('click', () => {
+          handleClassicSppPrint(invoice, settings, options);
+        });
+        footerEl.querySelector('#btn-spp-pick')?.addEventListener('click', () => {
+          openClassicPrinterPickerModal({
+            onSelect(picked) {
+              handleClassicSppPrint(invoice, settings, { ...options, classicPrinter: picked });
+            },
+          });
+        });
+      }
+    } else {
+      showToast(msg, 'danger', 3800);
+    }
+  }
+}
+
 export async function handleThermalBluetoothPrint(invoice, settings, options = {}) {
   const effectivePrefs = options.thermalSettings || getThermalSettings();
   if (effectivePrefs.paperSize === 'a4') {
     showToast('مقاس A4 مخصص للطباعة الورقية / PDF — جاري تجهيز الملف...', 'default', 2600);
     openThermalPdfModal(invoice, settings, { ...options, thermalSettings: effectivePrefs });
     return;
+  }
+
+  // Smart Auto-Switch:
+  // - Inside installed Android APK => Classic Bluetooth SPP (RFCOMM, 2048B OutputStream, Foreground Service)
+  // - Inside Chrome / Web Browser => Web Bluetooth engine (100B / 20ms writeValueWithResponse)
+  if (isClassicSppAvailable()) {
+    return handleClassicSppPrint(invoice, settings, { ...options, thermalSettings: effectivePrefs });
   }
 
   const preInfo = getConnectedPrinterInfo();

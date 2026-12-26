@@ -1,9 +1,14 @@
 // Settings View — AI configuration, Audit rules, Thermal Print Settings, Instant PWA updates, Install Android App, & Local Storage Manager
 import { icon } from '../core/icons.js';
+import {
+  clearDefaultClassicPrinter,
+  getSavedClassicPrinterLocal,
+  isClassicSppAvailable,
+} from '../core/nativeBluetoothPrinter.js';
 import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
 import { CURRENCIES, escapeHtml, formatBytes } from '../core/utils.js';
-import { openThermalPreviewModal, showToast } from './modals.js';
+import { openClassicPrinterPickerModal, openThermalPreviewModal, showToast } from './modals.js';
 
 export function renderSettingsView({
   settings,
@@ -141,6 +146,43 @@ export function renderSettingsView({
         </div>
       </section>
 
+      <!-- Classic Bluetooth SPP Printer (APK Mode) / Auto-Switch Status -->
+      ${(() => {
+        const isApk = isClassicSppAvailable();
+        const savedPrinter = getSavedClassicPrinterLocal();
+        return `
+      <section class="card stack-sm" id="classic-bt-settings-card">
+        <div class="row-between">
+          <h3 class="section-title">${icon('printer')} طابعة البلوتوث الكلاسيكي (SPP)</h3>
+          <span class="badge ${isApk ? 'badge-ok' : 'badge-neutral'}">${isApk ? 'وضع APK — فائق السرعة' : 'وضع المتصفح — Web BLE'}</span>
+        </div>
+        <div class="card-subtle stack-sm text-xs">
+          <div class="row-between">
+            <span class="text-muted">محرك الطباعة النشط تلقائياً</span>
+            <strong>${isApk ? 'Classic Bluetooth SPP (2048B / خيط خلفي)' : 'Web Bluetooth (100B / 20ms مؤكّد)'}</strong>
+          </div>
+          <div class="row-between">
+            <span class="text-muted">الطابعة الافتراضية</span>
+            <strong id="classic-bt-saved-label" dir="auto">${savedPrinter ? `${escapeHtml(savedPrinter.name)} (${escapeHtml(savedPrinter.address)})` : 'غير محددة بعد'}</strong>
+          </div>
+        </div>
+        ${
+          isApk
+            ? `<div class="form-grid-2">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-pick-classic-bt">
+                  ${icon('printer')} ${savedPrinter ? 'تغيير الطابعة المقترنة' : 'اختيار الطابعة المقترنة'}
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-classic-bt" ${savedPrinter ? '' : 'disabled'}>
+                  ${icon('trash')} مسح الافتراضية
+                </button>
+              </div>`
+            : `<p class="text-xs text-muted" style="margin:0;">
+                عند فتح التطبيق كـ <strong>APK</strong> مثبّت، يتحوّل زر «طباعة» تلقائياً للبلوتوث الكلاسيكي المباشر (SPP) مع خدمة أمامية و<code>PARTIAL_WAKE_LOCK</code> لطباعة الفاتورة في 1–2 ثانية حتى عند إطفاء الشاشة.
+              </p>`
+        }
+      </section>`;
+      })()}
+
       <!-- Store & Audit Rules -->
       <section class="card stack-sm">
         <h3 class="section-title">${icon('shield')} قواعد التدقيق الافتراضية</h3>
@@ -213,6 +255,31 @@ export function renderSettingsView({
 
       root.querySelector('#btn-th-quick-preview')?.addEventListener('click', () => {
         openThermalPreviewModal(sampleInvoice, settings, getThermalSettings());
+      });
+
+      root.querySelector('#btn-pick-classic-bt')?.addEventListener('click', () => {
+        openClassicPrinterPickerModal({
+          onSelect(printer) {
+            const lbl = root.querySelector('#classic-bt-saved-label');
+            if (lbl) lbl.textContent = `${printer.name} (${printer.address})`;
+            const clearBtn = root.querySelector('#btn-clear-classic-bt');
+            if (clearBtn) clearBtn.disabled = false;
+            const pickBtn = root.querySelector('#btn-pick-classic-bt');
+            if (pickBtn) pickBtn.innerHTML = `${icon('printer')} تغيير الطابعة المقترنة`;
+            showToast(`تم حفظ "${printer.name}" كطابعة افتراضية`, 'ok');
+          },
+        });
+      });
+
+      root.querySelector('#btn-clear-classic-bt')?.addEventListener('click', async () => {
+        await clearDefaultClassicPrinter();
+        const lbl = root.querySelector('#classic-bt-saved-label');
+        if (lbl) lbl.textContent = 'غير محددة بعد';
+        const clearBtn = root.querySelector('#btn-clear-classic-bt');
+        if (clearBtn) clearBtn.disabled = true;
+        const pickBtn = root.querySelector('#btn-pick-classic-bt');
+        if (pickBtn) pickBtn.innerHTML = `${icon('printer')} اختيار الطابعة المقترنة`;
+        showToast('تم مسح الطابعة الافتراضية', 'default');
       });
 
       root.querySelector('#s-auto-update')?.addEventListener('change', (e) => {

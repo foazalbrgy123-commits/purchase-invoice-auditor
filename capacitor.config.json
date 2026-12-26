@@ -1,0 +1,14 @@
+{
+  "appId": "com.altaawon.invoiceauditor",
+  "appName": "مدقق الفواتير والكاشير",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "buildOptions": {
+      "releaseType": "APK"
+    }
+  }
+}

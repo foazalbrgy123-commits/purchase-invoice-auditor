@@ -6,12 +6,17 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "cap:sync": "npm run build && npx cap sync android",
+    "android:build": "npm run cap:sync && ./android/gradlew -p android assembleDebug"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "vite": "^8.4.5"
   },
   "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1"
   }
