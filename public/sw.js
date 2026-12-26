@@ -80,10 +80,12 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept serverless functions or live version checks
+  // Never intercept serverless functions or live update files
   if (
     url.pathname.startsWith('/.netlify/functions/') ||
-    url.pathname.endsWith('/version.json')
+    url.pathname.endsWith('/version.json') ||
+    url.pathname.endsWith('/update-manifest.json') ||
+    url.pathname.endsWith('/bundle.zip')
   ) {
     return;
   }

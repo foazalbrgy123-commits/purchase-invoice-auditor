@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/make-ota-bundle.mjs --out dist",
     "preview": "vite preview",
-    "cap:sync": "npm run build && npx cap sync android",
-    "ota:bundle": "node scripts/make-ota-bundle.mjs --out ota-dist",
+    "cap:sync": "npm run build && npx cap sync android && rm -f android/app/src/main/assets/public/bundle.zip android/app/src/main/assets/public/update-manifest.json",
+    "ota:bundle": "node scripts/make-ota-bundle.mjs --out dist",
     "android:build": "npm run cap:sync && ./android/gradlew -p android assembleDebug"
   },
   "devDependencies": {

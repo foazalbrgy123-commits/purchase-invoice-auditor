@@ -171,6 +171,11 @@ async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
   }
 }
 
+function normalizeSha256(raw) {
+  const clean = String(raw || '').trim().toLowerCase().replace(/^sha256:/, '');
+  return /^[0-9a-f]{64}$/.test(clean) ? clean : '';
+}
+
 /**
  * Fetches remote update manifest from custom Netlify URL (if configured)
  * or public GitHub Releases ("live-latest") API (zero CORS issues, free forever).
@@ -185,9 +190,14 @@ export async function fetchRemoteUpdateManifest() {
     if (!data?.version || !data?.url) {
       throw new Error('ملف update-manifest.json غير مكتمل (ينقصه version أو url).');
     }
+    const sha256 = normalizeSha256(data.sha256 || data.checksum);
+    if (!sha256) {
+      throw new Error('ملف update-manifest.json ينقصه بصمة التحقق sha256 المطلوبة.');
+    }
     return {
       version: String(data.version),
       url: String(data.url),
+      sha256,
       builtAt: data.builtAt || '',
       notes: data.notes || '',
       source: 'custom',
@@ -211,14 +221,19 @@ export async function fetchRemoteUpdateManifest() {
     manifest?.url || bundleAsset?.browser_download_url || DEFAULT_GITHUB_BUNDLE_URL;
   const version =
     manifest?.version || String(release?.published_at || '').replace(/[:.TZ-]/g, '').slice(0, 14);
+  const sha256 = normalizeSha256(manifest?.sha256 || manifest?.checksum || bundleAsset?.digest);
 
   if (!version) {
     throw new Error('لا يوجد إصدار تحديث منشور بعد على الخادم.');
+  }
+  if (!sha256) {
+    throw new Error('حزمة التحديث على GitHub Releases تنقصها بصمة التحقق SHA-256.');
   }
 
   return {
     version: String(version),
     url: String(downloadUrl),
+    sha256,
     builtAt: manifest?.builtAt || release?.published_at || '',
     notes: manifest?.notes || '',
     source: 'github-releases',
@@ -317,6 +332,7 @@ export async function checkAndApplyLiveUpdate({
       const bundle = await CapacitorUpdater.download({
         url: remote.url,
         version: remote.version,
+        checksum: remote.sha256,
       });
 
       if (!bundle?.id) {
@@ -346,9 +362,13 @@ export async function checkAndApplyLiveUpdate({
 
       return { status: 'updated', version: remote.version, bundleId: bundle.id };
     } catch (err) {
+      const detail = [err?.message, err?.cause?.message, err?.error]
+        .filter((s) => typeof s === 'string' && s.trim())
+        .filter((s, i, arr) => arr.indexOf(s) === i)
+        .join(' — ');
       const msg = err?.name === 'AbortError'
         ? 'انتهت مهلة الاتصال بخادم التحديثات.'
-        : err?.message || 'تعذر التحقق من التحديثات حالياً.';
+        : detail || 'تعذر التحقق من التحديثات حالياً.';
       state = {
         ...state,
         status: 'error',

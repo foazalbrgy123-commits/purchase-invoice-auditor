@@ -7,6 +7,20 @@
 /version.json
   Cache-Control: no-cache, no-store, must-revalidate
 
+/update-manifest.json
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Allow-Headers: *
+  Cache-Control: no-cache, no-store, must-revalidate
+  Content-Type: application/json; charset=utf-8
+
+/bundle.zip
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Allow-Headers: *
+  Cache-Control: no-cache, max-age=0, must-revalidate
+  Content-Type: application/zip
+
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate
 

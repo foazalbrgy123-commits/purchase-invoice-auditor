@@ -1,5 +1,5 @@
 [build]
-  command = "npm run build && node scripts/make-ota-bundle.mjs --out dist"
+  command = "npm run build"
   publish = "dist"
   functions = "netlify/functions"
 
@@ -8,6 +8,24 @@
 
 [functions]
   node_bundler = "esbuild"
+
+[[headers]]
+  for = "/update-manifest.json"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Access-Control-Allow-Methods = "GET, HEAD, OPTIONS"
+    Access-Control-Allow-Headers = "*"
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Content-Type = "application/json; charset=utf-8"
+
+[[headers]]
+  for = "/bundle.zip"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Access-Control-Allow-Methods = "GET, HEAD, OPTIONS"
+    Access-Control-Allow-Headers = "*"
+    Cache-Control = "no-cache, max-age=0, must-revalidate"
+    Content-Type = "application/zip"
 
 # Note: Add GEMINI_API_KEY in Netlify UI -> Site configuration -> Environment variables
 # to enable secure server-side Gemini 2.5 Flash invoice vision extraction.
