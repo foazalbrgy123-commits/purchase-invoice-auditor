@@ -59,6 +59,47 @@ const BASE_CASHIER_UNITS = [
 const NO_AUTOFILL_ATTRS =
   'autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none"';
 
+// Android-compatible cursor/caret placement helpers
+function scheduleTextCaretAtEnd(el) {
+  if (!el) return;
+  setTimeout(() => {
+    if (document.activeElement !== el) return;
+    try {
+      const len = String(el.value || '').length;
+      el.setSelectionRange(len, len);
+      // Scroll long Arabic RTL text cleanly to its visual end (left edge)
+      el.scrollLeft = el.scrollWidth;
+      if (el.scrollLeft === 0 && el.scrollWidth > el.clientWidth) {
+        el.scrollLeft = -el.scrollWidth;
+      }
+    } catch {
+      // ignore
+    }
+  }, 10);
+}
+
+function scheduleNumericFocusCaret(el) {
+  if (!el) return;
+  setTimeout(() => {
+    if (document.activeElement !== el) return;
+    try {
+      const raw = String(el.value ?? '').trim();
+      const len = String(el.value ?? '').length;
+      const numVal = raw !== '' ? Number(raw) : NaN;
+      const shouldSelectAll =
+        raw === '' || raw === '0' || raw === '1' || numVal === 0 || numVal === 1;
+      if (shouldSelectAll) {
+        el.select();
+        el.setSelectionRange?.(0, len);
+      } else {
+        el.setSelectionRange?.(len, len);
+      }
+    } catch {
+      // ignore
+    }
+  }, 10);
+}
+
 export function createEmptySaleDraft(settings = {}) {
   return {
     id: uid('sale'),
@@ -295,6 +336,7 @@ export function renderCashierView({
     const unitCellHtml = freeMode
       ? `<input
             type="text"
+            dir="rtl"
             class="cashier-input cashier-unit-input"
             data-cfield="unit"
             data-idx="${idx}"
@@ -357,6 +399,7 @@ export function renderCashierView({
           <div class="ac-wrap">
             <input
               type="text"
+              dir="rtl"
               class="cashier-input cashier-name-input"
               data-cfield="name"
               data-idx="${idx}"
@@ -1080,16 +1123,11 @@ export function renderCashierView({
 
           closeAllAutocomplete(root);
           updateRowDom(root, idx);
-          // Keep soft keyboard open and jump straight to Quantity with text selected
+          // Keep soft keyboard open and jump straight to Quantity with smart caret/select
           const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
           if (qtyInput) {
             qtyInput.focus();
-            try {
-              qtyInput.select();
-              qtyInput.setSelectionRange?.(0, String(qtyInput.value || '').length);
-            } catch {
-              // ignore
-            }
+            scheduleNumericFocusCaret(qtyInput);
           }
         };
         btn.addEventListener('pointerdown', pickHandler);
@@ -1392,15 +1430,16 @@ export function renderCashierView({
     const isNextKey = (e) =>
       e.key === 'Enter' || e.keyCode === 13 || (e.key === 'Tab' && !e.shiftKey);
 
-    const focusAndSelect = (el) => {
+    const focusTextAtEnd = (el) => {
       if (!el) return;
       el.focus();
-      try {
-        el.select();
-        el.setSelectionRange?.(0, String(el.value || '').length);
-      } catch {
-        // ignore selection errors
-      }
+      scheduleTextCaretAtEnd(el);
+    };
+
+    const focusNumericSmart = (el) => {
+      if (!el) return;
+      el.focus();
+      scheduleNumericFocusCaret(el);
     };
 
     const focusNameRowWithScroll = (targetIdx) => {
@@ -1413,6 +1452,7 @@ export function renderCashierView({
         targetInput.scrollIntoView();
       }
       targetInput.focus({ preventScroll: true });
+      scheduleTextCaretAtEnd(targetInput);
       // Keep floating autocomplete card aligned once smooth scroll settles (normal mode only)
       if (!saleDraft.freeEntryMode) {
         requestAnimationFrame(() => {
@@ -1464,6 +1504,7 @@ export function renderCashierView({
     root.querySelectorAll('[data-cfield="name"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
       input.addEventListener('focus', () => {
+        scheduleTextCaretAtEnd(input);
         if (!saleDraft.freeEntryMode) {
           renderAutocomplete(root, idx, input.value);
         }
@@ -1492,12 +1533,12 @@ export function renderCashierView({
           if (saleDraft.freeEntryMode) {
             // Free-entry chain: الصنف -> الوحدة -> الكمية -> السعر -> صف جديد
             const unitInput = root.querySelector(`[data-cfield="unit"][data-idx="${idx}"]`);
-            focusAndSelect(unitInput);
+            focusTextAtEnd(unitInput);
           } else {
             // Normal mode: close autocomplete & keep manual text, jump straight to الكمية
             closeAllAutocomplete(root);
             const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
-            focusAndSelect(qtyInput);
+            focusNumericSmart(qtyInput);
           }
         }
       });
@@ -1519,6 +1560,9 @@ export function renderCashierView({
     // Free-entry direct text input for Unit (never saved to permanent customUnits!)
     root.querySelectorAll('input[data-cfield="unit"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
+      input.addEventListener('focus', () => {
+        scheduleTextCaretAtEnd(input);
+      });
       input.addEventListener('input', () => {
         if (!saleDraft.items[idx]) return;
         saleDraft.items[idx].unit = input.value;
@@ -1533,7 +1577,7 @@ export function renderCashierView({
             saleDraft.items[idx].freeEntry = true;
           }
           const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
-          focusAndSelect(qtyInput);
+          focusNumericSmart(qtyInput);
         }
       });
     });
@@ -1556,6 +1600,9 @@ export function renderCashierView({
 
     root.querySelectorAll('[data-cfield="qty"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
+      input.addEventListener('focus', () => {
+        scheduleNumericFocusCaret(input);
+      });
       input.addEventListener('input', () => {
         if (!saleDraft.items[idx]) return;
         saleDraft.items[idx].qty = input.value;
@@ -1568,13 +1615,16 @@ export function renderCashierView({
         if (isNextKey(e)) {
           e.preventDefault();
           const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
-          focusAndSelect(priceInput);
+          focusNumericSmart(priceInput);
         }
       });
     });
 
     root.querySelectorAll('[data-cfield="unitPrice"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
+      input.addEventListener('focus', () => {
+        scheduleNumericFocusCaret(input);
+      });
       input.addEventListener('input', () => {
         if (!saleDraft.items[idx]) return;
         saleDraft.items[idx].unitPrice = input.value;
