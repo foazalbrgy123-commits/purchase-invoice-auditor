@@ -480,7 +480,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
           <div id="ble-progress-bar" style="width:0%;height:100%;background:var(--brand,#0b6e4f);transition:width 100ms linear;"></div>
         </div>
         <div class="text-xs text-muted" id="ble-meta-text" style="text-align:center;">
-          1-bit Monochrome • دفعات <span class="num">${activeChunkHint}B</span> / <span class="num">${BLE_CHUNK_DELAY_MS}ms</span> • قص الفراغات بـ ESC J
+          صورة متصلة GS v 0 • دفعات <span class="num">${activeChunkHint}B</span> / <span class="num">${BLE_CHUNK_DELAY_MS}ms</span> • إرسال مؤكّد (With Response)
         </div>
       </div>
     `,
@@ -525,27 +525,27 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
 
       const raster = encodeCanvasToEscPosRasterWithStats(canvas, {
         threshold: 190,
-        bandHeight: 128,
         feedLines: 3,
       });
       const escPosBytes = raster.bytes;
       const kb = (escPosBytes.length / 1024).toFixed(1);
-      const savedRows = raster.trimmedTop + raster.trimmedBottom + raster.compressedRows;
-      const chunkStart = getPreferredChunkSize(liveConn.device, liveConn.characteristic) || BLE_CHUNK_SIZE;
+      const savedRows = (raster.trimmedTop || 0) + (raster.trimmedBottom || 0);
+      const chunkStart = BLE_CHUNK_SIZE;
 
       if (!modalClosed) {
         if (statusEl) {
-          statusEl.textContent = `جاري الإرسال إلى ${printerName}... (0%)`;
+          statusEl.textContent = `جاري تهيئة الطابعة ثم الإرسال إلى ${printerName}... (0%)`;
         }
         if (metaEl) {
-          const trimNote = savedRows > 0 ? ` • ضُغط ${savedRows} صف أبيض` : '';
-          metaEl.textContent = `الحجم: ${kb} KB (${canvas.width}×${canvas.height}px)${trimNote} • دفعات ${chunkStart}B / ${BLE_CHUNK_DELAY_MS}ms`;
+          const trimNote = savedRows > 0 ? ` • قُصّ ${savedRows}px هامش` : '';
+          metaEl.textContent = `الحجم: ${kb} KB (${canvas.width}×${raster.encodedHeight}px)${trimNote} • ${chunkStart}B / ${BLE_CHUNK_DELAY_MS}ms مؤكّد`;
         }
       }
 
       const sendResult = await sendEscPosBytes(liveConn.characteristic, escPosBytes, {
         chunkSize: chunkStart,
         delayMs: BLE_CHUNK_DELAY_MS,
+        initDelayMs: 100,
         onProgress({ sent, percent, chunkSize: curChunk }) {
           setProgress(percent, 'جاري الطباعة... لا تغلق الشاشة');
           if (!modalClosed) {
@@ -557,7 +557,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
         },
       });
 
-      return { kb, savedRows, sendResult, raster, width: canvas.width, height: canvas.height };
+      return { kb, savedRows, sendResult, raster, width: canvas.width, height: raster.encodedHeight };
     },
     { label: invLabel, bannerText: 'جاري الطباعة... لا تغلق الشاشة' }
   );
@@ -569,7 +569,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
     if (!modalClosed && stateEl) {
       const trimInfo =
         res.savedRows > 0
-          ? ` • تم قص/ضغط <span class="num">${res.savedRows}</span> صف فارغ (${res.raster.compressedGaps} فجوة ESC J)`
+          ? ` • تم قص <span class="num">${res.savedRows}px</span> من الهوامش البيضاء`
           : '';
       stateEl.innerHTML = `
         <div class="alert-item ok">
@@ -577,7 +577,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
           <div>
             <div class="alert-title">تم إرسال الفاتورة للطابعة بنجاح</div>
             <div class="alert-desc">
-              الطابعة: <strong>${escapeHtml(printerName)}</strong> • تم إرسال <span class="num">${res.kb} KB</span> بحزم <span class="num">${res.sendResult.chunkSizeUsed}B</span> (${res.sendResult.useNoResponse ? 'بدون انتظار رد' : 'بانتظار رد'})${trimInfo}.
+              الطابعة: <strong>${escapeHtml(printerName)}</strong> • تم إرسال صورة متصلة <span class="num">${res.kb} KB</span> (<span class="num">${res.raster.widthBytes}B</span>/صف) بحزم <span class="num">${res.sendResult.chunkSizeUsed}B</span> / <span class="num">${BLE_CHUNK_DELAY_MS}ms</span> (إرسال مؤكّد)${trimInfo}.
             </div>
           </div>
         </div>

@@ -1,5 +1,6 @@
-// Direct Web Bluetooth (BLE) ESC/POS Raster Printer Engine — High-Speed Persistent Connection
-// Preserves full thermal accuracy: 576px (80mm) / 384px (58mm), strict 1-bit monochrome, ESC J blank-gap compression.
+// Direct Web Bluetooth (BLE) ESC/POS Raster Printer Engine — Buffer-Safe Mode
+// Persistent GATT connection + single continuous GS v 0 image (no ESC J / no band splitting)
+// + writeValueWithResponse/writeValue + 100-byte chunks + 20ms delay + ESC @ 100ms init settle.
 export const BLE_PRINTER_SERVICES = [
   '000018f0-0000-1000-8000-00805f9b34fb', // Standard BLE POS/Thermal Printer Service
   '49535343-fe7d-4ae5-8fa9-9fafd205e455', // ISSC Transparent UART (RONGTA / portable printers)
@@ -16,12 +17,10 @@ const PREFERRED_WRITE_CHARS = [
   '0000ff02-0000-1000-8000-00805f9b34fb', // Generic ff00 write char
 ];
 
-// High-speed safe adaptive chunking (240..512 bytes with automatic fallback to 180 bytes)
-export const BLE_CHUNK_SIZE = 240;
-export const BLE_MAX_CHUNK_SIZE = 512;
-export const BLE_FALLBACK_CHUNK_SIZE = 180;
-export const BLE_CHUNK_DELAY_MS = 6; // 5..8ms safe inter-packet spacing for writeValueWithoutResponse
-export const BLE_BLANK_GAP_THRESHOLD_PX = 16; // Replace internal blank white runs > 16px with ESC J n
+// Strictly safe limits to prevent thermal printer buffer overflow & garbage symbols
+export const BLE_CHUNK_SIZE = 100; // max 100 bytes per packet
+export const BLE_CHUNK_DELAY_MS = 20; // fixed 20ms delay between every chunk
+export const BLE_INIT_DELAY_MS = 100; // 100ms settle after ESC @ init before image data
 
 const META_KEY = 'pia_ble_printer_meta';
 
@@ -29,7 +28,6 @@ const META_KEY = 'pia_ble_printer_meta';
 let cachedDevice = null;
 let cachedServer = null;
 let cachedCharacteristic = null;
-const deviceChunkSizeCache = new Map();
 
 export class BlePrinterError extends Error {
   constructor(code, message) {
@@ -64,13 +62,8 @@ export function getSavedPrinterMeta() {
   }
 }
 
-function getDeviceChunkKey(device, characteristic) {
-  return device?.id || device?.name || characteristic?.uuid || 'default';
-}
-
-export function getPreferredChunkSize(device = cachedDevice, characteristic = cachedCharacteristic) {
-  const key = getDeviceChunkKey(device, characteristic);
-  return deviceChunkSizeCache.get(key) || BLE_CHUNK_SIZE;
+export function getPreferredChunkSize() {
+  return BLE_CHUNK_SIZE;
 }
 
 export function getConnectedPrinterInfo() {
@@ -80,7 +73,7 @@ export function getConnectedPrinterInfo() {
     connected,
     hasCachedDevice: Boolean(cachedDevice),
     name,
-    chunkSize: getPreferredChunkSize(),
+    chunkSize: BLE_CHUNK_SIZE,
   };
 }
 
@@ -88,6 +81,10 @@ export function isWebBluetoothSupported() {
   return typeof navigator !== 'undefined' && Boolean(navigator.bluetooth?.requestDevice);
 }
 
+/**
+ * Strongly prefers characteristics supporting acknowledged write (`properties.write`)
+ * so `writeValueWithResponse` / `writeValue` can guarantee every 100-byte packet arrives.
+ */
 async function resolveWritableCharacteristic(server) {
   const services = [];
   for (const uuid of BLE_PRINTER_SERVICES) {
@@ -109,7 +106,11 @@ async function resolveWritableCharacteristic(server) {
     }
   }
 
-  let fallbackChar = null;
+  let preferredWithResponse = null;
+  let anyWithResponse = null;
+  let preferredFallback = null;
+  let anyFallback = null;
+
   for (const svc of services) {
     let chars = [];
     try {
@@ -119,18 +120,19 @@ async function resolveWritableCharacteristic(server) {
     }
     for (const ch of chars) {
       const uuid = String(ch.uuid || '').toLowerCase();
-      const canWrite = Boolean(ch.properties?.writeWithoutResponse || ch.properties?.write);
-      if (!canWrite) continue;
-      if (PREFERRED_WRITE_CHARS.includes(uuid)) {
-        return ch;
-      }
-      if (!fallbackChar) {
-        fallbackChar = ch;
-      }
+      const canWriteAck = Boolean(ch.properties?.write);
+      const canWriteAny = Boolean(canWriteAck || ch.properties?.writeWithoutResponse);
+      if (!canWriteAny) continue;
+
+      const isPreferred = PREFERRED_WRITE_CHARS.includes(uuid);
+      if (canWriteAck && isPreferred && !preferredWithResponse) preferredWithResponse = ch;
+      else if (canWriteAck && !anyWithResponse) anyWithResponse = ch;
+      else if (isPreferred && !preferredFallback) preferredFallback = ch;
+      else if (!anyFallback) anyFallback = ch;
     }
   }
 
-  return fallbackChar;
+  return preferredWithResponse || anyWithResponse || preferredFallback || anyFallback;
 }
 
 function attachDisconnectListener(device) {
@@ -199,7 +201,7 @@ export async function connectBluetoothPrinter() {
     );
   }
 
-  // 1. Reuse persistent active GATT connection immediately (zero pairing / reconnect overhead)
+  // 1. Reuse persistent active GATT connection immediately
   if (cachedDevice?.gatt?.connected && cachedServer && cachedCharacteristic) {
     return {
       device: cachedDevice,
@@ -279,33 +281,115 @@ function isRowAllWhite(data, width, y, threshold) {
 }
 
 /**
- * Encodes a vertical raster slice [yStart .. yEnd] into GS v 0 band commands (max 128 rows per band).
+ * Trims ONLY excessive empty white rows at the top and bottom of a canvas
+ * before converting to ESC/POS (internal rows are never split or modified).
  */
-function encodeRasterRange(parts, data, width, yStart, yEnd, bytesPerRow, threshold, safeBand) {
-  const xL = bytesPerRow & 0xff;
-  const xH = (bytesPerRow >> 8) & 0xff;
+export function trimCanvasVerticalWhitespace(canvas, { threshold = 190 } = {}) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx || canvas.height === 0 || canvas.width === 0) {
+    return { canvas, trimmedTop: 0, trimmedBottom: 0 };
+  }
+  const { width, height } = canvas;
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const data = imgData.data;
 
-  for (let y = yStart; y <= yEnd; y += safeBand) {
-    const h = Math.min(safeBand, yEnd - y + 1);
-    const yL = h & 0xff;
-    const yH = (h >> 8) & 0xff;
+  let firstDarkRow = -1;
+  let lastDarkRow = -1;
+  for (let y = 0; y < height; y++) {
+    if (!isRowAllWhite(data, width, y, threshold)) {
+      if (firstDarkRow === -1) firstDarkRow = y;
+      lastDarkRow = y;
+    }
+  }
 
-    const band = new Uint8Array(8 + bytesPerRow * h);
-    // GS v 0 m xL xH yL yH
-    band[0] = 0x1d;
-    band[1] = 0x76;
-    band[2] = 0x30;
-    band[3] = 0x00;
-    band[4] = xL;
-    band[5] = xH;
-    band[6] = yL;
-    band[7] = yH;
+  if (firstDarkRow === -1) {
+    return { canvas, trimmedTop: 0, trimmedBottom: 0 };
+  }
+
+  const trimmedTop = firstDarkRow;
+  const trimmedBottom = height - 1 - lastDarkRow;
+  if (trimmedTop === 0 && trimmedBottom === 0) {
+    return { canvas, trimmedTop: 0, trimmedBottom: 0 };
+  }
+
+  const croppedHeight = lastDarkRow - firstDarkRow + 1;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = width;
+  outCanvas.height = croppedHeight;
+  const outCtx = outCanvas.getContext('2d');
+  outCtx.fillStyle = '#ffffff';
+  outCtx.fillRect(0, 0, width, croppedHeight);
+  outCtx.drawImage(canvas, 0, firstDarkRow, width, croppedHeight, 0, 0, width, croppedHeight);
+
+  return { canvas: outCanvas, trimmedTop, trimmedBottom };
+}
+
+/**
+ * Pure ESC/POS single continuous GS v 0 Raster Bit Image encoder (NO band splitting, NO ESC J).
+ * - widthBytes = Math.ceil(width / 8) (e.g. Math.ceil(576 / 8) = 72 bytes)
+ * - Exact Little Endian dimensions: xL, xH, yL, yH
+ * - Strict 1-bit monochrome (#000000 => bit 1, #FFFFFF => bit 0)
+ * - Trims ONLY empty top/bottom white margins
+ * - Wraps with ESC @ (init), ESC a 1 (center), single GS v 0 image, ESC d 3 (feed)
+ */
+export function encodeImageDataToEscPosRasterWithStats(
+  imageData,
+  { threshold = 190, feedLines = 3, trimWhitespace = true } = {}
+) {
+  const width = imageData.width;
+  const height = imageData.height;
+  const data = imageData.data;
+
+  const widthBytes = Math.ceil(width / 8); // 576 / 8 = 72 bytes
+  const safeFeed = Math.max(0, Math.min(255, Math.floor(feedLines)));
+
+  let firstDarkRow = 0;
+  let lastDarkRow = height - 1;
+
+  if (trimWhitespace && height > 0) {
+    firstDarkRow = -1;
+    lastDarkRow = -1;
+    for (let y = 0; y < height; y++) {
+      if (!isRowAllWhite(data, width, y, threshold)) {
+        if (firstDarkRow === -1) firstDarkRow = y;
+        lastDarkRow = y;
+      }
+    }
+  }
+
+  let trimmedTop = 0;
+  let trimmedBottom = 0;
+  let encodedHeight = 0;
+  let rasterBlock = null;
+
+  if (height === 0 || firstDarkRow === -1) {
+    trimmedTop = height;
+  } else {
+    trimmedTop = firstDarkRow;
+    trimmedBottom = height - 1 - lastDarkRow;
+    encodedHeight = lastDarkRow - firstDarkRow + 1;
+
+    // Single continuous GS v 0 m xL xH yL yH block (Little Endian widthBytes & height)
+    const xL = widthBytes & 0xff;
+    const xH = (widthBytes >> 8) & 0xff;
+    const yL = encodedHeight & 0xff;
+    const yH = (encodedHeight >> 8) & 0xff;
+
+    rasterBlock = new Uint8Array(8 + widthBytes * encodedHeight);
+    rasterBlock[0] = 0x1d; // GS
+    rasterBlock[1] = 0x76; // v
+    rasterBlock[2] = 0x30; // 0
+    rasterBlock[3] = 0x00; // m = 0 (normal density)
+    rasterBlock[4] = xL;
+    rasterBlock[5] = xH;
+    rasterBlock[6] = yL;
+    rasterBlock[7] = yH;
 
     let outOffset = 8;
-    for (let dy = 0; dy < h; dy++) {
-      const curY = y + dy;
-      const rowPixelBase = curY * width * 4;
-      for (let bx = 0; bx < bytesPerRow; bx++) {
+    for (let dy = 0; dy < encodedHeight; dy++) {
+      const y = firstDarkRow + dy;
+      const rowPixelBase = y * width * 4;
+      for (let bx = 0; bx < widthBytes; bx++) {
         let byteVal = 0;
         const xBase = bx * 8;
         for (let bit = 0; bit < 8; bit++) {
@@ -319,164 +403,36 @@ function encodeRasterRange(parts, data, width, yStart, yEnd, bytesPerRow, thresh
             byteVal |= 0x80 >> bit; // MSB = leftmost pixel
           }
         }
-        band[outOffset++] = byteVal;
-      }
-    }
-    parts.push(band);
-  }
-}
-
-/**
- * Emits ESC J n dot-feed commands for tall internal blank gaps (supports > 255 dots cleanly).
- */
-function pushEscJFeed(parts, dotCount) {
-  let remaining = Math.max(0, Math.round(dotCount));
-  while (remaining > 0) {
-    const step = Math.min(255, remaining);
-    parts.push(new Uint8Array([0x1b, 0x4a, step])); // ESC J n
-    remaining -= step;
-  }
-}
-
-/**
- * Pure ESC/POS Raster Bit Image encoder with lossless whitespace optimization:
- * - Strict 1-bit monochrome (#000000 => bit 1, #FFFFFF => bit 0)
- * - Trims empty white rows at the top and bottom of the receipt image
- * - Replaces internal white gaps taller than 16px with compact ESC J n paper-feed commands
- * - Preserves exact 576px (80mm) / 384px (58mm) width and vertical layout spacing
- */
-export function encodeImageDataToEscPosRasterWithStats(
-  imageData,
-  {
-    threshold = 190,
-    bandHeight = 128,
-    feedLines = 3,
-    blankGapThreshold = BLE_BLANK_GAP_THRESHOLD_PX,
-    trimWhitespace = true,
-  } = {}
-) {
-  const width = imageData.width;
-  const height = imageData.height;
-  const data = imageData.data;
-
-  const bytesPerRow = Math.ceil(width / 8);
-  const safeBand = Math.max(1, Math.min(255, Math.floor(bandHeight)));
-  const safeFeed = Math.max(0, Math.min(255, Math.floor(feedLines)));
-  const safeGap = Math.max(2, Math.floor(blankGapThreshold));
-
-  const parts = [
-    new Uint8Array([0x1b, 0x40]), // ESC @ — Initialize printer
-    new Uint8Array([0x1b, 0x61, 0x01]), // ESC a 1 — Center align
-  ];
-
-  // Classify rows as white/non-white once
-  let firstDarkRow = 0;
-  let lastDarkRow = height - 1;
-  let rowIsWhite = null;
-
-  if (trimWhitespace && height > 0) {
-    rowIsWhite = new Uint8Array(height);
-    firstDarkRow = -1;
-    lastDarkRow = -1;
-    for (let y = 0; y < height; y++) {
-      const white = isRowAllWhite(data, width, y, threshold);
-      rowIsWhite[y] = white ? 1 : 0;
-      if (!white) {
-        if (firstDarkRow === -1) firstDarkRow = y;
-        lastDarkRow = y;
+        rasterBlock[outOffset++] = byteVal;
       }
     }
   }
 
-  let trimmedTop = 0;
-  let trimmedBottom = 0;
-  let compressedGaps = 0;
-  let compressedRows = 0;
-  let encodedHeight = 0;
+  const initCmd = new Uint8Array([0x1b, 0x40]); // ESC @ — Initialize printer
+  const centerCmd = new Uint8Array([0x1b, 0x61, 0x01]); // ESC a 1 — Center align
+  const feedCmd = safeFeed > 0 ? new Uint8Array([0x1b, 0x64, safeFeed]) : new Uint8Array(0); // ESC d n
 
-  if (height === 0 || firstDarkRow === -1) {
-    trimmedTop = height;
-  } else {
-    trimmedTop = firstDarkRow;
-    trimmedBottom = height - 1 - lastDarkRow;
-
-    if (!trimWhitespace) {
-      encodeRasterRange(parts, data, width, 0, height - 1, bytesPerRow, threshold, safeBand);
-      encodedHeight = height;
-    } else {
-      let segmentStart = firstDarkRow;
-      let y = firstDarkRow;
-
-      while (y <= lastDarkRow) {
-        if (rowIsWhite[y] === 1) {
-          let whiteEnd = y;
-          while (whiteEnd + 1 <= lastDarkRow && rowIsWhite[whiteEnd + 1] === 1) {
-            whiteEnd++;
-          }
-          const runLen = whiteEnd - y + 1;
-          if (runLen > safeGap) {
-            // Flush preceding content rows up to (y - 1)
-            if (y - 1 >= segmentStart) {
-              encodeRasterRange(
-                parts,
-                data,
-                width,
-                segmentStart,
-                y - 1,
-                bytesPerRow,
-                threshold,
-                safeBand
-              );
-              encodedHeight += y - segmentStart;
-            }
-            // Replace long internal blank gap with ESC J n
-            pushEscJFeed(parts, runLen);
-            compressedGaps += 1;
-            compressedRows += runLen;
-            segmentStart = whiteEnd + 1;
-          }
-          y = whiteEnd + 1;
-        } else {
-          y++;
-        }
-      }
-
-      // Flush final content segment
-      if (lastDarkRow >= segmentStart) {
-        encodeRasterRange(
-          parts,
-          data,
-          width,
-          segmentStart,
-          lastDarkRow,
-          bytesPerRow,
-          threshold,
-          safeBand
-        );
-        encodedHeight += lastDarkRow - segmentStart + 1;
-      }
-    }
-  }
-
-  // Feed blank lines at end (ESC d n)
-  if (safeFeed > 0) {
-    parts.push(new Uint8Array([0x1b, 0x64, safeFeed]));
-  }
-
-  const totalLength = parts.reduce((sum, p) => sum + p.length, 0);
+  const totalLength =
+    initCmd.length + centerCmd.length + (rasterBlock ? rasterBlock.length : 0) + feedCmd.length;
   const bytes = new Uint8Array(totalLength);
   let pos = 0;
-  for (const p of parts) {
-    bytes.set(p, pos);
-    pos += p.length;
+  bytes.set(initCmd, pos);
+  pos += initCmd.length;
+  bytes.set(centerCmd, pos);
+  pos += centerCmd.length;
+  if (rasterBlock) {
+    bytes.set(rasterBlock, pos);
+    pos += rasterBlock.length;
+  }
+  if (feedCmd.length > 0) {
+    bytes.set(feedCmd, pos);
   }
 
   return {
     bytes,
+    widthBytes,
     trimmedTop,
     trimmedBottom,
-    compressedGaps,
-    compressedRows,
     originalHeight: height,
     encodedHeight,
   };
@@ -487,97 +443,93 @@ export function encodeImageDataToEscPosRaster(imageData, options = {}) {
 }
 
 export function encodeCanvasToEscPosRasterWithStats(canvas, options = {}) {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const { canvas: trimmedCanvas, trimmedTop, trimmedBottom } = options.trimWhitespace === false
+    ? { canvas, trimmedTop: 0, trimmedBottom: 0 }
+    : trimCanvasVerticalWhitespace(canvas, { threshold: options.threshold ?? 190 });
+
+  const ctx = trimmedCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) {
     throw new BlePrinterError('canvas_error', 'تعذر قراءة بيانات صورة الفاتورة.');
   }
-  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  return encodeImageDataToEscPosRasterWithStats(imageData, options);
+  const imageData = ctx.getImageData(0, 0, trimmedCanvas.width, trimmedCanvas.height);
+  const res = encodeImageDataToEscPosRasterWithStats(imageData, {
+    ...options,
+    trimWhitespace: false, // already trimmed cleanly on canvas above
+  });
+  return {
+    ...res,
+    trimmedTop,
+    trimmedBottom,
+    originalHeight: canvas.height,
+  };
 }
 
 export function encodeCanvasToEscPosRaster(canvas, options = {}) {
   return encodeCanvasToEscPosRasterWithStats(canvas, options).bytes;
 }
 
-function buildChunkFallbackLadder(requestedSize) {
-  const clamped = Math.max(BLE_FALLBACK_CHUNK_SIZE, Math.min(BLE_MAX_CHUNK_SIZE, Math.floor(requestedSize || BLE_CHUNK_SIZE)));
-  const ladder = [clamped];
-  if (clamped > 240) ladder.push(240);
-  if (clamped > BLE_FALLBACK_CHUNK_SIZE) ladder.push(BLE_FALLBACK_CHUNK_SIZE);
-  return ladder;
-}
-
-function isPacketSizeError(err) {
-  const msg = String(err?.message || err?.name || '').toLowerCase();
-  return (
-    msg.includes('invalid') ||
-    msg.includes('length') ||
-    msg.includes('size') ||
-    msg.includes('mtu') ||
-    msg.includes('not supported') ||
-    msg.includes('gatt operation failed') ||
-    msg.includes('value')
+/**
+ * Guaranteed acknowledged BLE write: strictly uses writeValueWithResponse / writeValue
+ * (NEVER writeValueWithoutResponse) so zero bytes are lost in the printer buffer.
+ */
+async function writeChunkAcknowledged(characteristic, chunk) {
+  if (typeof characteristic.writeValueWithResponse === 'function') {
+    return characteristic.writeValueWithResponse(chunk);
+  }
+  if (typeof characteristic.writeValue === 'function') {
+    return characteristic.writeValue(chunk);
+  }
+  throw new BlePrinterError(
+    'write_unsupported',
+    'الطابعة لا تدعم الإرسال المؤكّد (writeValueWithResponse / writeValue).'
   );
 }
 
 /**
- * Sends ESC/POS bytes to a BLE GATT characteristic using high-speed adaptive chunking:
- * - Starts at safe max (240..512 bytes, remembering winning size per device)
- * - Automatically falls back to 180 bytes if the printer rejects the larger packet
- * - Prefers writeValueWithoutResponse when supported with 6ms delay between chunks
+ * Sends ESC/POS bytes to a BLE GATT characteristic safely:
+ * - Always sends ESC @ ([0x1B, 0x40]) first and waits 100ms to clear the printer buffer
+ * - Strictly uses writeValueWithResponse / writeValue (never writeValueWithoutResponse)
+ * - Fixed chunk size max 100 bytes with fixed 20ms delay between every chunk
  */
 export async function sendEscPosBytes(
   characteristic,
   bytes,
   {
-    chunkSize = getPreferredChunkSize(cachedDevice, characteristic),
+    chunkSize = BLE_CHUNK_SIZE,
     delayMs = BLE_CHUNK_DELAY_MS,
+    initDelayMs = BLE_INIT_DELAY_MS,
     onProgress = null,
-    deviceKey = getDeviceChunkKey(cachedDevice, characteristic),
   } = {}
 ) {
-  const total = bytes.length;
-  const useNoResponse = Boolean(
-    characteristic.properties?.writeWithoutResponse &&
-      typeof characteristic.writeValueWithoutResponse === 'function'
-  );
+  const safeChunkSize = Math.max(1, Math.min(BLE_CHUNK_SIZE, Math.floor(chunkSize || BLE_CHUNK_SIZE)));
+  const safeDelayMs = Math.max(BLE_CHUNK_DELAY_MS, Math.floor(delayMs ?? BLE_CHUNK_DELAY_MS));
+  const safeInitDelay = Math.max(0, Math.floor(initDelayMs ?? BLE_INIT_DELAY_MS));
 
-  const writeChunk = (chunk) =>
-    useNoResponse
-      ? characteristic.writeValueWithoutResponse(chunk)
-      : characteristic.writeValue(chunk);
+  // 1. Send ESC @ init command first, then pause 100ms to clear printer RAM/buffer
+  const escInit = new Uint8Array([0x1b, 0x40]);
+  await writeChunkAcknowledged(characteristic, escInit);
+  if (safeInitDelay > 0) {
+    await sleep(safeInitDelay);
+  }
 
-  const ladder = buildChunkFallbackLadder(chunkSize);
-  let ladderIdx = 0;
-  let activeChunkSize = ladder[ladderIdx];
+  // Avoid sending duplicate leading ESC @ if already present at start of encoded bytes
+  const startOffset =
+    bytes.length >= 2 && bytes[0] === 0x1b && bytes[1] === 0x40 ? 2 : 0;
+  const payload = startOffset > 0 ? bytes.subarray(startOffset) : bytes;
+  const total = payload.length;
+
   let offset = 0;
-
   while (offset < total) {
-    const end = Math.min(offset + activeChunkSize, total);
-    const chunk = bytes.slice(offset, end);
+    const end = Math.min(offset + safeChunkSize, total);
+    const chunk = payload.slice(offset, end);
 
     try {
-      await writeChunk(chunk);
+      await writeChunkAcknowledged(characteristic, chunk);
     } catch (err) {
-      // Automatically step down chunk size (e.g. 512 -> 240 -> 180) if printer rejects packet size
-      if (ladderIdx + 1 < ladder.length && isPacketSizeError(err)) {
-        ladderIdx += 1;
-        activeChunkSize = ladder[ladderIdx];
-        deviceChunkSizeCache.set(deviceKey, activeChunkSize);
-        await sleep(25);
-        continue;
-      }
-
-      // Single retry on transient GATT busy/network error (with fallback to 180B if available)
-      await sleep(50);
+      // Single gentle retry on transient GATT busy/network error
+      await sleep(80);
       try {
-        if (ladderIdx + 1 < ladder.length) {
-          ladderIdx += 1;
-          activeChunkSize = ladder[ladderIdx];
-          deviceChunkSizeCache.set(deviceKey, activeChunkSize);
-          continue;
-        }
-        await writeChunk(chunk);
+        await writeChunkAcknowledged(characteristic, chunk);
       } catch (retryErr) {
         throw new BlePrinterError(
           'write_failed',
@@ -592,15 +544,14 @@ export async function sendEscPosBytes(
         sent: offset,
         total,
         percent: total > 0 ? Math.round((offset / total) * 100) : 100,
-        chunkSize: activeChunkSize,
+        chunkSize: safeChunkSize,
       });
     }
 
-    if (offset < total && delayMs > 0) {
-      await sleep(delayMs);
+    if (offset < total && safeDelayMs > 0) {
+      await sleep(safeDelayMs);
     }
   }
 
-  deviceChunkSizeCache.set(deviceKey, activeChunkSize);
-  return { chunkSizeUsed: activeChunkSize, useNoResponse, bytesSent: total };
+  return { chunkSizeUsed: safeChunkSize, useNoResponse: false, bytesSent: total };
 }
