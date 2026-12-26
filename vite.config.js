@@ -3,12 +3,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Generates a unique build timestamp on every production build,
- * writes dist/version.json, and stamps dist/sw.js with the version
- * so Netlify deploys trigger immediate PWA Service Worker updates.
+ * Stamps dist/version.json with semantic version from package.json (e.g. 1.1.0)
+ * and stamps dist/sw.js with a unique version+timestamp cache key so both
+ * Capacitor OTA Live Updates and Netlify PWA Service Worker updates trigger cleanly.
  */
 function instantUpdateStampPlugin() {
-  const buildVersion = `${new Date().toISOString().replace(/[:.TZ-]/g, '').slice(0, 14)}`;
+  let pkgVersion = '1.1.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
+    if (pkg?.version) pkgVersion = String(pkg.version);
+  } catch {
+    // keep default version
+  }
+  const buildStamp = `${new Date().toISOString().replace(/[:.TZ-]/g, '').slice(0, 14)}`;
+  const cacheVersion = `${pkgVersion}-${buildStamp}`;
   const buildDate = new Date().toISOString();
 
   return {
@@ -16,7 +24,7 @@ function instantUpdateStampPlugin() {
     config() {
       return {
         define: {
-          __APP_VERSION__: JSON.stringify(buildVersion),
+          __APP_VERSION__: JSON.stringify(pkgVersion),
           __APP_BUILD_DATE__: JSON.stringify(buildDate),
         },
       };
@@ -25,9 +33,10 @@ function instantUpdateStampPlugin() {
       const distDir = path.resolve(process.cwd(), 'dist');
       if (!fs.existsSync(distDir)) return;
 
-      // 1. Write version.json
+      // 1. Write version.json using package.json version
       const versionPayload = {
-        version: buildVersion,
+        version: pkgVersion,
+        buildStamp,
         builtAt: buildDate,
         channel: 'production',
       };
@@ -37,13 +46,13 @@ function instantUpdateStampPlugin() {
         'utf-8'
       );
 
-      // 2. Inject build version into dist/sw.js
+      // 2. Inject unique cache version into dist/sw.js
       const swPath = path.join(distDir, 'sw.js');
       if (fs.existsSync(swPath)) {
         const swContent = fs.readFileSync(swPath, 'utf-8');
         fs.writeFileSync(
           swPath,
-          swContent.replaceAll('__BUILD_VERSION__', buildVersion),
+          swContent.replaceAll('__BUILD_VERSION__', cacheVersion),
           'utf-8'
         );
       }

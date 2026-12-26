@@ -1,7 +1,7 @@
 {
-  "name": "مدقق فواتير المشتريات",
-  "short_name": "مدقق الفواتير",
-  "description": "تدقيق ذكي وفوري لفواتير المشتريات واكتشاف الفروقات الحسابية وتغيرات الأسعار باستخدام الذكاء الاصطناعي والتخزين المحلي فائق السرعة.",
+  "name": "مدقق فواتير التعاون",
+  "short_name": "مدقق التعاون",
+  "description": "تدقيق ذكي وفوري لفواتير المشتريات والكاشير السريع لتموينات التعاون للمواد الغذائية والبهارات.",
   "id": "/",
   "start_url": "/?tab=cashier&source=pwa",
   "scope": "/",
@@ -10,8 +10,8 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "portrait",
-  "background_color": "#F4F5F1",
-  "theme_color": "#0B6E4F",
+  "background_color": "#F8FAFC",
+  "theme_color": "#0D3B94",
   "categories": ["business", "finance", "productivity"],
   "icons": [
     {

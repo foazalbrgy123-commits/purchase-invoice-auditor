@@ -1,49 +1,55 @@
 /* ============================================================================
-   مدقق فواتير المشتريات — Design System & Mobile-First RTL Stylesheet
+   مدقق فواتير التعاون — Design System & Mobile-First RTL Stylesheet
+   Brand Identity: Royal Blue #0D3B94 • Warm Orange #E57D00 • Off-White #F8FAFC
    ============================================================================ */
 
 :root {
-  /* Core Surfaces — Warm Ledger Paper */
-  --bg: #f4f5f1;
-  --bg-elevated: #fcfcf9;
+  /* Core Surfaces — Crisp Cooperation Off-White */
+  --bg: #f8fafc;
+  --bg-elevated: #ffffff;
   --surface: #ffffff;
-  --surface-subtle: #f0f2ec;
-  --surface-hover: #e9ece4;
+  --surface-subtle: #f1f5f9;
+  --surface-hover: #e8eef5;
 
   /* Ink & Typography */
-  --ink: #111915;
-  --ink-secondary: #435048;
-  --ink-muted: #66736b;
+  --ink: #0f172a;
+  --ink-secondary: #334155;
+  --ink-muted: #64748b;
   --ink-inverse: #ffffff;
 
-  /* Brand — Deep Emerald Ledger */
-  --brand: #0b6e4f;
-  --brand-hover: #08563d;
-  --brand-soft: #e6f4ee;
-  --brand-soft-strong: #cde9dc;
-  --brand-ink: #064e37;
+  /* Brand — Cooperation Royal Blue & Warm Orange */
+  --brand: #0d3b94;
+  --brand-hover: #092c70;
+  --brand-soft: #e8eefb;
+  --brand-soft-strong: #cddaf5;
+  --brand-ink: #082866;
 
-  /* Semantic Status */
-  --ok: #0b6e4f;
-  --ok-soft: #e6f4ee;
+  --accent: #e57d00;
+  --accent-hover: #c96c00;
+  --accent-soft: #fff3e0;
+  --accent-border: #fbd38d;
+
+  /* Semantic Status (kept clear & distinct) */
+  --ok: #15803d;
+  --ok-soft: #dcfce7;
   --warn: #b45309;
   --warn-soft: #fef3c7;
   --warn-border: #fcd34d;
   --danger: #be123c;
   --danger-soft: #ffe4e6;
   --danger-border: #fda4af;
-  --info: #1d4ed8;
-  --info-soft: #dbeafe;
+  --info: #0d3b94;
+  --info-soft: #e8eefb;
 
   /* Borders & Dividers */
-  --border: rgba(17, 25, 21, 0.09);
-  --border-strong: rgba(17, 25, 21, 0.16);
+  --border: rgba(13, 59, 148, 0.1);
+  --border-strong: rgba(13, 59, 148, 0.18);
 
   /* Elevation */
-  --shadow-xs: 0 1px 2px rgba(17, 25, 21, 0.04);
-  --shadow-sm: 0 2px 8px rgba(17, 25, 21, 0.05), 0 1px 2px rgba(17, 25, 21, 0.03);
-  --shadow-md: 0 10px 28px rgba(17, 25, 21, 0.08), 0 2px 6px rgba(17, 25, 21, 0.04);
-  --shadow-lg: 0 20px 50px rgba(17, 25, 21, 0.14);
+  --shadow-xs: 0 1px 2px rgba(13, 59, 148, 0.05);
+  --shadow-sm: 0 2px 8px rgba(13, 59, 148, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 10px 28px rgba(13, 59, 148, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 20px 50px rgba(13, 59, 148, 0.16);
 
   /* Radii */
   --r-xs: 8px;
@@ -53,8 +59,8 @@
   --r-pill: 999px;
 
   /* Layout Tokens */
-  --font: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, Arial, sans-serif;
-  --header-h: 60px;
+  --font: 'Cairo', 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, Arial, sans-serif;
+  --header-h: 62px;
   --nav-h: 68px;
   --rail-w: 248px;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -67,41 +73,46 @@
 }
 
 :root[data-theme='dark'] {
-  --bg: #0e1311;
-  --bg-elevated: #141a17;
-  --surface: #18201c;
-  --surface-subtle: #1f2924;
-  --surface-hover: #26332c;
+  --bg: #0a1222;
+  --bg-elevated: #0f1b33;
+  --surface: #132240;
+  --surface-subtle: #1a2c4f;
+  --surface-hover: #213761;
 
-  --ink: #eef2ef;
-  --ink-secondary: #bcc7c0;
-  --ink-muted: #8b9a90;
-  --ink-inverse: #09120e;
+  --ink: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --ink-inverse: #ffffff;
 
-  --brand: #2fb888;
-  --brand-hover: #44ca9b;
-  --brand-soft: rgba(47, 184, 136, 0.14);
-  --brand-soft-strong: rgba(47, 184, 136, 0.24);
-  --brand-ink: #6ee7b7;
+  --brand: #4f83f1;
+  --brand-hover: #6c98f5;
+  --brand-soft: rgba(79, 131, 241, 0.16);
+  --brand-soft-strong: rgba(79, 131, 241, 0.28);
+  --brand-ink: #b9d1ff;
+
+  --accent: #ff9d2e;
+  --accent-hover: #ffb157;
+  --accent-soft: rgba(229, 125, 0, 0.18);
+  --accent-border: rgba(255, 157, 46, 0.42);
 
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.14);
-  --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.14);
-  --warn-border: rgba(245, 158, 11, 0.35);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --warn-border: rgba(251, 191, 36, 0.35);
   --danger: #fb7185;
   --danger-soft: rgba(251, 113, 133, 0.14);
   --danger-border: rgba(251, 113, 133, 0.35);
   --info: #60a5fa;
-  --info-soft: rgba(96, 165, 250, 0.15);
+  --info-soft: rgba(96, 165, 250, 0.16);
 
-  --border: rgba(238, 242, 239, 0.08);
-  --border-strong: rgba(238, 242, 239, 0.16);
+  --border: rgba(241, 245, 249, 0.09);
+  --border-strong: rgba(241, 245, 249, 0.18);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
-  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.56);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.34);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.46);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.6);
 }
 
 /* Reset & Base */
@@ -2135,11 +2146,12 @@ img {
 }
 
 .shortcut-btn.green {
-  background: linear-gradient(145deg, #0d7d59 0%, #09583f 100%);
+  background: linear-gradient(145deg, #0d3b94 0%, #092c70 100%);
+  border-bottom: 2px solid #e57d00;
 }
 
 .shortcut-btn.orange {
-  background: linear-gradient(145deg, #f2741f 0%, #d45309 100%);
+  background: linear-gradient(145deg, #e57d00 0%, #c96c00 100%);
 }
 
 .shortcut-btn:hover {
@@ -4777,5 +4789,346 @@ body.scan-kb-open #scan-root {
   font-weight: 600;
   color: var(--ink-muted);
 }
+
+/* ============================================================================
+   Cooperation Brand Identity Override («تموينات التعاون للمواد الغذائية والبهارات»)
+   Primary: #0D3B94 | Secondary/Accent: #E57D00 | Surface BG: #F8FAFC
+   ============================================================================ */
+
+/* Boot Splash with official Cooperation logo */
+.boot-logo-wrap {
+  width: 104px;
+  height: 104px;
+  padding: 10px;
+  border-radius: 24px;
+  background: #ffffff;
+  border: 2px solid rgba(13, 59, 148, 0.14);
+  box-shadow: 0 12px 28px rgba(13, 59, 148, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.boot-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.boot-title {
+  color: #0d3b94;
+  font-weight: 800;
+  font-size: 1.2rem;
+}
+
+.boot-sub {
+  margin: -10px 0 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #e57d00;
+}
+
+.boot-bar span {
+  background: linear-gradient(90deg, #0d3b94 0%, #e57d00 100%);
+}
+
+/* Top AppBar / Header — Royal Blue #0D3B94 + white text/icons + warm orange line */
+.app-header {
+  background: linear-gradient(135deg, #0d3b94 0%, #092c70 100%);
+  color: #ffffff;
+  border-bottom: 3px solid #e57d00;
+  box-shadow: 0 4px 16px rgba(13, 59, 148, 0.22);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding-inline: 10px;
+  gap: 8px;
+}
+
+.header-brand {
+  gap: 8px;
+}
+
+.header-logo-wrap {
+  width: 38px;
+  height: 38px;
+  padding: 2px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1.5px solid rgba(229, 125, 0, 0.6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.header-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.header-titles h1 {
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 0.88rem;
+}
+
+.header-sub {
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 0.68rem;
+}
+
+.header-sub .status-dot {
+  background: #4ade80;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22);
+}
+
+.header-sub .status-dot.offline {
+  background: #fbbf24;
+}
+
+.header-actions {
+  gap: 5px;
+}
+
+.app-header .icon-btn {
+  width: 36px;
+  height: 36px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+}
+
+.app-header .icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.app-header .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+.app-header .icon-btn.icon-btn-search {
+  background: #e57d00;
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(229, 125, 0, 0.42);
+}
+
+.app-header .icon-btn.icon-btn-search:hover {
+  background: #c96c00;
+}
+
+.header-bell-badge {
+  background: #e57d00;
+  color: #ffffff;
+  border-color: #0d3b94;
+}
+
+.bottom-nav {
+  background: var(--surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-top: 1px solid var(--border-strong);
+}
+
+/* Desktop Sidebar Rail Logo */
+.rail-logo-wrap {
+  width: 44px;
+  height: 44px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1.5px solid rgba(229, 125, 0, 0.5);
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rail-logo-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.rail-brand strong {
+  color: #0d3b94;
+}
+
+:root[data-theme='dark'] .rail-brand strong {
+  color: #b9d1ff;
+}
+
+.rail-item.active {
+  background: linear-gradient(135deg, rgba(13, 59, 148, 0.12), rgba(229, 125, 0, 0.08));
+  color: #0d3b94;
+  border-inline-start: 3px solid #e57d00;
+}
+
+:root[data-theme='dark'] .rail-item.active {
+  color: #93b4ff;
+}
+
+/* Primary Buttons & Orange CTAs */
+.btn-primary {
+  background: linear-gradient(135deg, #0d3b94 0%, #0a2f78 100%);
+  color: #ffffff;
+  border: 1px solid rgba(229, 125, 0, 0.4);
+  box-shadow: 0 3px 10px rgba(13, 59, 148, 0.2), inset 0 -2px 0 #e57d00;
+}
+
+.btn-primary:hover {
+  background: linear-gradient(135deg, #092c70 0%, #072258 100%);
+}
+
+.btn-soft {
+  background: #e8eefb;
+  color: #0d3b94;
+  border: 1px solid rgba(13, 59, 148, 0.16);
+}
+
+.btn-soft:hover {
+  background: #d7e2f8;
+}
+
+:root[data-theme='dark'] .btn-soft {
+  background: rgba(79, 131, 241, 0.18);
+  color: #b9d1ff;
+  border-color: rgba(79, 131, 241, 0.35);
+}
+
+/* Primary Mode Bar Tabs — Blue vs Warm Orange */
+.app-mode-btn.active {
+  background: linear-gradient(135deg, #0d3b94 0%, #092c70 100%);
+  border-color: #0d3b94;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(13, 59, 148, 0.26);
+}
+
+.app-mode-btn.cashier.active {
+  background: linear-gradient(135deg, #e57d00 0%, #cc6f00 100%);
+  border-color: #e57d00;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(229, 125, 0, 0.3);
+}
+
+/* Bottom Navigation Tabs & Camera Button */
+.nav-item.active {
+  color: #0d3b94;
+}
+
+:root[data-theme='dark'] .nav-item.active {
+  color: #ff9d2e;
+}
+
+.nav-item.active::after {
+  background: linear-gradient(90deg, #0d3b94 0%, #e57d00 100%);
+  width: 24px;
+}
+
+.nav-scan-btn {
+  background: linear-gradient(135deg, #e57d00 0%, #0d3b94 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(13, 59, 148, 0.34);
+  border: 2px solid #ffffff;
+}
+
+.nav-item.nav-scan:hover .nav-scan-btn,
+.nav-item.nav-scan.active .nav-scan-btn {
+  background: linear-gradient(135deg, #c96c00 0%, #092c70 100%);
+}
+
+/* Floating Action Button (+) */
+.fab-btn {
+  background: linear-gradient(135deg, #e57d00 0%, #cc6f00 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 22px rgba(229, 125, 0, 0.42);
+}
+
+.fab-btn:hover {
+  background: linear-gradient(135deg, #c96c00 0%, #b36200 100%);
+}
+
+.fab-opt-icon.green {
+  background: #0d3b94;
+  color: #ffffff;
+}
+
+.fab-opt-icon.orange {
+  background: #e57d00;
+  color: #ffffff;
+}
+
+/* Hero Action Card & Home Shortcut Pills */
+.hero-card {
+  background: linear-gradient(135deg, #0d3b94 0%, #092c70 68%, #072052 100%);
+  box-shadow: 0 12px 28px rgba(13, 59, 148, 0.24);
+  border-bottom: 3px solid #e57d00;
+}
+
+.hero-card .btn-hero {
+  color: #0d3b94;
+}
+
+/* Toast & Print Banner Success State */
+.toast.ok {
+  background: #0d3b94;
+  border-inline-start: 4px solid #e57d00;
+}
+
+.pia-print-banner[data-state='done'] {
+  background: #0d3b94;
+}
+
+.pia-pb-fill {
+  background: #e57d00;
+}
+
+/* Cashier Orange Accent Harmonization to #E57D00 */
+.cashier-free-btn.active,
+.scan-free-btn.active,
+.cashier-subtab.active,
+.cashier-pay-btn.active,
+.cashier-save-print-btn {
+  background: #e57d00 !important;
+  border-color: #e57d00 !important;
+  color: #ffffff !important;
+}
+
+.cashier-input:focus,
+.cashier-select:focus,
+.cashier-unit-btn:active,
+.cashier-unit-btn[aria-expanded='true'],
+.cashier-qty-combo:focus-within,
+.cashier-table-card.free-entry-active {
+  border-color: #e57d00;
+}
+
+.cashier-bottom-nav .nav-item.active {
+  color: #e57d00;
+}
+
+.cashier-bottom-nav .nav-item.active::after {
+  background: #e57d00;
+}
+
+/* Focus rings harmonize with Royal Blue */
+.input:focus,
+.select:focus,
+.textarea:focus {
+  border-color: #0d3b94;
+  box-shadow: 0 0 0 3px rgba(13, 59, 148, 0.14);
+}
+
 
 

@@ -1071,10 +1071,10 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
   return `
     <div dir="rtl" lang="ar" class="a4-report-sheet" style="${widthStyle}background:#ffffff;color:#111915;font-family:${ARABIC_PRINT_FONT};box-sizing:border-box;line-height:1.45;letter-spacing:0;word-spacing:normal;">
       <!-- Top Brand Banner -->
-      <div style="background:linear-gradient(135deg,#0b6e4f 0%,#084d37 100%);color:#ffffff;border-radius:12px;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:16px;letter-spacing:0;">
+      <div style="background:linear-gradient(135deg,#0D3B94 0%,#092C70 100%);border-bottom:4px solid #E57D00;color:#ffffff;border-radius:12px;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:16px;letter-spacing:0;">
         <div style="letter-spacing:0;">
           <div style="font-size:20px;font-weight:700;letter-spacing:0;">تموينات التعاون — تقرير تدقيق فاتورة</div>
-          <div style="font-size:12.5px;opacity:0.9;margin-top:3px;letter-spacing:0;">${escapeHtml(settings.storeName || 'تموينات التعاون')} • مدقق فواتير المشتريات</div>
+          <div style="font-size:12.5px;opacity:0.92;margin-top:3px;letter-spacing:0;">${escapeHtml(settings.storeName || 'تموينات التعاون')} • مدقق فواتير التعاون</div>
         </div>
         <div style="background:${st.bg};color:${st.color};border:1.5px solid ${st.border};border-radius:999px;padding:6px 14px;font-size:12.5px;font-weight:700;white-space:nowrap;letter-spacing:0;">
           ${escapeHtml(st.short)} • ${a.score ?? 100}/100
@@ -1121,7 +1121,7 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
 
       <!-- Fixed-Column Line Items Table -->
       <div style="margin-bottom:16px;">
-        <div style="font-size:13.5px;font-weight:700;color:#0b6e4f;margin-bottom:7px;padding-bottom:5px;border-bottom:2px solid #0b6e4f;letter-spacing:0;">تفاصيل البنود (العملة: ${escapeHtml(cur)})</div>
+        <div style="font-size:13.5px;font-weight:700;color:#0D3B94;margin-bottom:7px;padding-bottom:5px;border-bottom:2px solid #0D3B94;letter-spacing:0;">تفاصيل البنود (العملة: ${escapeHtml(cur)})</div>
         <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:11.5px;border:1px solid #d1d5db;letter-spacing:0;">
           <colgroup>
             <col style="width:5%;" />
@@ -1133,7 +1133,7 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
             <col style="width:13%;" />
           </colgroup>
           <thead>
-            <tr style="background:#f0f2ec;color:#111915;letter-spacing:0;">
+            <tr style="background:#f1f5f9;color:#0D3B94;letter-spacing:0;">
               <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">#</th>
               <th style="padding:9px 8px;border-bottom:1.5px solid #9ca3af;text-align:right;white-space:nowrap;">الصنف</th>
               <th style="padding:9px 4px;border-bottom:1.5px solid #9ca3af;text-align:center;white-space:nowrap;">الكمية</th>
@@ -1147,19 +1147,19 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
         </table>
 
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
-          <div style="width:300px;background:#f4f5f1;border:1px solid #d1d5db;border-radius:9px;padding:10px 14px;font-size:12px;letter-spacing:0;">
+          <div style="width:300px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:9px;padding:10px 14px;font-size:12px;letter-spacing:0;">
             <div style="display:flex;justify-content:space-between;padding:2px 0;"><span>المجموع الفرعي الصحيح:</span><strong>${escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur))}</strong></div>
             ${Number(invoice.discount) > 0 ? `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>الخصم العام:</span><strong>- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}</strong></div>` : ''}
             ${Number(invoice.taxRate) > 0 ? `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>الضريبة (${invoice.taxRate}%${invoice.taxInclusive ? ' شاملة' : ''}):</span><strong>${escapeHtml(formatMoneyPlain(a.computedTax, cur))}</strong></div>` : ''}
-            <div style="border-top:1.5px solid #9ca3af;margin:5px 0;"></div>
-            <div style="display:flex;justify-content:space-between;padding:2px 0;font-size:13.5px;color:#0b6e4f;"><strong>الإجمالي النهائي الصحيح:</strong><strong>${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</strong></div>
+            <div style="border-top:1.5px solid #94a3b8;margin:5px 0;"></div>
+            <div style="display:flex;justify-content:space-between;padding:2px 0;font-size:13.5px;color:#0D3B94;"><strong>الإجمالي النهائي الصحيح:</strong><strong>${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</strong></div>
           </div>
         </div>
       </div>
 
       <!-- Audit Findings / Price Alerts -->
       <div style="margin-bottom:16px;">
-        <div style="font-size:13.5px;font-weight:700;color:#ea580c;margin-bottom:7px;padding-bottom:5px;border-bottom:2px solid #ea580c;letter-spacing:0;">نتائج التدقيق وتنبيهات الأسعار والفروقات</div>
+        <div style="font-size:13.5px;font-weight:700;color:#E57D00;margin-bottom:7px;padding-bottom:5px;border-bottom:2px solid #E57D00;letter-spacing:0;">نتائج التدقيق وتنبيهات الأسعار والفروقات</div>
         ${issuesHtml}
       </div>
 

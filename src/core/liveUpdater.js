@@ -98,12 +98,23 @@ export function isRemoteVersionNewer(remoteVersion, localVersion) {
   if (!r || r === l) return false;
   if (!l || l === 'dev' || l === 'builtin') return true;
 
+  const isLegacyTs = (v) => /^\d{12,}$/.test(v);
+  const isSemver = (v) => /^v?\d+\.\d+(?:\.\d+)?/i.test(v);
+
+  // Legacy 14-digit timestamp -> new semver (e.g. 20261226183358 -> 1.1.0)
+  if (isLegacyTs(l) && isSemver(r)) {
+    return true;
+  }
+  if (isSemver(l) && isLegacyTs(r)) {
+    return false;
+  }
+
   // Timestamp numeric comparison (YYYYMMDDHHMMSS)
-  if (/^\d{8,}$/.test(r) && /^\d{8,}$/.test(l)) {
+  if (isLegacyTs(r) && isLegacyTs(l)) {
     return r > l;
   }
 
-  // Semver comparison fallback
+  // Semver comparison
   const rParts = r.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const lParts = l.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const len = Math.max(rParts.length, lParts.length);

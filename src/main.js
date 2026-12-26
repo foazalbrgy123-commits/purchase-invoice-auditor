@@ -110,8 +110,8 @@ let renderSeq = 0;
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
 const TITLES = {
-  home: 'مدقق فواتير المشتريات',
-  cashier: 'الكاشير السريع',
+  home: 'مدقق فواتير التعاون',
+  cashier: 'مدقق فواتير التعاون',
   supplier: 'تفاصيل المورد',
   history: 'سجل الفواتير',
   scan: 'فحص وتدقيق فاتورة',
@@ -151,10 +151,12 @@ function getShellHtml() {
   return `
     <aside class="side-rail" aria-label="التنقل الرئيسي">
       <div class="rail-brand">
-        <img src="/icons/icon-192.png" alt="شعار التطبيق" />
+        <div class="rail-logo-wrap">
+          <img src="/icons/cooperation-logo.png" alt="شعار تموينات التعاون" />
+        </div>
         <div>
-          <strong>مدقق الفواتير</strong>
-          <span>تخزين محلي فائق السرعة</span>
+          <strong>مدقق فواتير التعاون</strong>
+          <span>تموينات التعاون الغذائية</span>
         </div>
       </div>
       ${navItems
@@ -168,7 +170,7 @@ function getShellHtml() {
         )
         .join('')}
       <div class="divider" style="margin:6px 4px;"></div>
-      <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier" style="${isCashier ? 'background:rgba(234,88,12,0.14);color:#ea580c;' : ''}">
+      <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier" style="${isCashier ? 'background:rgba(229,125,0,0.14);color:#E57D00;' : ''}">
         ${icon('receipt')}
         <span>الكاشير السريع</span>
       </button>
@@ -177,19 +179,21 @@ function getShellHtml() {
           <span class="status-dot ${updater.online ? '' : 'offline'}"></span>
           <span>${updater.online ? 'متصل — تحديثات فورية' : 'يعمل دون إنترنت'}</span>
         </div>
-        <div>الإصدار <span class="num">${updater.currentVersion}</span></div>
+        <div>الإصدار <span class="num">v${updater.currentVersion}</span></div>
       </div>
     </aside>
 
     <div class="workspace-col">
       <header class="app-header">
         <div class="header-brand">
-          <img src="/icons/icon-192.png" alt="مدقق الفواتير" class="header-logo" />
+          <div class="header-logo-wrap">
+            <img src="/icons/cooperation-logo.png" alt="شعار تموينات التعاون" class="header-logo" />
+          </div>
           <div class="header-titles">
-            <h1>${TITLES[currentTab] || TITLES.cashier}</h1>
+            <h1>${TITLES[currentTab] || TITLES.home}</h1>
             <p class="header-sub">
               <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
-              <span>${isCashier ? 'مبيعات أوفلاين منفصلة' : updater.online ? 'تخزين محلي فوري • جاهز' : 'وضع عدم الاتصال نشط'}</span>
+              <span>${isCashier ? 'الكاشير السريع • أوفلاين' : 'تموينات التعاون للمواد الغذائية والبهارات'}</span>
             </p>
           </div>
         </div>
