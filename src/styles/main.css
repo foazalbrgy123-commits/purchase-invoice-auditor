@@ -3172,18 +3172,24 @@ img {
 
 .cashier-entry-actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+@media (min-width: 560px) {
+  .cashier-entry-actions {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .cashier-action-btn {
   min-height: 42px;
-  padding: 0 6px;
-  font-size: 0.75rem;
+  padding: 0 8px;
+  font-size: 0.78rem;
   line-height: 1.25;
   white-space: normal;
   text-align: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .cashier-action-btn svg {
@@ -3192,9 +3198,53 @@ img {
   flex-shrink: 0;
 }
 
+.cashier-free-btn {
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border: 1.5px solid var(--border-strong);
+  font-weight: 700;
+  transition: all var(--t-fast);
+}
+
+.cashier-free-btn.active {
+  background: #ea580c;
+  border-color: #ea580c;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(234, 88, 12, 0.34);
+}
+
 .cashier-table-card {
   padding: 0;
   overflow: visible;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.cashier-table-card.free-entry-active {
+  border-color: #ea580c;
+  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.14);
+}
+
+.cashier-unit-input {
+  text-align: center;
+  font-size: 0.74rem;
+  padding: 4px 3px;
+}
+
+.cashier-qty-input-free {
+  text-align: center;
+  padding: 4px 3px;
+}
+
+.cashier-free-note {
+  background: #fff7ed;
+  color: #9a3412;
+  border-top-color: #fdba74;
+}
+
+:root[data-theme='dark'] .cashier-free-note {
+  background: rgba(234, 88, 12, 0.14);
+  color: #fdba74;
+  border-top-color: rgba(251, 146, 60, 0.4);
 }
 
 .cashier-table-wrap {
