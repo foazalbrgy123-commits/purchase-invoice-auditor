@@ -5270,3 +5270,623 @@ body.pia-kb-bar-open .app-main {
 body.pia-kb-bar-open .modal-body {
   padding-bottom: 110px;
 }
+
+/* ============================================================================
+   Material Design 3 • 60-30-10 System • World-Class One-Handed POS (v1.2.0)
+   60% Clean Surfaces (#F8FAFC / #FFFFFF)
+   30% Royal Blue (#0D3B94)
+   10% Warm Orange (#E57D00 — primary CTAs & alert accents only)
+   ============================================================================ */
+
+/* Global tabular numerals for crisp accounting alignment */
+.num,
+.money,
+.invoice-amount,
+.supplier-card-total,
+.cashier-kpi strong,
+.cashier-total-cell,
+.cashier-sale-amount strong,
+.cashier-ac-row .ac-row-price,
+.csc-amount,
+#c-subtotal,
+#c-discount-display,
+#c-balance-due,
+#c-grand-total,
+input[inputmode='decimal'],
+input[inputmode='numeric'] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean 60-30-10 button hierarchy (MD3 Filled CTA / Tonal / Outlined) */
+.btn:not(.btn-sm):not(.pia-kb-btn) {
+  min-height: 44px;
+}
+
+.btn-cta {
+  background: #e57d00;
+  color: #ffffff;
+  border: 1px solid #e57d00;
+  box-shadow: 0 3px 10px rgba(229, 125, 0, 0.26);
+  font-weight: 800;
+}
+
+.btn-cta:hover {
+  background: #cc6f00;
+  border-color: #cc6f00;
+}
+
+.btn-outlined {
+  background: var(--surface);
+  color: #0d3b94;
+  border: 1px solid #cbd5e1;
+}
+
+.btn-outlined:hover {
+  background: #f1f5f9;
+  border-color: #0d3b94;
+}
+
+:root[data-theme='dark'] .btn-outlined {
+  color: #b9d1ff;
+  border-color: var(--border-strong);
+}
+
+/* Calm down secondary loud buttons into MD3 Outlined / Tonal */
+.btn-whatsapp {
+  background: var(--surface);
+  color: #0f766e;
+  border: 1px solid #cbd5e1;
+  box-shadow: none;
+}
+
+.btn-whatsapp:hover {
+  background: #f0fdfa;
+  border-color: #0f766e;
+}
+
+.app-mode-bar {
+  gap: 8px;
+}
+
+.app-mode-btn {
+  min-height: 44px;
+  background: var(--surface);
+  border: 1px solid #e2e8f0;
+  color: var(--ink-secondary);
+}
+
+.app-mode-btn.active,
+.app-mode-btn.cashier.active {
+  background: #0d3b94;
+  border-color: #0d3b94;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(13, 59, 148, 0.2);
+}
+
+.cashier-subtabs {
+  gap: 8px;
+}
+
+.cashier-subtab {
+  min-height: 44px;
+  background: var(--surface);
+  border: 1px solid #e2e8f0;
+  color: var(--ink-secondary);
+}
+
+.cashier-subtab.active {
+  background: #e8eefb !important;
+  border-color: rgba(13, 59, 148, 0.35) !important;
+  color: #0d3b94 !important;
+  box-shadow: none !important;
+}
+
+:root[data-theme='dark'] .cashier-subtab.active {
+  background: rgba(79, 131, 241, 0.2) !important;
+  color: #b9d1ff !important;
+  border-color: rgba(79, 131, 241, 0.45) !important;
+}
+
+.cashier-save-print-btn {
+  background: #e57d00 !important;
+  border-color: #e57d00 !important;
+  color: #ffffff !important;
+}
+
+/* Home Screen: Prominent AI Scan Hero Card */
+.home-ai-hero-btn {
+  width: 100%;
+  min-height: 76px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(13, 59, 148, 0.14);
+  background: linear-gradient(135deg, #0d3b94 0%, #092c70 100%);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: start;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(13, 59, 148, 0.2);
+  transition: transform 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+
+.home-ai-hero-btn:active {
+  transform: scale(0.985);
+}
+
+.home-ai-hero-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.home-ai-hero-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.home-ai-hero-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.home-ai-hero-text strong {
+  font-size: 0.96rem;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.home-ai-hero-text span {
+  font-size: 0.74rem;
+  color: rgba(255, 255, 255, 0.84);
+  line-height: 1.35;
+}
+
+.home-ai-hero-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 13px;
+  border-radius: 12px;
+  background: #e57d00;
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  box-shadow: 0 4px 10px rgba(229, 125, 0, 0.34);
+}
+
+.home-ai-hero-cta svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* Home Screen: Clean 2x2 MD3 Outlined White Action Cards */
+.home-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.home-action-card {
+  position: relative;
+  min-height: 58px;
+  padding: 10px 12px;
+  border-radius: 15px;
+  border: 1px solid #e2e8f0;
+  background: var(--surface);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: start;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  transition: border-color 140ms var(--ease), background 140ms var(--ease), transform 120ms var(--ease);
+}
+
+:root[data-theme='dark'] .home-action-card {
+  border-color: var(--border-strong);
+}
+
+.home-action-card:active {
+  transform: scale(0.98);
+  background: var(--surface-subtle);
+}
+
+.home-action-card:hover {
+  border-color: rgba(13, 59, 148, 0.32);
+}
+
+.hac-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hac-icon.blue {
+  background: #e8eefb;
+  color: #0d3b94;
+}
+
+.hac-icon.orange {
+  background: #fff3e3;
+  color: #e57d00;
+}
+
+.hac-icon.danger {
+  background: #ffe4e6;
+  color: #be123c;
+}
+
+:root[data-theme='dark'] .hac-icon.blue {
+  background: rgba(79, 131, 241, 0.18);
+  color: #93c5fd;
+}
+
+:root[data-theme='dark'] .hac-icon.orange {
+  background: rgba(229, 125, 0, 0.18);
+  color: #ffb454;
+}
+
+:root[data-theme='dark'] .hac-icon.danger {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+}
+
+.hac-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.hac-badge {
+  position: static;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hac-badge.orange {
+  background: #e57d00;
+}
+
+.hac-badge.danger {
+  background: #be123c;
+}
+
+/* Quick Cashier: Collapsible Single-Line Invoice Meta Bar */
+.cashier-meta-accordion {
+  padding: 0 !important;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+}
+
+:root[data-theme='dark'] .cashier-meta-accordion {
+  border-color: var(--border-strong);
+}
+
+.cashier-meta-toggle {
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: start;
+}
+
+.cashier-meta-summary {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmeta-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.cmeta-dot.cash {
+  background: #0d3b94;
+}
+
+.cmeta-dot.credit {
+  background: #e57d00;
+}
+
+.cmeta-sep {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.cmeta-cust {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+
+.cmeta-date,
+.cmeta-extra {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.cashier-meta-edit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #e8eefb;
+  color: #0d3b94;
+  font-size: 0.72rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .cashier-meta-edit-pill {
+  background: rgba(79, 131, 241, 0.2);
+  color: #b9d1ff;
+}
+
+.cmeta-chevron {
+  display: inline-flex;
+  transition: transform 180ms ease;
+}
+
+.cmeta-chevron svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cashier-meta-accordion.open .cmeta-chevron {
+  transform: rotate(180deg);
+}
+
+.cashier-meta-panel {
+  display: none;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.cashier-meta-accordion.open .cashier-meta-panel {
+  display: block;
+}
+
+/* Quick Cashier: Slim Horizontal 4-Icon Toolbar above Table */
+.cashier-entry-actions.cashier-mini-toolbar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cashier-tool-btn {
+  min-height: 44px;
+  padding: 4px 4px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background 140ms ease, transform 100ms ease;
+}
+
+:root[data-theme='dark'] .cashier-tool-btn {
+  border-color: var(--border-strong);
+}
+
+.cashier-tool-btn:active {
+  transform: scale(0.96);
+}
+
+.cashier-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cashier-tool-btn .ctb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cashier-tool-btn .ctb-icon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.cashier-tool-btn .ctb-icon.blue {
+  color: #0d3b94;
+}
+
+.cashier-tool-btn .ctb-icon.wa {
+  color: #0f766e;
+}
+
+.cashier-tool-btn.add-tonal {
+  background: #e8eefb;
+  border-color: rgba(13, 59, 148, 0.22);
+  color: #0d3b94;
+}
+
+:root[data-theme='dark'] .cashier-tool-btn.add-tonal {
+  background: rgba(79, 131, 241, 0.2);
+  color: #b9d1ff;
+}
+
+.cashier-tool-btn.cashier-free-btn.active {
+  background: #0d3b94 !important;
+  border-color: #0d3b94 !important;
+  color: #ffffff !important;
+}
+
+.cashier-tool-btn.cashier-free-btn.active .ctb-icon.on {
+  color: #ffb454;
+}
+
+/* Quick Cashier: Sticky Bottom Checkout Bar (thumb reach, zero scroll) */
+.cashier-sticky-checkout {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--nav-h) + var(--safe-bottom));
+  z-index: 42;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-top: 1px solid #cbd5e1;
+  box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='dark'] .cashier-sticky-checkout {
+  border-top-color: var(--border-strong);
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.42);
+}
+
+body.cashier-kb-open .cashier-sticky-checkout {
+  display: none !important;
+}
+
+.csc-total-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.csc-label {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.csc-qty {
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.csc-amount {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: #0d3b94;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+:root[data-theme='dark'] .csc-amount {
+  color: #93c5fd;
+}
+
+.csc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.csc-preview-btn {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 12px;
+}
+
+.csc-save-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  font-size: 0.86rem;
+  font-weight: 800;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* Keep scrollable cashier content clear above Sticky Checkout Bar + Bottom Nav */
+#cashier-root {
+  padding-bottom: 92px;
+}
+
+@media (min-width: 900px) {
+  .cashier-sticky-checkout {
+    bottom: 0;
+    inset-inline-start: 224px;
+    inset-inline-end: 0;
+  }
+}
+
+/* Touch target spacing hygiene on primary card action grids */
+.shortcut-grid,
+.cashier-sale-actions,
+.supplier-actions,
+.modal-footer {
+  gap: 8px;
+}
+
+.cashier-sale-actions .btn,
+.modal-footer .btn {
+  min-height: 44px;
+}
+

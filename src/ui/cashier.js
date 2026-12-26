@@ -297,6 +297,38 @@ export function renderCashierView({
 
   let aiBusy = false;
   let aiStatusText = '';
+  let metaExpanded = false;
+
+  function formatShortDate(iso) {
+    const clean = String(iso || todayISO()).trim();
+    return clean.replaceAll('-', '/');
+  }
+
+  function buildMetaSummaryHtml() {
+    const isCredit = saleDraft.paymentType === 'credit' || saleDraft.paymentType === 'آجل';
+    const payLabel = isCredit ? 'آجل' : 'نقدي';
+    const cust = String(saleDraft.customerName || '').trim() || 'عميل نقدي';
+    const dateStr = formatShortDate(saleDraft.date || todayISO());
+    const disc = Math.max(0, toNumber(saleDraft.discount, 0));
+    const prevBal = Math.max(0, toNumber(saleDraft.previousBalance, 0));
+    const extras = [];
+    if (disc > 0) extras.push(`خصم <span class="num">${escapeHtml(formatMoneyPlain(disc, cur).replace(/\s+\S+$/, ''))}</span>`);
+    if (prevBal > 0) extras.push(`سابق <span class="num">${escapeHtml(formatMoneyPlain(prevBal, cur).replace(/\s+\S+$/, ''))}</span>`);
+    return `
+      <span class="cmeta-dot ${isCredit ? 'credit' : 'cash'}" aria-hidden="true"></span>
+      <span class="cmeta-pay">${payLabel}</span>
+      <span class="cmeta-sep">•</span>
+      <span class="cmeta-cust">${escapeHtml(cust)}</span>
+      <span class="cmeta-sep">•</span>
+      <span class="cmeta-date num">${escapeHtml(dateStr)}</span>
+      ${extras.length ? `<span class="cmeta-sep">•</span><span class="cmeta-extra">${extras.join(' • ')}</span>` : ''}
+    `;
+  }
+
+  function updateMetaSummaryDom(root) {
+    const el = root.querySelector('#c-meta-summary-text');
+    if (el) el.innerHTML = buildMetaSummaryHtml();
+  }
 
   function getUnitDisplayLabel(selectedUnit) {
     const clean = String(selectedUnit || 'حبة').trim() || 'حبة';
@@ -481,91 +513,110 @@ export function renderCashierView({
             : ''
         }
 
-        <!-- Invoice Header Fields -->
-        <div class="card stack-sm cashier-header-card">
-          <div class="field">
-            <label>نوع الفاتورة</label>
-            <div class="segmented cashier-pay-seg">
-              <button type="button" class="pay-cash ${saleDraft.paymentType === 'cash' ? 'active' : ''}" data-pay-type="cash">فاتورة بيع نقد</button>
-              <button type="button" class="pay-credit ${saleDraft.paymentType === 'credit' ? 'active' : ''}" data-pay-type="credit">فاتورة بيع آجل</button>
-            </div>
-          </div>
+        <!-- Collapsible Single-Line Invoice Meta Header (expands on tap) -->
+        <div class="card cashier-meta-accordion ${metaExpanded ? 'open' : ''}" id="cashier-meta-accordion">
+          <button
+            type="button"
+            class="cashier-meta-toggle"
+            id="btn-toggle-cashier-meta"
+            aria-expanded="${metaExpanded ? 'true' : 'false'}"
+            aria-controls="cashier-meta-panel"
+          >
+            <span class="cashier-meta-summary" id="c-meta-summary-text">${buildMetaSummaryHtml()}</span>
+            <span class="cashier-meta-edit-pill">
+              <span>تعديل</span>
+              <span class="cmeta-chevron" aria-hidden="true">${icon('chevronDown')}</span>
+            </span>
+          </button>
 
-          <div class="form-grid-2">
-            <div class="field">
-              <label for="c-customer">اسم العميل (اختياري)</label>
-              <input
-                type="text"
-                id="c-customer"
-                class="input"
-                dir="rtl"
-                data-kb-label="اسم العميل"
-                enterkeyhint="next"
-                value="${escapeHtml(saleDraft.customerName ?? '')}"
-                placeholder="عميل نقدي"
-                ${NO_AUTOFILL_ATTRS}
-              />
-            </div>
-            <div class="field">
-              <label for="c-prev-balance">الرصيد السابق (اختياري)</label>
-              <input
-                type="text"
-                inputmode="decimal"
-                id="c-prev-balance"
-                class="input num"
-                data-kb-label="الرصيد السابق"
-                enterkeyhint="next"
-                value="${toNumber(saleDraft.previousBalance, 0) > 0 ? escapeHtml(saleDraft.previousBalance) : ''}"
-                placeholder="0"
-                ${NO_AUTOFILL_ATTRS}
-              />
-            </div>
-          </div>
+          <div class="cashier-meta-panel" id="cashier-meta-panel">
+            <div class="stack-sm">
+              <div class="field">
+                <label>نوع الفاتورة</label>
+                <div class="segmented cashier-pay-seg">
+                  <button type="button" class="pay-cash ${saleDraft.paymentType === 'cash' ? 'active' : ''}" data-pay-type="cash">فاتورة بيع نقد</button>
+                  <button type="button" class="pay-credit ${saleDraft.paymentType === 'credit' ? 'active' : ''}" data-pay-type="credit">فاتورة بيع آجل</button>
+                </div>
+              </div>
 
-          <div class="form-grid-2">
-            <div class="field">
-              <label for="c-discount">الخصم (اختياري)</label>
-              <input
-                type="text"
-                inputmode="decimal"
-                id="c-discount"
-                class="input num"
-                data-kb-label="الخصم"
-                enterkeyhint="next"
-                value="${saleDraft.discount > 0 ? escapeHtml(saleDraft.discount) : ''}"
-                placeholder="0"
-                ${NO_AUTOFILL_ATTRS}
-              />
-            </div>
-            <div class="field">
-              <label for="c-date">التاريخ</label>
-              <input type="date" id="c-date" class="input" value="${escapeHtml(saleDraft.date || todayISO())}" />
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="c-customer">اسم العميل (اختياري)</label>
+                  <input
+                    type="text"
+                    id="c-customer"
+                    class="input"
+                    dir="rtl"
+                    data-kb-label="اسم العميل"
+                    enterkeyhint="next"
+                    value="${escapeHtml(saleDraft.customerName ?? '')}"
+                    placeholder="عميل نقدي"
+                    ${NO_AUTOFILL_ATTRS}
+                  />
+                </div>
+                <div class="field">
+                  <label for="c-prev-balance">الرصيد السابق (اختياري)</label>
+                  <input
+                    type="text"
+                    inputmode="decimal"
+                    id="c-prev-balance"
+                    class="input num"
+                    data-kb-label="الرصيد السابق"
+                    enterkeyhint="next"
+                    value="${toNumber(saleDraft.previousBalance, 0) > 0 ? escapeHtml(saleDraft.previousBalance) : ''}"
+                    placeholder="0"
+                    ${NO_AUTOFILL_ATTRS}
+                  />
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="c-discount">الخصم (اختياري)</label>
+                  <input
+                    type="text"
+                    inputmode="decimal"
+                    id="c-discount"
+                    class="input num"
+                    data-kb-label="الخصم"
+                    enterkeyhint="next"
+                    value="${saleDraft.discount > 0 ? escapeHtml(saleDraft.discount) : ''}"
+                    placeholder="0"
+                    ${NO_AUTOFILL_ATTRS}
+                  />
+                </div>
+                <div class="field">
+                  <label for="c-date">التاريخ</label>
+                  <input type="date" id="c-date" class="input" value="${escapeHtml(saleDraft.date || todayISO())}" />
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- 4 Quick Item Entry Actions (WhatsApp / Photo / + Add Item / Free-Entry Toggle) -->
-        <div class="cashier-entry-actions">
-          <button type="button" class="btn btn-whatsapp btn-sm cashier-action-btn" id="btn-cashier-wa" ${aiBusy ? 'disabled' : ''}>
-            ${icon('whatsapp')}
-            <span>لصق طلب (واتساب)</span>
+        <!-- Slim Horizontal Icon Toolbar directly above the table (collapses while typing inside table) -->
+        <div class="cashier-entry-actions cashier-mini-toolbar" role="toolbar" aria-label="أدوات إضافة الأصناف">
+          <button type="button" class="cashier-tool-btn" id="btn-cashier-wa" ${aiBusy ? 'disabled' : ''} title="لصق طلب من واتساب">
+            <span class="ctb-icon wa">${icon('whatsapp')}</span>
+            <span>واتساب</span>
           </button>
-          <button type="button" class="btn btn-soft btn-sm cashier-action-btn" id="btn-cashier-photo" ${aiBusy ? 'disabled' : ''}>
-            ${icon('camera')}
-            <span>تصوير ورقة طلبات</span>
-          </button>
-          <button type="button" class="btn btn-primary btn-sm cashier-action-btn" id="btn-cashier-add-row">
-            ${icon('plus')}
-            <span>إضافة صنف</span>
+          <button type="button" class="cashier-tool-btn" id="btn-cashier-photo" ${aiBusy ? 'disabled' : ''} title="تصوير ورقة طلبات">
+            <span class="ctb-icon blue">${icon('camera')}</span>
+            <span>تصوير</span>
           </button>
           <button
             type="button"
-            class="btn btn-sm cashier-action-btn cashier-free-btn ${freeMode ? 'active' : ''}"
+            class="cashier-tool-btn cashier-free-btn ${freeMode ? 'active' : ''}"
             id="btn-cashier-free-entry"
             aria-pressed="${freeMode ? 'true' : 'false'}"
+            title="وضع إدخال حر سريع"
           >
-            ${icon('zap')}
-            <span>إدخال حر سريع</span>
+            <span class="ctb-icon ${freeMode ? 'on' : 'blue'}">${icon('zap')}</span>
+            <span>إدخال حر</span>
+          </button>
+          <button type="button" class="cashier-tool-btn add-tonal" id="btn-cashier-add-row" title="إضافة صف صنف جديد">
+            <span class="ctb-icon blue">${icon('plus')}</span>
+            <span>صنف</span>
           </button>
           <input type="file" id="input-cashier-order-photo" accept="image/*" capture="environment" class="sr-only" />
         </div>
@@ -576,7 +627,7 @@ export function renderCashierView({
             : ''
         }
 
-        <!-- 5-Column Sales Table -->
+        <!-- Expansive 5-Column Sales Table -->
         <div class="card cashier-table-card ${freeMode ? 'free-entry-active' : ''}">
           <div class="cashier-table-wrap">
             <table class="cashier-table" aria-label="أصناف فاتورة المبيعات">
@@ -605,29 +656,24 @@ export function renderCashierView({
             freeMode
               ? `<div class="cashier-hint-note cashier-free-note">
                   ${icon('zap')}
-                  <span>وضع <strong>إدخال حر سريع</strong> نشط — الأصناف والوحدات والأسعار لهذه الفاتورة فقط ولا تُضاف لقاعدة البيانات الدائمة.</span>
+                  <span>وضع <strong>إدخال حر سريع</strong> نشط — لهذه الفاتورة فقط ولا تُحفظ في القاعدة الدائمة.</span>
                 </div>`
               : `<div class="cashier-hint-note">
                   ${icon('info')}
-                  <span>تلميح «آخر شراء» يظهر على الشاشة فقط للمساعدة في التسعير ولا يُطبع في الفاتورة أبداً.</span>
+                  <span>تلميح «آخر شراء» للشاشة فقط ولا يُطبع أبداً.</span>
                 </div>`
           }
         </div>
 
-        <!-- Totals & Save/Print Bar -->
+        <!-- Compact Supplementary Summary Card (Tafqeet / Discount / Previous Balance) -->
         <div class="card cashier-totals-card stack-sm">
-          <div class="row-between text-sm">
+          <div class="row-between text-xs">
             <span class="text-muted">المجموع الفرعي</span>
-            <strong id="c-subtotal">${formatMoney(totals.subtotal, cur)}</strong>
+            <strong id="c-subtotal" class="num">${formatMoney(totals.subtotal, cur)}</strong>
           </div>
-          <div class="row-between text-sm" id="c-discount-row" style="${totals.discount > 0 ? '' : 'display:none;'}">
+          <div class="row-between text-xs" id="c-discount-row" style="${totals.discount > 0 ? '' : 'display:none;'}">
             <span class="text-muted">الخصم</span>
-            <strong id="c-discount-display" style="color:var(--danger);">- ${formatMoney(totals.discount, cur)}</strong>
-          </div>
-          <div class="divider"></div>
-          <div class="row-between cashier-grand-row">
-            <span>الإجمالي النهائي <span class="text-xs text-muted fw-normal" id="c-total-qty-badge">(الكمية: <span class="num">${totals.totalQty}</span>)</span></span>
-            <strong id="c-grand-total" style="color:var(--brand);">${formatMoney(totals.total, cur)}</strong>
+            <strong id="c-discount-display" class="num" style="color:var(--danger);">- ${formatMoney(totals.discount, cur)}</strong>
           </div>
           <div class="card-subtle text-xs" id="c-tafqeet-box" style="text-align:center;font-weight:700;padding:7px 10px;color:var(--ink);">
             ${escapeHtml(tafqeetYemeni(totals.total))}
@@ -635,25 +681,31 @@ export function renderCashierView({
           <div
             class="card-subtle stack-sm text-xs"
             id="c-balance-box"
-            style="${totals.previousBalance > 0 ? '' : 'display:none;'}border:1px solid #fdba74;background:rgba(234,88,12,0.06);padding:8px 10px;"
+            style="${totals.previousBalance > 0 ? '' : 'display:none;'}border:1px solid #fdba74;background:rgba(229,125,0,0.06);padding:8px 10px;"
           >
             <div class="row-between">
-              <strong style="color:#c2410c;">الرصيد عليكم ${totals.isCredit ? '(السابق + الفاتورة)' : '(الرصيد السابق)'}</strong>
-              <strong id="c-balance-due" style="color:#c2410c;">${formatMoney(totals.balanceDue, cur)}</strong>
+              <strong style="color:#b45309;">الرصيد عليكم ${totals.isCredit ? '(السابق + الفاتورة)' : '(الرصيد السابق)'}</strong>
+              <strong id="c-balance-due" class="num" style="color:#b45309;">${formatMoney(totals.balanceDue, cur)}</strong>
             </div>
             <div id="c-balance-tafqeet" style="color:var(--ink-muted);text-align:center;font-weight:600;">
               ${totals.previousBalance > 0 ? escapeHtml(tafqeetYemeni(totals.balanceDue)) : ''}
             </div>
           </div>
+        </div>
 
-          <div class="cashier-save-actions mt-1">
-            <button type="button" class="btn btn-primary flex-1 cashier-save-print-btn" id="btn-cashier-save-print">
-              ${icon('printer')}
-              <span>${saleDraft.isEditing ? 'حفظ التعديلات وطباعة' : 'حفظ وطباعة فاتورة مبيعات'}</span>
-            </button>
-            <button type="button" class="btn btn-secondary" id="btn-cashier-preview" title="معاينة حرارية / PDF">
+        <!-- Sticky Bottom Checkout Bar (always within thumb reach; auto-hides when keyboard opens) -->
+        <div class="cashier-sticky-checkout" id="cashier-sticky-checkout" role="region" aria-label="ملخص الفاتورة وحفظها">
+          <div class="csc-total-col">
+            <span class="csc-label">الإجمالي النهائي <span id="c-total-qty-badge" class="csc-qty">(الكمية: <span class="num">${totals.totalQty}</span>)</span></span>
+            <strong id="c-grand-total" class="csc-amount num">${formatMoney(totals.total, cur)}</strong>
+          </div>
+          <div class="csc-actions">
+            <button type="button" class="btn btn-outlined csc-preview-btn" id="btn-cashier-preview" title="معاينة حرارية / PDF" aria-label="معاينة الفاتورة">
               ${icon('eye')}
-              <span>معاينة</span>
+            </button>
+            <button type="button" class="btn btn-cta csc-save-btn cashier-save-print-btn" id="btn-cashier-save-print">
+              ${icon('printer')}
+              <span>${saleDraft.isEditing ? 'حفظ وطباعة' : 'حفظ وطباعة'}</span>
             </button>
           </div>
         </div>
@@ -1425,6 +1477,15 @@ export function renderCashierView({
     };
     document.addEventListener('pia:kb-nav-dismiss-popups', window.__piaCashierDismissHandler);
 
+    // Collapsible single-line meta header toggle
+    const metaAcc = root.querySelector('#cashier-meta-accordion');
+    const metaToggle = root.querySelector('#btn-toggle-cashier-meta');
+    metaToggle?.addEventListener('click', () => {
+      metaExpanded = !metaExpanded;
+      metaAcc?.classList.toggle('open', metaExpanded);
+      metaToggle.setAttribute('aria-expanded', metaExpanded ? 'true' : 'false');
+    });
+
     const isHeaderNextKey = (e) =>
       e.key === 'Enter' || e.keyCode === 13 || (e.key === 'Tab' && !e.shiftKey);
 
@@ -1434,6 +1495,7 @@ export function renderCashierView({
 
     cCustomer?.addEventListener('input', (e) => {
       saleDraft.customerName = e.target.value;
+      updateMetaSummaryDom(root);
     });
     cCustomer?.addEventListener('focus', (e) => {
       scheduleTextCaretAtEnd(e.target);
@@ -1449,6 +1511,7 @@ export function renderCashierView({
     cPrevBalance?.addEventListener('input', (e) => {
       saleDraft.previousBalance = e.target.value;
       updateTotalsDom(root);
+      updateMetaSummaryDom(root);
     });
     cPrevBalance?.addEventListener('focus', (e) => {
       scheduleSelectAll(e.target, 30);
@@ -1463,11 +1526,13 @@ export function renderCashierView({
 
     root.querySelector('#c-date')?.addEventListener('change', (e) => {
       saleDraft.date = e.target.value || todayISO();
+      updateMetaSummaryDom(root);
     });
 
     cDiscount?.addEventListener('input', (e) => {
       saleDraft.discount = Math.max(0, toNumber(e.target.value, 0));
       updateTotalsDom(root);
+      updateMetaSummaryDom(root);
     });
     cDiscount?.addEventListener('focus', (e) => {
       scheduleSelectAll(e.target, 30);
@@ -1489,6 +1554,7 @@ export function renderCashierView({
           b.classList.toggle('active', b.dataset.payType === saleDraft.paymentType)
         );
         updateTotalsDom(root);
+        updateMetaSummaryDom(root);
       });
     });
 

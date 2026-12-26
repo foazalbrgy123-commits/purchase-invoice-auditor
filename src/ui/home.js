@@ -122,38 +122,47 @@ export function renderHomeView({
           : ''
       }
 
-      <!-- 2x3 Green & Orange Quick Shortcut Buttons -->
-      <section class="shortcut-grid" aria-label="اختصارات سريعة">
-        <button type="button" class="shortcut-btn green" id="sc-scan-ai">
-          <span class="sc-icon">${icon('sparkles')}</span>
-          <span class="sc-label">فحص فاتورة AI</span>
-        </button>
-        <button type="button" class="shortcut-btn green" id="sc-manual">
-          <span class="sc-icon">${icon('edit')}</span>
-          <span class="sc-label">إدخال يدوي</span>
-        </button>
-        <button type="button" class="shortcut-btn orange" id="sc-search">
-          <span class="sc-icon">${icon('search')}</span>
-          <span class="sc-label">البحث السريع</span>
-        </button>
-
-        <button type="button" class="shortcut-btn orange" id="sc-spikes">
-          <span class="sc-icon">${icon('trendingUp')}</span>
-          <span class="sc-label">زيادات الأسعار</span>
-          ${unresolvedSpikes > 0 ? `<span class="sc-badge num">${unresolvedSpikes}</span>` : ''}
-        </button>
-        <button type="button" class="shortcut-btn orange" id="sc-diffs">
-          <span class="sc-icon">${icon('alertOctagon')}</span>
-          <span class="sc-label">فروقات للمراجعة</span>
-          ${unresolvedDiscs > 0 ? `<span class="sc-badge num">${unresolvedDiscs}</span>` : ''}
-        </button>
-        <button type="button" class="shortcut-btn green" id="sc-excel">
-          <span class="sc-icon">${icon('sheet')}</span>
-          <span class="sc-label">تصدير Excel</span>
+      <!-- Prominent Primary Action Hero Card: AI Invoice Scan -->
+      <section class="home-ai-hero" aria-label="فحص فاتورة بالذكاء الاصطناعي">
+        <button type="button" class="home-ai-hero-btn" id="sc-scan-ai">
+          <div class="home-ai-hero-icon">${icon('sparkles')}</div>
+          <div class="home-ai-hero-text">
+            <strong>فحص فاتورة بالذكاء الاصطناعي</strong>
+            <span>صوّر الفاتورة أو عدة أجزاء للتدقيق ومقارنة الأسعار فوراً</span>
+          </div>
+          <span class="home-ai-hero-cta">
+            ${icon('camera')}
+            <span>ابدأ</span>
+          </span>
         </button>
       </section>
 
-      <!-- 2-Column Supplier Cards Grid (directly below shortcuts) -->
+      <!-- Clean 2x2 MD3 Outlined White Action Cards (duplicate Quick Search removed — use AppBar search icon) -->
+      <section class="home-actions-grid" aria-label="إجراءات المشتريات">
+        <button type="button" class="home-action-card" id="sc-manual">
+          <span class="hac-icon blue">${icon('edit')}</span>
+          <span class="hac-label">إدخال يدوي</span>
+        </button>
+
+        <button type="button" class="home-action-card" id="sc-spikes">
+          <span class="hac-icon orange">${icon('trendingUp')}</span>
+          <span class="hac-label">زيادات الأسعار</span>
+          ${unresolvedSpikes > 0 ? `<span class="hac-badge orange num">${unresolvedSpikes}</span>` : ''}
+        </button>
+
+        <button type="button" class="home-action-card" id="sc-diffs">
+          <span class="hac-icon danger">${icon('alertOctagon')}</span>
+          <span class="hac-label">فروقات للمراجعة</span>
+          ${unresolvedDiscs > 0 ? `<span class="hac-badge danger num">${unresolvedDiscs}</span>` : ''}
+        </button>
+
+        <button type="button" class="home-action-card" id="sc-excel">
+          <span class="hac-icon blue">${icon('sheet')}</span>
+          <span class="hac-label">تصدير Excel</span>
+        </button>
+      </section>
+
+      <!-- 2-Column Supplier Cards Grid (directly below actions) -->
       <section>
         <div class="section-head">
           <h2 class="section-title">${icon('store')} الموردين (<span class="num">${suppliers.length}</span>)</h2>
@@ -184,7 +193,6 @@ export function renderHomeView({
       root.querySelector('#sc-scan-ai')?.addEventListener('click', () => onQuickCapture?.('image'));
       root.querySelector('#sc-manual')?.addEventListener('click', () => onQuickCapture?.('manual'));
       root.querySelector('#btn-empty-scan')?.addEventListener('click', () => onQuickCapture?.('image'));
-      root.querySelector('#sc-search')?.addEventListener('click', () => onOpenQuickSearch?.());
       root.querySelector('#sc-spikes')?.addEventListener('click', () => onOpenAlerts?.('price_spike'));
       root.querySelector('#sc-diffs')?.addEventListener('click', () => onOpenAlerts?.('discrepancy'));
       root.querySelector('#sc-excel')?.addEventListener('click', () => {

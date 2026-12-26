@@ -194,7 +194,7 @@ function getShellHtml() {
             <h1>${TITLES[currentTab] || TITLES.home}</h1>
             <p class="header-sub">
               <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
-              <span>${isCashier ? 'الكاشير السريع • أوفلاين' : 'تموينات التعاون للمواد الغذائية والبهارات'}</span>
+              <span>${isCashier ? 'الكاشير السريع • أوفلاين' : 'تموينات التعاون • أوفلاين'}</span>
             </p>
           </div>
         </div>
