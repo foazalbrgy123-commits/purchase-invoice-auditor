@@ -78,18 +78,19 @@ function scheduleTextCaretAtEnd(el) {
   }, 10);
 }
 
-function scheduleSelectAll(el) {
+function scheduleSelectAll(el, delayMs = 10) {
   if (!el) return;
   setTimeout(() => {
     if (document.activeElement !== el) return;
     try {
       el.select();
-      const len = String(el.value || '').length;
-      el.setSelectionRange?.(0, len);
+      if (el.setSelectionRange) {
+        el.setSelectionRange(0, String(el.value || '').length);
+      }
     } catch {
       // ignore
     }
-  }, 10);
+  }, delayMs);
 }
 
 function scheduleNumericFocusCaret(el) {
@@ -1632,7 +1633,10 @@ export function renderCashierView({
         if (isNextKey(e)) {
           e.preventDefault();
           const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
-          focusNumericSmart(priceInput);
+          if (priceInput) {
+            priceInput.focus();
+            scheduleSelectAll(priceInput, 30);
+          }
         }
       });
     });
@@ -1640,7 +1644,7 @@ export function renderCashierView({
     root.querySelectorAll('[data-cfield="unitPrice"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
       input.addEventListener('focus', () => {
-        scheduleNumericFocusCaret(input);
+        scheduleSelectAll(input, 30);
       });
       input.addEventListener('input', () => {
         if (!saleDraft.items[idx]) return;
