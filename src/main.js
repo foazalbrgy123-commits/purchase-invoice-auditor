@@ -10,6 +10,7 @@ import {
   getCustomUnits,
   getInvoiceSync,
   getInvoicesSync,
+  getSalesSync,
   getSettings,
   getStorageStats,
   getSupplierNames,
@@ -41,12 +42,14 @@ import {
   openQuickSearchModal,
   showToast,
 } from './ui/modals.js';
+import { renderPrintDesignerView } from './ui/printDesigner.js';
 import { renderReportsView } from './ui/reports.js';
 import { createEmptyDraft, renderScanView } from './ui/scan.js';
 import { renderSettingsView } from './ui/settings.js';
 import { renderSupplierView } from './ui/supplier.js';
 
 let currentTab = 'home';
+let settingsView = 'main'; // 'main' | 'print-design'
 let historyFilter = 'all';
 let scanMode = 'image';
 let activeSupplierKey = '';
@@ -56,6 +59,7 @@ let draft = null;
 let saleDraft = null;
 let cashierSubTab = 'new';
 let cashierLogDate = todayISO();
+let activeViewCleanup = null;
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
 const TITLES = {
@@ -183,7 +187,7 @@ function getShellHtml() {
 
     <!-- Orange Floating Action Button (+) with 3 Quick Options (Purchase Auditor mode only) -->
     ${
-      currentTab !== 'scan' && !isCashier
+      currentTab !== 'scan' && !isCashier && !(currentTab === 'settings' && settingsView === 'print-design')
         ? `
       <div class="fab-backdrop ${fabOpen ? 'open' : ''}" id="fab-backdrop"></div>
       <div class="fab-container ${fabOpen ? 'open' : ''}" id="fab-container">
@@ -349,6 +353,8 @@ function navigate(tab, opts = {}) {
     historyFilter = opts.filter;
   } else if (tab === 'history' && !opts.filter) {
     historyFilter = 'all';
+  } else if (tab === 'settings') {
+    settingsView = opts.view === 'print-design' ? 'print-design' : 'main';
   }
   fabOpen = false;
   document.body.classList.remove('cashier-kb-open');
@@ -374,6 +380,15 @@ function openSupplier(supplierKey) {
 function render() {
   const appEl = document.getElementById('app');
   if (!appEl) return;
+
+  if (typeof activeViewCleanup === 'function') {
+    try {
+      activeViewCleanup();
+    } catch {
+      // ignore cleanup error
+    }
+    activeViewCleanup = null;
+  }
 
   const settings = getSettings();
   const invoices = getInvoicesSync();
@@ -586,35 +601,60 @@ function render() {
       },
     });
   } else if (currentTab === 'settings') {
-    view = renderSettingsView({
-      settings,
-      updater,
-      storageStats,
-      sampleInvoice: invoices[0] || null,
-      async onSaveSettings(patch) {
-        const next = await updateSettings(patch);
-        if (patch.theme !== undefined) applyTheme(next.theme);
-        render();
-      },
-      async onLoadDemo() {
-        const demo = buildSeedInvoices(settings);
-        await saveInvoicesBulk(demo);
-        storageStats = await getStorageStats();
-        showToast('تم تحميل 5 فواتير تجريبية متنوعة', 'ok');
-        navigate('home');
-      },
-      async onClearAll() {
-        await clearAllInvoices();
-        storageStats = await getStorageStats();
-        showToast('تم مسح جميع الفواتير بنجاح', 'ok');
-        render();
-      },
-    });
+    if (settingsView === 'print-design') {
+      const sales = getSalesSync();
+      view = renderPrintDesignerView({
+        settings,
+        sampleInvoice: invoices[0] || null,
+        sampleSale: sales[0] || null,
+        onBack() {
+          settingsView = 'main';
+          render();
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        },
+        onSaved() {
+          // keep user right inside the designer after saving
+        },
+      });
+    } else {
+      view = renderSettingsView({
+        settings,
+        updater,
+        storageStats,
+        sampleInvoice: invoices[0] || null,
+        onOpenPrintDesigner() {
+          settingsView = 'print-design';
+          render();
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        },
+        async onSaveSettings(patch) {
+          const next = await updateSettings(patch);
+          if (patch.theme !== undefined) applyTheme(next.theme);
+          render();
+        },
+        async onLoadDemo() {
+          const demo = buildSeedInvoices(settings);
+          await saveInvoicesBulk(demo);
+          storageStats = await getStorageStats();
+          showToast('تم تحميل 5 فواتير تجريبية متنوعة', 'ok');
+          navigate('home');
+        },
+        async onClearAll() {
+          await clearAllInvoices();
+          storageStats = await getStorageStats();
+          showToast('تم مسح جميع الفواتير بنجاح', 'ok');
+          render();
+        },
+      });
+    }
   }
 
   if (view) {
     viewRoot.innerHTML = view.html;
-    view.bind?.(viewRoot);
+    const maybeCleanup = view.bind?.(viewRoot);
+    if (typeof maybeCleanup === 'function') {
+      activeViewCleanup = maybeCleanup;
+    }
   }
 }
 
@@ -636,6 +676,10 @@ async function bootstrap() {
   if (tabParam && TITLES[tabParam]) {
     currentTab = tabParam;
   }
+  const viewParam = params.get('view');
+  if (currentTab === 'settings' && viewParam === 'print-design') {
+    settingsView = 'print-design';
+  }
   const subParam = params.get('sub');
   if (subParam === 'log' || subParam === 'new') {
     cashierSubTab = subParam;
@@ -646,7 +690,7 @@ async function bootstrap() {
   }
 
   subscribeUpdater(() => {
-    if (currentTab === 'settings' || currentTab === 'home') {
+    if ((currentTab === 'settings' && settingsView !== 'print-design') || currentTab === 'home') {
       render();
     } else {
       const dot = document.querySelector('.header-sub .status-dot');

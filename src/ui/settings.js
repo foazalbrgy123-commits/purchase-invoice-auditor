@@ -1,13 +1,6 @@
 // Settings View — AI configuration, Audit rules, Thermal Print Settings, Instant PWA updates, Install Android App, & Local Storage Manager
 import { icon } from '../core/icons.js';
-import {
-  DEFAULT_THERMAL_SETTINGS,
-  THERMAL_FONT_FAMILIES,
-  getThermalMetrics,
-  getThermalSettings,
-  resetThermalSettings,
-  saveThermalSettings,
-} from '../core/thermalSettings.js';
+import { getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
 import { CURRENCIES, escapeHtml, formatBytes } from '../core/utils.js';
 import { openThermalPreviewModal, showToast } from './modals.js';
@@ -18,11 +11,11 @@ export function renderSettingsView({
   storageStats,
   sampleInvoice = null,
   onSaveSettings,
+  onOpenPrintDesigner,
   onLoadDemo,
   onClearAll,
 }) {
   const thermalPrefs = getThermalSettings();
-  const thermalMetrics = getThermalMetrics(thermalPrefs);
 
   const usagePct =
     storageStats.quotaBytes > 0
@@ -108,57 +101,27 @@ export function renderSettingsView({
         </div>
       </section>
 
-      <!-- Thermal Print Settings (localStorage) -->
+      <!-- Print Design & Thermal Settings Entry Card -->
       <section class="card stack-sm" id="thermal-settings-card">
         <div class="row-between">
-          <h3 class="section-title">${icon('printer')} إعدادات الطباعة الحرارية</h3>
-          <span class="badge badge-neutral" id="th-settings-badge" dir="ltr">${thermalPrefs.paperSize}mm • ${thermalPrefs.fontSize}px</span>
+          <h3 class="section-title">${icon('printer')} تصميم وإعدادات الطباعة</h3>
+          <span class="badge badge-neutral" id="th-settings-badge" dir="ltr">${thermalPrefs.paperSize === 'a4' ? 'A4' : `${thermalPrefs.paperSize}mm`} • ${thermalPrefs.fontSize}px</span>
         </div>
-        <p class="text-xs text-muted" style="margin:0;">تُحفظ تلقائياً في جهازك وتُطبّق فوراً على قالب الفاتورة الحرارية قبل الطباعة أو تنزيل PDF.</p>
-
-        <div class="field">
-          <label>مقاس الورق</label>
-          <div class="segmented segmented-2" role="radiogroup" aria-label="مقاس الورق الحراري">
-            <button type="button" class="seg-btn ${thermalPrefs.paperSize === '80' ? 'active' : ''}" data-th-paper="80" aria-pressed="${thermalPrefs.paperSize === '80'}">80mm (576px)</button>
-            <button type="button" class="seg-btn ${thermalPrefs.paperSize === '58' ? 'active' : ''}" data-th-paper="58" aria-pressed="${thermalPrefs.paperSize === '58'}">58mm (384px)</button>
-          </div>
+        <p class="text-xs text-muted" style="margin:0;">
+          معاينة حية مثبتة لـ <strong>فاتورة المبيعات</strong> و<strong>سند مدقق المشتريات</strong>: مقاس الورق، قالب البكرة، شعار المحل، العنوان، الخطوط، التوقيع والتذييل.
+        </p>
+        <div class="card-subtle row-between text-xs" style="gap:8px;flex-wrap:wrap;">
+          <span>القالب: <strong>${thermalPrefs.templateStyle === 'compact' ? 'مضغوط' : thermalPrefs.templateStyle === 'dashed' ? 'خطوط متقطعة' : 'كلاسيكي'}</strong></span>
+          <span>الحواف: <strong>${thermalPrefs.borderStyle === 'rounded' ? 'ناعمة' : 'حادة'}</strong></span>
+          <span>الخط: <strong>${escapeHtml(thermalPrefs.fontFamily)} (${thermalPrefs.fontWeight})</strong></span>
+          <span>الشعار: <strong>${thermalPrefs.logoBase64 ? 'مرفوع' : 'بدون'}</strong></span>
         </div>
-
-        <div class="field">
-          <label>حجم خط الجدول والأصناف</label>
-          <div class="segmented segmented-3" role="radiogroup" aria-label="حجم خط الجدول والأصناف">
-            <button type="button" class="seg-btn ${thermalPrefs.fontSize === 18 ? 'active' : ''}" data-th-fontsize="18" aria-pressed="${thermalPrefs.fontSize === 18}">صغير (18px)</button>
-            <button type="button" class="seg-btn ${thermalPrefs.fontSize === 20 ? 'active' : ''}" data-th-fontsize="20" aria-pressed="${thermalPrefs.fontSize === 20}">متوسط (20px)</button>
-            <button type="button" class="seg-btn ${thermalPrefs.fontSize === 22 ? 'active' : ''}" data-th-fontsize="22" aria-pressed="${thermalPrefs.fontSize === 22}">كبير (22px)</button>
-          </div>
-          <span class="text-xs text-muted" id="th-scale-hint">
-            تناسب تلقائي — العنوان: <strong class="num">${thermalMetrics.base80.title}px</strong> • المتجر: <strong class="num">${thermalMetrics.base80.brand}px</strong> • التذييل: <strong class="num">${thermalMetrics.base80.footer}px</strong>
-          </span>
-        </div>
-
-        <div class="field">
-          <label for="s-th-font-family">نوع الخط العربي</label>
-          <select id="s-th-font-family" class="select">
-            ${THERMAL_FONT_FAMILIES.map(
-              (f) => `<option value="${f}" ${thermalPrefs.fontFamily === f ? 'selected' : ''}>${f}</option>`
-            ).join('')}
-          </select>
-        </div>
-
-        <div class="field">
-          <label>سماكة الخط</label>
-          <div class="segmented segmented-2" role="radiogroup" aria-label="سماكة الخط">
-            <button type="button" class="seg-btn ${thermalPrefs.fontWeight === 600 ? 'active' : ''}" data-th-weight="600" aria-pressed="${thermalPrefs.fontWeight === 600}">متوسط (600)</button>
-            <button type="button" class="seg-btn ${thermalPrefs.fontWeight === 800 ? 'active' : ''}" data-th-weight="800" aria-pressed="${thermalPrefs.fontWeight === 800}">عريض (800)</button>
-          </div>
-        </div>
-
         <div class="form-grid-2 mt-1">
+          <button type="button" class="btn btn-primary" id="btn-open-print-designer">
+            ${icon('edit')} فتح مصمم الطباعة
+          </button>
           <button type="button" class="btn btn-soft" id="btn-th-quick-preview">
             ${icon('eye')} معاينة سريعة
-          </button>
-          <button type="button" class="btn btn-secondary" id="btn-th-reset-defaults">
-            ${icon('refresh')} استعادة الافتراضي
           </button>
         </div>
       </section>
@@ -229,75 +192,12 @@ export function renderSettingsView({
   return {
     html,
     bind(root) {
-      let liveThermal = getThermalSettings();
-
-      const syncThermalUi = (next) => {
-        liveThermal = next;
-        const m = getThermalMetrics(next);
-        const badge = root.querySelector('#th-settings-badge');
-        if (badge) badge.textContent = `${next.paperSize}mm • ${next.fontSize}px`;
-        const hint = root.querySelector('#th-scale-hint');
-        if (hint) {
-          hint.innerHTML = `تناسب تلقائي — العنوان: <strong class="num">${m.base80.title}px</strong> • المتجر: <strong class="num">${m.base80.brand}px</strong> • التذييل: <strong class="num">${m.base80.footer}px</strong>`;
-        }
-        root.querySelectorAll('[data-th-paper]').forEach((b) => {
-          const active = b.dataset.thPaper === next.paperSize;
-          b.classList.toggle('active', active);
-          b.setAttribute('aria-pressed', String(active));
-        });
-        root.querySelectorAll('[data-th-fontsize]').forEach((b) => {
-          const active = Number(b.dataset.thFontsize) === next.fontSize;
-          b.classList.toggle('active', active);
-          b.setAttribute('aria-pressed', String(active));
-        });
-        root.querySelectorAll('[data-th-weight]').forEach((b) => {
-          const active = Number(b.dataset.thWeight) === next.fontWeight;
-          b.classList.toggle('active', active);
-          b.setAttribute('aria-pressed', String(active));
-        });
-        const famSelect = root.querySelector('#s-th-font-family');
-        if (famSelect) famSelect.value = next.fontFamily;
-      };
-
-      const applyThermalPatch = (patch, toastMsg = '') => {
-        const next = saveThermalSettings(patch);
-        syncThermalUi(next);
-        if (toastMsg) showToast(toastMsg, 'ok', 1800);
-      };
-
-      root.querySelectorAll('[data-th-paper]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          applyThermalPatch({ paperSize: btn.dataset.thPaper });
-        });
-      });
-
-      root.querySelectorAll('[data-th-fontsize]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          applyThermalPatch({ fontSize: Number(btn.dataset.thFontsize) });
-        });
-      });
-
-      root.querySelectorAll('[data-th-weight]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          applyThermalPatch({ fontWeight: Number(btn.dataset.thWeight) });
-        });
-      });
-
-      root.querySelector('#s-th-font-family')?.addEventListener('change', (e) => {
-        applyThermalPatch({ fontFamily: e.target.value });
+      root.querySelector('#btn-open-print-designer')?.addEventListener('click', () => {
+        onOpenPrintDesigner?.();
       });
 
       root.querySelector('#btn-th-quick-preview')?.addEventListener('click', () => {
-        openThermalPreviewModal(sampleInvoice, settings, liveThermal);
-      });
-
-      root.querySelector('#btn-th-reset-defaults')?.addEventListener('click', () => {
-        const next = resetThermalSettings();
-        syncThermalUi(next);
-        showToast(
-          `تمت استعادة الافتراضي (${DEFAULT_THERMAL_SETTINGS.paperSize}mm • ${DEFAULT_THERMAL_SETTINGS.fontSize}px • ${DEFAULT_THERMAL_SETTINGS.fontFamily} • ${DEFAULT_THERMAL_SETTINGS.fontWeight})`,
-          'ok'
-        );
+        openThermalPreviewModal(sampleInvoice, settings, getThermalSettings());
       });
 
       root.querySelector('#s-auto-update')?.addEventListener('change', (e) => {

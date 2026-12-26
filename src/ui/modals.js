@@ -421,6 +421,13 @@ function showBleErrorModal(err, invoice, settings, options = {}) {
 }
 
 export async function handleThermalBluetoothPrint(invoice, settings, options = {}) {
+  const effectivePrefs = options.thermalSettings || getThermalSettings();
+  if (effectivePrefs.paperSize === 'a4') {
+    showToast('مقاس A4 مخصص للطباعة الورقية / PDF — جاري تجهيز الملف...', 'default', 2600);
+    openThermalPdfModal(invoice, settings, { ...options, thermalSettings: effectivePrefs });
+    return;
+  }
+
   const preInfo = getConnectedPrinterInfo();
   if (!preInfo.connected) {
     showToast('جاري البحث عن طابعة BLE حرارية...', 'default', 2200);
@@ -431,7 +438,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
   try {
     connection = await connectBluetoothPrinter();
   } catch (err) {
-    showBleErrorModal(err, invoice, settings, options);
+    showBleErrorModal(err, invoice, settings, { ...options, thermalSettings: effectivePrefs });
     return;
   }
 
@@ -474,6 +481,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
         try {
           const canvas = await renderThermalReceiptCanvas(invoice, settings, {
             threshold: 190,
+            thermalSettings: effectivePrefs,
             htmlBuilder: options.htmlBuilder || null,
           });
           if (cancelled) return;
@@ -563,7 +571,7 @@ export function openThermalPreviewModal(
 ) {
   const targetInvoice = invoice || buildSampleThermalInvoice(settings);
   const m = getThermalMetrics(prefsOverride || getThermalSettings());
-  const paperLabel = m.is58 ? '58mm (384px)' : '80mm (576px)';
+  const paperLabel = m.is58 ? '58mm (384px)' : m.isA4 ? 'A4 (794px)' : '80mm (576px)';
   const modalTitle = options.title || `معاينة سريعة — ${paperLabel}`;
 
   openModal({
@@ -590,10 +598,10 @@ export function openThermalPreviewModal(
       : `<button type="button" class="btn btn-primary btn-block" data-modal-close>إغلاق المعاينة</button>`,
     async onMount(root) {
       root.querySelector('#btn-prev-ble-print')?.addEventListener('click', () => {
-        handleThermalBluetoothPrint(targetInvoice, settings, options);
+        handleThermalBluetoothPrint(targetInvoice, settings, { ...options, thermalSettings: m.prefs });
       });
       root.querySelector('#btn-prev-pdf-dl')?.addEventListener('click', () => {
-        openThermalPdfModal(targetInvoice, settings, options);
+        openThermalPdfModal(targetInvoice, settings, { ...options, thermalSettings: m.prefs });
       });
 
       const stage = root.querySelector('#quick-thermal-preview-stage');
@@ -631,17 +639,17 @@ export function openThermalPreviewModal(
 }
 
 export function openThermalPdfModal(invoice, settings, options = {}) {
-  const m = getThermalMetrics(getThermalSettings());
+  const m = getThermalMetrics(options.thermalSettings || getThermalSettings());
   let generated = null;
   let blobUrl = '';
 
   openModal({
-    title: options.pdfTitle || `طباعة حرارية — PDF مضغوط (${m.pageWidthMm}mm)`,
+    title: options.pdfTitle || (m.isA4 ? 'تصدير PDF — مقاس A4' : `طباعة حرارية — PDF مضغوط (${m.pageWidthMm}mm)`),
     bodyHtml: `
       <div class="stack-sm" id="thermal-pdf-state">
         <div class="ai-progress">
           <span class="spinner"></span>
-          <span>جاري توليد ملف PDF حراري خفيف بمقاس ${m.pageWidthMm}mm (أبيض وأسود نقي)...</span>
+          <span>جاري توليد ملف PDF ${m.isA4 ? 'بمقاس A4' : `حراري خفيف بمقاس ${m.pageWidthMm}mm`} (أبيض وأسود نقي)...</span>
         </div>
         <p class="text-xs text-muted" style="margin:0;text-align:center;">
           مصمّم بأقل حجم ممكن لطابعة <strong>RONGTA RPP300</strong> وخدمة <strong>ESCPrint Service</strong>.
