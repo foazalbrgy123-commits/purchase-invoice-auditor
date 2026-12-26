@@ -271,10 +271,19 @@ export function renderScanView({
     `;
   }
 
+  function renderMiniStatusHtml(lr, expected, hasDiff, cur) {
+    const expText = formatMoneyPlain(expected, cur);
+    if (hasDiff) {
+      const diffText = formatMoneyPlain(lr.lineDiff, cur, { signed: true });
+      return `<span class="scan-mini-exp">المحسوب: <strong>${escapeHtml(expText)}</strong></span><span class="scan-mini-sep">|</span><span class="scan-mini-diff danger">فرق: <strong>${escapeHtml(diffText)}</strong></span>`;
+    }
+    return `<span class="scan-mini-exp">المحسوب: <strong>${escapeHtml(expText)}</strong></span><span class="scan-mini-sep">|</span><span class="scan-mini-diff ok">مطابق حسابياً</span>`;
+  }
+
   function renderLineItemHtml(item, idx, lineResult, isLast) {
     const cur = draft.currency || 'YER';
     const freeMode = Boolean(draft.freeEntryMode);
-    const cardCls = lineResult?.hasError
+    const rowStateCls = lineResult?.hasError
       ? 'has-error'
       : lineResult?.hasWarn
         ? 'has-warn'
@@ -284,151 +293,144 @@ export function renderScanView({
     const expected =
       lineResult?.expectedLine ??
       toNumber(item.qty) * toNumber(item.unitPrice) - toNumber(item.discount);
-    const hasDiff = lineResult && Math.abs(lineResult.lineDiff) > (settings.roundingTolerance || 5);
+    const hasDiff = Boolean(lineResult && Math.abs(lineResult.lineDiff) > (settings.roundingTolerance || 5));
     const unitLabel = getUnitDisplayLabel(item.unit);
 
-    return `
-      <div class="line-item-card ${freeMode ? 'scan-free-card' : ''} ${cardCls}" data-line-idx="${idx}">
-        <div class="line-item-head">
-          <span class="line-num num">${idx + 1}</span>
-          <div class="ac-wrap flex-1">
-            <input
-              type="text"
-              class="input scan-name-input"
-              dir="rtl"
-              enterkeyhint="next"
-              data-field="name"
-              data-idx="${idx}"
-              placeholder="اسم الصنف (مثال: أرز بسمتي 10 كيلو)"
-              value="${escapeHtml(item.name)}"
-              ${NO_AUTOFILL_ATTRS}
-            />
-          </div>
-          <button
+    const unitCellHtml = freeMode
+      ? `<input
+            type="text"
+            dir="rtl"
+            class="cashier-input cashier-unit-input"
+            data-field="unit"
+            data-idx="${idx}"
+            value="${escapeHtml(item.unit || '')}"
+            placeholder="حبة"
+            aria-label="الوحدة"
+            enterkeyhint="next"
+            ${NO_AUTOFILL_ATTRS}
+          />`
+      : `<button
             type="button"
-            class="icon-btn"
+            class="cashier-unit-btn"
             tabindex="-1"
-            style="width:34px;height:34px;color:var(--danger);flex-shrink:0;"
-            data-remove-line="${idx}"
-            aria-label="حذف البند"
+            data-scan-unit-popover="${idx}"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-label="اختيار الوحدة"
           >
-            ${icon('trash')}
-          </button>
-        </div>
-        <div class="similar-slot">${renderSimilarHintHtml(item.name, idx)}</div>
-        <div class="form-grid-4">
-          ${
-            freeMode
-              ? `
-          <div class="field">
-            <label>الوحدة</label>
-            <input
-              type="text"
-              class="input scan-unit-input"
-              dir="rtl"
-              enterkeyhint="next"
-              data-field="unit"
-              data-idx="${idx}"
-              placeholder="حبة"
-              value="${escapeHtml(item.unit || '')}"
-              ${NO_AUTOFILL_ATTRS}
-            />
-          </div>
-          <div class="field">
-            <label>الكمية</label>
+            <span class="cashier-unit-label" data-scan-unit-label="${idx}">${escapeHtml(unitLabel)}</span>
+            <span class="cashier-chevron" aria-hidden="true">▾</span>
+          </button>`;
+
+    const qtyCellHtml = freeMode
+      ? `<input
+            type="text"
+            inputmode="decimal"
+            class="cashier-input cashier-qty-input-free num"
+            data-field="qty"
+            data-idx="${idx}"
+            value="${escapeHtml(item.qty)}"
+            aria-label="الكمية"
+            enterkeyhint="next"
+            ${NO_AUTOFILL_ATTRS}
+          />`
+      : `<div class="cashier-qty-combo">
             <input
               type="text"
               inputmode="decimal"
-              enterkeyhint="next"
-              class="input num scan-qty-input-free"
+              class="cashier-input cashier-qty-input num"
               data-field="qty"
               data-idx="${idx}"
               value="${escapeHtml(item.qty)}"
+              aria-label="الكمية"
+              enterkeyhint="next"
               ${NO_AUTOFILL_ATTRS}
             />
-          </div>`
-              : `
-          <div class="field">
-            <label>الكمية</label>
-            <div class="cashier-qty-combo scan-qty-combo">
-              <input
-                type="text"
-                inputmode="decimal"
-                enterkeyhint="next"
-                class="cashier-qty-input num"
-                data-field="qty"
-                data-idx="${idx}"
-                value="${escapeHtml(item.qty)}"
-                ${NO_AUTOFILL_ATTRS}
-              />
-              <button
-                type="button"
-                class="cashier-qty-arrow"
-                tabindex="-1"
-                data-scan-qty-popover="${idx}"
-                aria-haspopup="listbox"
-                aria-expanded="false"
-                aria-label="اختيار سريع للكمية"
-              >▾</button>
-            </div>
-          </div>
-          <div class="field">
-            <label>الوحدة</label>
             <button
               type="button"
-              class="cashier-unit-btn scan-unit-btn"
+              class="cashier-qty-arrow"
               tabindex="-1"
-              data-scan-unit-popover="${idx}"
-              aria-haspopup="listbox"
+              data-scan-qty-popover="${idx}"
+              aria-haspopup="grid"
               aria-expanded="false"
-              aria-label="اختيار الوحدة"
-            >
-              <span class="cashier-unit-label" data-scan-unit-label="${idx}">${escapeHtml(unitLabel)}</span>
-              <span class="cashier-dd-chevron" aria-hidden="true">▾</span>
-            </button>
-          </div>`
+              aria-label="قائمة الكميات السريعة"
+              title="اختر الكمية من 1 إلى 50"
+            >▾</button>
+          </div>`;
+
+    const simHtml = renderSimilarHintHtml(item.name, idx);
+    const spikeHtml = renderPriceSpikeBannerHtml(lineResult, cur);
+
+    return `
+      <tr class="cashier-row scan-row ${freeMode ? 'scan-free-row' : ''} ${rowStateCls}" data-line-idx="${idx}">
+        <td class="s-col-item">
+          <div class="ac-wrap">
+            <input
+              type="text"
+              dir="rtl"
+              class="cashier-input cashier-name-input"
+              data-field="name"
+              data-idx="${idx}"
+              placeholder="اسم الصنف..."
+              value="${escapeHtml(item.name)}"
+              enterkeyhint="next"
+              ${NO_AUTOFILL_ATTRS}
+            />
+          </div>
+        </td>
+        <td class="s-col-unit">${unitCellHtml}</td>
+        <td class="s-col-qty">${qtyCellHtml}</td>
+        <td class="s-col-price">
+          <input
+            type="text"
+            inputmode="decimal"
+            enterkeyhint="next"
+            class="cashier-input num scan-num-input"
+            data-field="unitPrice"
+            data-idx="${idx}"
+            placeholder="0"
+            aria-label="سعر الشراء"
+            value="${escapeHtml(item.unitPrice)}"
+            ${NO_AUTOFILL_ATTRS}
+          />
+        </td>
+        <td class="s-col-stated">
+          <input
+            type="text"
+            inputmode="decimal"
+            enterkeyhint="next"
+            class="cashier-input num scan-num-input scan-stated-input"
+            data-field="lineTotal"
+            data-idx="${idx}"
+            placeholder="${Math.round(expected)}"
+            aria-label="المسجل"
+            value="${escapeHtml(item.lineTotal)}"
+            ${NO_AUTOFILL_ATTRS}
+          />
+          ${
+            isLast
+              ? `<div class="scan-focus-sentinel" tabindex="0" data-sentinel-idx="${idx}" aria-hidden="true"></div>`
+              : ''
           }
-          <div class="field">
-            <label>سعر الشراء</label>
-            <input
-              type="text"
-              inputmode="decimal"
-              enterkeyhint="next"
-              class="input num"
-              data-field="unitPrice"
-              data-idx="${idx}"
-              placeholder="0"
-              value="${escapeHtml(item.unitPrice)}"
-              ${NO_AUTOFILL_ATTRS}
-            />
-          </div>
-          <div class="field">
-            <label>المسجل</label>
-            <input
-              type="text"
-              inputmode="decimal"
-              enterkeyhint="next"
-              tabindex="-1"
-              class="input num"
-              data-field="lineTotal"
-              data-idx="${idx}"
-              placeholder="${Math.round(expected)}"
-              value="${escapeHtml(item.lineTotal)}"
-              ${NO_AUTOFILL_ATTRS}
-            />
-          </div>
-        </div>
-        ${
-          isLast
-            ? `<div class="scan-focus-sentinel" tabindex="0" data-sentinel-idx="${idx}" aria-hidden="true"></div>`
-            : ''
-        }
-        <div class="line-spike-slot">${renderPriceSpikeBannerHtml(lineResult, cur)}</div>
-        <div class="line-item-hint ${hasDiff ? 'danger' : 'ok'}">
-          <span>المحسوب: ${formatMoney(expected, cur)}</span>
-          ${hasDiff ? `<span>فرق ${formatMoney(lineResult.lineDiff, cur, { signed: true })}</span>` : `<span>مطابق حسابياً</span>`}
-        </div>
-      </div>
+        </td>
+        <td class="s-col-del">
+          <button
+            type="button"
+            class="cashier-del-btn scan-del-btn"
+            tabindex="-1"
+            data-remove-line="${idx}"
+            title="حذف البند"
+            aria-label="حذف البند"
+          >${icon('close')}</button>
+        </td>
+      </tr>
+      <tr class="scan-subrow ${rowStateCls} ${isLast ? 'is-last-row' : ''}" data-subrow-idx="${idx}">
+        <td colspan="6">
+          <div class="scan-mini-status ${hasDiff ? 'danger' : 'ok'}">${renderMiniStatusHtml(lineResult, expected, hasDiff, cur)}</div>
+          <div class="similar-slot">${simHtml}</div>
+          <div class="line-spike-slot">${spikeHtml}</div>
+        </td>
+      </tr>
     `;
   }
 
@@ -608,9 +610,9 @@ export function renderScanView({
           </div>
         </section>
 
-        <!-- Line Items (No <form> wrapper to suppress Android autofill bar) -->
-        <section class="card stack-sm">
-          <div class="row-between wrap" style="gap:8px;">
+        <!-- Compact Horizontal Line Items Table (matching Quick Cashier, no <form> wrapper) -->
+        <section class="card cashier-table-card scan-table-card ${freeMode ? 'free-entry-active' : ''}">
+          <div class="row-between wrap scan-table-toolbar">
             <h3 class="section-title">${icon('list')} بنود الفاتورة (<span class="num" id="items-count">${draft.items.length}</span>)</h3>
             <div class="row" style="gap:6px;flex-wrap:wrap;">
               <button
@@ -628,16 +630,38 @@ export function renderScanView({
             freeMode
               ? `<div class="cashier-hint-note cashier-free-note">
                   ${icon('zap')}
-                  <span>وضع <strong>إدخال حر سريع</strong> نشط — تسلسل سريع: <strong>الصنف ← الوحدة ← الكمية ← سعر الشراء ← صف جديد</strong> بدون مقترحات أو قوائم.</span>
+                  <span>وضع <strong>إدخال حر سريع</strong> نشط — تسلسل سريع: <strong>الصنف ← الوحدة ← الكمية ← السعر ← المسجل ← صف جديد</strong> بدون مقترحات أو قوائم.</span>
                 </div>`
               : ''
           }
-          <div class="stack-sm" id="lines-container">
-            ${draft.items
-              .map((it, idx) =>
-                renderLineItemHtml(it, idx, audit.lineResults[idx], idx === draft.items.length - 1)
-              )
-              .join('')}
+          <div class="cashier-table-wrap">
+            <table class="cashier-table scan-table" aria-label="بنود فاتورة المشتريات">
+              <colgroup>
+                <col class="s-col-item" />
+                <col class="s-col-unit" />
+                <col class="s-col-qty" />
+                <col class="s-col-price" />
+                <col class="s-col-stated" />
+                <col class="s-col-del" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>الصنف</th>
+                  <th>الوحدة</th>
+                  <th>الكمية</th>
+                  <th>السعر</th>
+                  <th>المسجل</th>
+                  <th aria-label="حذف">×</th>
+                </tr>
+              </thead>
+              <tbody id="lines-container">
+                ${draft.items
+                  .map((it, idx) =>
+                    renderLineItemHtml(it, idx, audit.lineResults[idx], idx === draft.items.length - 1)
+                  )
+                  .join('')}
+              </tbody>
+            </table>
           </div>
         </section>
 
@@ -712,28 +736,39 @@ export function renderScanView({
     const itemsContainer = root.querySelector('#lines-container');
     if (itemsContainer) {
       draft.items.forEach((item, idx) => {
-        const card = itemsContainer.querySelector(`[data-line-idx="${idx}"]`);
-        if (!card) return;
+        const row = itemsContainer.querySelector(`[data-line-idx="${idx}"]`);
+        const subrow = itemsContainer.querySelector(`[data-subrow-idx="${idx}"]`);
+        if (!row && !subrow) return;
         const lr = audit.lineResults[idx];
-        card.classList.toggle('has-error', Boolean(lr?.hasError));
-        card.classList.toggle('has-warn', Boolean(!lr?.hasError && lr?.hasWarn));
-        card.classList.toggle('has-saving', Boolean(!lr?.hasError && !lr?.hasWarn && lr?.hasSaving));
+        const isErr = Boolean(lr?.hasError);
+        const isWarn = Boolean(!lr?.hasError && lr?.hasWarn);
+        const isSaving = Boolean(!lr?.hasError && !lr?.hasWarn && lr?.hasSaving);
 
-        const spikeSlot = card.querySelector('.line-spike-slot');
-        if (spikeSlot) {
-          spikeSlot.innerHTML = renderPriceSpikeBannerHtml(lr, cur);
+        [row, subrow].forEach((tr) => {
+          if (!tr) return;
+          tr.classList.toggle('has-error', isErr);
+          tr.classList.toggle('has-warn', isWarn);
+          tr.classList.toggle('has-saving', isSaving);
+        });
+
+        if (subrow) {
+          const spikeSlot = subrow.querySelector('.line-spike-slot');
+          if (spikeSlot) {
+            spikeSlot.innerHTML = renderPriceSpikeBannerHtml(lr, cur);
+          }
+
+          const miniStatus = subrow.querySelector('.scan-mini-status');
+          if (miniStatus) {
+            const expected =
+              lr?.expectedLine ??
+              toNumber(item.qty) * toNumber(item.unitPrice) - toNumber(item.discount);
+            const hasDiff = Boolean(lr && Math.abs(lr.lineDiff) > (settings.roundingTolerance || 5));
+            miniStatus.className = `scan-mini-status ${hasDiff ? 'danger' : 'ok'}`;
+            miniStatus.innerHTML = renderMiniStatusHtml(lr, expected, hasDiff, cur);
+          }
         }
 
-        const hint = card.querySelector('.line-item-hint');
-        if (hint) {
-          const hasDiff = lr && Math.abs(lr.lineDiff) > (settings.roundingTolerance || 5);
-          hint.className = `line-item-hint ${hasDiff ? 'danger' : 'ok'}`;
-          hint.innerHTML = `
-            <span>المحسوب: ${formatMoney(lr?.expectedLine ?? 0, cur)}</span>
-            ${hasDiff ? `<span>فرق ${formatMoney(lr.lineDiff, cur, { signed: true })}</span>` : `<span>مطابق حسابياً</span>`}
-          `;
-        }
-        const ltInput = card.querySelector('[data-field="lineTotal"]');
+        const ltInput = row?.querySelector('[data-field="lineTotal"]');
         if (ltInput && document.activeElement !== ltInput) {
           ltInput.placeholder = String(Math.round(lr?.expectedLine ?? 0));
         }
@@ -883,21 +918,22 @@ export function renderScanView({
       draft.items[idx].unit = unified;
     }
     closeAllAc(root);
-    const card = root.querySelector(`[data-line-idx="${idx}"]`);
-    if (card) {
-      const nameInp = card.querySelector('[data-field="name"]');
+    const row = root.querySelector(`[data-line-idx="${idx}"]`);
+    const subrow = root.querySelector(`[data-subrow-idx="${idx}"]`);
+    if (row) {
+      const nameInp = row.querySelector('[data-field="name"]');
       if (nameInp) nameInp.value = draft.items[idx].name;
-      const unitLabel = card.querySelector(`[data-scan-unit-label="${idx}"]`);
+      const unitLabel = row.querySelector(`[data-scan-unit-label="${idx}"]`);
       if (unitLabel) unitLabel.textContent = getUnitDisplayLabel(draft.items[idx].unit);
-      const unitInp = card.querySelector('input[data-field="unit"]');
+      const unitInp = row.querySelector('input[data-field="unit"]');
       if (unitInp) unitInp.value = draft.items[idx].unit;
-      const simSlot = card.querySelector('.similar-slot');
-      if (simSlot) simSlot.innerHTML = '';
     }
+    const simSlot = subrow?.querySelector('.similar-slot');
+    if (simSlot) simSlot.innerHTML = '';
     refreshLiveAuditOnly(root);
 
     // Move focus immediately to Quantity WITHOUT closing keyboard & select all (30ms)
-    const qtyInp = card?.querySelector('[data-field="qty"]');
+    const qtyInp = row?.querySelector('[data-field="qty"]');
     if (qtyInp) {
       qtyInp.focus({ preventScroll: true });
       scheduleSelectAll(qtyInp, 30);
@@ -1139,7 +1175,7 @@ export function renderScanView({
     const targetInput = root.querySelector(`[data-field="name"][data-idx="${targetIdx}"]`);
     if (!targetInput) return;
     try {
-      targetInput.closest('.line-item-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetInput.closest('tr')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch {
       targetInput.scrollIntoView();
     }
@@ -1398,16 +1434,17 @@ export function renderScanView({
       e.key === 'Enter' || e.keyCode === 13 || (e.key === 'Tab' && !e.shiftKey);
 
     linesContainer?.addEventListener('input', (e) => {
-      const card = e.target.closest('[data-line-idx]');
+      const row = e.target.closest('[data-line-idx]');
       const field = e.target.dataset?.field;
-      if (!card || !field) return;
-      const idx = Number(card.dataset.lineIdx);
+      if (!row || !field) return;
+      const idx = Number(row.dataset.lineIdx);
       if (!draft.items[idx]) return;
       draft.items[idx][field] = e.target.value;
 
       if (field === 'name' && !draft.freeEntryMode) {
         renderFloatingAutocomplete(root, idx, e.target.value);
-        const simSlot = card.querySelector('.similar-slot');
+        const subrow = linesContainer.querySelector(`[data-subrow-idx="${idx}"]`);
+        const simSlot = subrow?.querySelector('.similar-slot');
         if (simSlot) simSlot.innerHTML = renderSimilarHintHtml(e.target.value, idx);
       }
 
@@ -1423,9 +1460,9 @@ export function renderScanView({
       }
 
       const field = el.dataset?.field;
-      const card = el.closest('[data-line-idx]');
-      if (!card || !field) return;
-      const idx = Number(card.dataset.lineIdx);
+      const row = el.closest('[data-line-idx]');
+      if (!row || !field) return;
+      const idx = Number(row.dataset.lineIdx);
 
       if (field === 'name') {
         scheduleTextCaretAtEnd(el);
@@ -1450,13 +1487,15 @@ export function renderScanView({
       }
     });
 
+    let lastUnitPriceEnterAt = 0;
+
     const handleLineEnter = (e) => {
       if (!isNextKey(e)) return;
       const el = e.target;
       const field = el.dataset?.field;
-      const card = el.closest('[data-line-idx]');
-      if (!card || !field) return;
-      const idx = Number(card.dataset.lineIdx);
+      const row = el.closest('[data-line-idx]');
+      if (!row || !field) return;
+      const idx = Number(row.dataset.lineIdx);
 
       e.preventDefault();
       if (draft.items[idx]) {
@@ -1466,31 +1505,40 @@ export function renderScanView({
       if (field === 'name') {
         closeAllAc(root);
         if (draft.freeEntryMode) {
-          const unitInp = card.querySelector('input[data-field="unit"]');
+          const unitInp = row.querySelector('input[data-field="unit"]');
           if (unitInp) {
             unitInp.focus();
             scheduleSelectAll(unitInp, 30);
           }
         } else {
-          const qtyInp = card.querySelector('[data-field="qty"]');
+          const qtyInp = row.querySelector('[data-field="qty"]');
           if (qtyInp) {
             qtyInp.focus();
             scheduleSelectAll(qtyInp, 30);
           }
         }
       } else if (field === 'unit') {
-        const qtyInp = card.querySelector('[data-field="qty"]');
+        const qtyInp = row.querySelector('[data-field="qty"]');
         if (qtyInp) {
           qtyInp.focus();
           scheduleSelectAll(qtyInp, 30);
         }
       } else if (field === 'qty') {
-        const priceInp = card.querySelector('[data-field="unitPrice"]');
+        const priceInp = row.querySelector('[data-field="unitPrice"]');
         if (priceInp) {
           priceInp.focus();
           scheduleSelectAll(priceInp, 30);
         }
       } else if (field === 'unitPrice') {
+        lastUnitPriceEnterAt = Date.now();
+        const ltInp = row.querySelector('[data-field="lineTotal"]');
+        if (ltInp) {
+          ltInp.focus();
+          scheduleSelectAll(ltInp, 30);
+        } else {
+          advanceFromPriceRow(root, idx);
+        }
+      } else if (field === 'lineTotal') {
         advanceFromPriceRow(root, idx);
       }
     };
@@ -1498,8 +1546,9 @@ export function renderScanView({
     linesContainer?.addEventListener('keydown', handleLineEnter);
     linesContainer?.addEventListener('keyup', (e) => {
       if (e.key === 'Enter' || e.keyCode === 13) {
+        if (Date.now() - lastUnitPriceEnterAt < 250) return;
         const el = e.target;
-        if (el.dataset?.field === 'unitPrice' && el.closest('[data-line-idx]')) {
+        if (el.dataset?.field === 'lineTotal' && el.closest('[data-line-idx]')) {
           const idx = Number(el.closest('[data-line-idx]').dataset.lineIdx);
           if (idx === draft.items.length - 1) {
             advanceFromPriceRow(root, idx);

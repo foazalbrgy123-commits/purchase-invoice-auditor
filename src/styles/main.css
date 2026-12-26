@@ -4475,3 +4475,190 @@ body.scan-kb-open #scan-root {
   opacity: 0;
   pointer-events: none;
 }
+
+/* ===== Purchase Auditor Compact Horizontal Table (matches Quick Cashier) ===== */
+.scan-table-card {
+  padding: 0;
+  overflow: visible;
+}
+
+.scan-table-toolbar {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  gap: 8px;
+}
+
+.scan-table-toolbar .section-title {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.scan-table-card .cashier-table-wrap {
+  border-radius: 0 0 var(--r-md) var(--r-md);
+}
+
+.scan-table {
+  min-width: 344px;
+}
+
+.scan-table col.s-col-item { width: 29%; }
+.scan-table col.s-col-unit { width: 16%; }
+.scan-table col.s-col-qty { width: 14%; }
+.scan-table col.s-col-price { width: 17%; }
+.scan-table col.s-col-stated { width: 18%; }
+.scan-table col.s-col-del { width: 6%; }
+
+.scan-table th {
+  padding: 8px 2px;
+  font-size: 0.7rem;
+}
+
+.scan-table th:first-child {
+  padding-inline-start: 6px;
+}
+
+.scan-table td {
+  padding: 5px 2px 2px;
+  vertical-align: middle;
+}
+
+.scan-table td:first-child {
+  padding-inline-start: 5px;
+}
+
+.scan-table td.s-col-stated {
+  position: relative;
+}
+
+.scan-table td.s-col-del {
+  padding: 5px 1px 2px;
+  text-align: center;
+  border-inline-start: 0;
+}
+
+.scan-table .cashier-qty-arrow {
+  width: 15px;
+  font-size: 0.62rem;
+}
+
+.scan-table .cashier-unit-btn {
+  padding: 2px 3px;
+  font-size: 0.7rem;
+}
+
+.scan-table .cashier-unit-input,
+.scan-table .cashier-qty-input-free {
+  padding: 4px 2px;
+  font-size: 0.72rem;
+}
+
+.scan-table .cashier-name-input {
+  padding: 4px 4px;
+  font-size: 0.74rem;
+}
+
+.scan-num-input {
+  text-align: center;
+  padding: 4px 2px;
+  font-size: 0.73rem;
+}
+
+.scan-stated-input {
+  font-weight: 700;
+}
+
+.scan-del-btn {
+  width: 20px;
+  height: 34px;
+  margin: 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.scan-del-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.scan-row td {
+  border-bottom: 0;
+}
+
+.scan-subrow td {
+  padding: 1px 6px 6px !important;
+  border-top: 0 !important;
+  border-inline-start: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  background: transparent;
+}
+
+.scan-subrow.is-last-row td {
+  border-bottom: 0 !important;
+}
+
+.scan-row.scan-free-row td,
+.scan-row.scan-free-row + .scan-subrow td {
+  background: rgba(234, 88, 12, 0.03);
+}
+
+.scan-row.has-error td,
+.scan-subrow.has-error td {
+  background: rgba(190, 18, 60, 0.06);
+}
+
+.scan-row.has-warn td,
+.scan-subrow.has-warn td {
+  background: rgba(217, 119, 6, 0.06);
+}
+
+.scan-row.has-saving td,
+.scan-subrow.has-saving td {
+  background: rgba(21, 128, 61, 0.055);
+}
+
+.scan-mini-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink-muted);
+}
+
+.scan-mini-status .scan-mini-sep {
+  opacity: 0.45;
+}
+
+.scan-mini-status .scan-mini-diff.danger {
+  color: var(--danger);
+}
+
+.scan-mini-status .scan-mini-diff.ok {
+  color: var(--ok);
+}
+
+.scan-subrow .similar-slot:empty,
+.scan-subrow .line-spike-slot:empty {
+  display: none;
+}
+
+.scan-subrow .similar-slot,
+.scan-subrow .line-spike-slot {
+  margin-top: 3px;
+}
+
+.scan-subrow .price-alert-pill {
+  padding: 5px 7px;
+  font-size: 0.69rem;
+  line-height: 1.35;
+}
+
+.scan-subrow .similar-item-hint {
+  margin-top: 0;
+  padding: 4px 7px;
+  font-size: 0.69rem;
+}
+
