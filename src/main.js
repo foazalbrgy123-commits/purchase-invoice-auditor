@@ -1,11 +1,13 @@
-// مدقق فواتير المشتريات — Main Application Bootstrap & Accounting Shell Router
+// مدقق فواتير المشتريات & الكاشير السريع — Instant-Startup PWA Bootstrap & Lazy Code-Split Router
 import './styles/main.css';
 import { auditInvoice } from './core/auditor.js';
 import {
+  ARCHIVE_PAGE_SIZE,
   addCustomSupplier,
   addCustomUnit,
   clearAllInvoices,
   deleteInvoice,
+  getArchiveState,
   getCustomSuppliers,
   getCustomUnits,
   getInvoiceSync,
@@ -15,6 +17,7 @@ import {
   getStorageStats,
   getSupplierNames,
   initDB,
+  loadAllInvoicesBackground,
   markInvoiceAlertsResolved,
   markSupplierAlertsResolved,
   saveInvoice,
@@ -23,7 +26,6 @@ import {
   updateSettings,
 } from './core/db.js';
 import { icon } from './core/icons.js';
-import { buildSeedInvoices } from './core/seed.js';
 import { buildSupplierGroups, getUnresolvedAlerts } from './core/suppliers.js';
 import {
   applyInstantUpdate,
@@ -33,8 +35,6 @@ import {
 } from './core/updater.js';
 import { normalizeArabic, todayISO, uid } from './core/utils.js';
 import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
-import { renderHistoryView } from './ui/history.js';
-import { renderHomeView } from './ui/home.js';
 import {
   openAddSupplierModal,
   openAlertsModal,
@@ -42,13 +42,58 @@ import {
   openQuickSearchModal,
   showToast,
 } from './ui/modals.js';
-import { renderPrintDesignerView } from './ui/printDesigner.js';
-import { renderReportsView } from './ui/reports.js';
-import { createEmptyDraft, renderScanView } from './ui/scan.js';
-import { renderSettingsView } from './ui/settings.js';
-import { renderSupplierView } from './ui/supplier.js';
 
-let currentTab = 'home';
+// ===== Lazy Code-Split View & Heavy Module Loaders (cached after first load) =====
+const moduleCache = new Map();
+function loadModule(key, importer) {
+  if (!moduleCache.has(key)) {
+    moduleCache.set(
+      key,
+      importer().catch((err) => {
+        moduleCache.delete(key);
+        throw err;
+      })
+    );
+  }
+  return moduleCache.get(key);
+}
+
+const loadHomeMod = () => loadModule('home', () => import('./ui/home.js'));
+const loadHistoryMod = () => loadModule('history', () => import('./ui/history.js'));
+const loadScanMod = () => loadModule('scan', () => import('./ui/scan.js'));
+const loadReportsMod = () => loadModule('reports', () => import('./ui/reports.js'));
+const loadSupplierMod = () => loadModule('supplier', () => import('./ui/supplier.js'));
+const loadSettingsMod = () => loadModule('settings', () => import('./ui/settings.js'));
+const loadPrintDesignerMod = () => loadModule('printDesigner', () => import('./ui/printDesigner.js'));
+const loadSeedMod = () => loadModule('seed', () => import('./core/seed.js'));
+
+function createFallbackDraft(settings = {}) {
+  return {
+    id: uid('inv'),
+    supplierName: '',
+    invoiceNumber: '',
+    date: todayISO(),
+    currency: settings.defaultCurrency || 'YER',
+    discount: 0,
+    taxRate: settings.defaultTaxRate || 0,
+    taxInclusive: Boolean(settings.taxInclusive),
+    statedSubtotal: '',
+    statedTax: '',
+    statedTotal: '',
+    notes: '',
+    source: 'manual',
+    imageUrl: '',
+    imageBytes: 0,
+    imageParts: [],
+    extraImages: [],
+    aiSummary: '',
+    freeEntryMode: false,
+    items: [{ name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' }],
+    isEditing: false,
+  };
+}
+
+let currentTab = 'cashier'; // Default instant-startup view: «الكاشير السريع»
 let settingsView = 'main'; // 'main' | 'print-design'
 let historyFilter = 'all';
 let scanMode = 'image';
@@ -60,6 +105,7 @@ let saleDraft = null;
 let cashierSubTab = 'new';
 let cashierLogDate = todayISO();
 let activeViewCleanup = null;
+let renderSeq = 0;
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
 const TITLES = {
@@ -139,7 +185,7 @@ function getShellHtml() {
         <div class="header-brand">
           <img src="/icons/icon-192.png" alt="مدقق الفواتير" class="header-logo" />
           <div class="header-titles">
-            <h1>${TITLES[currentTab] || TITLES.home}</h1>
+            <h1>${TITLES[currentTab] || TITLES.cashier}</h1>
             <p class="header-sub">
               <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
               <span>${isCashier ? 'مبيعات أوفلاين منفصلة' : updater.online ? 'تخزين محلي فوري • جاهز' : 'وضع عدم الاتصال نشط'}</span>
@@ -253,7 +299,34 @@ function getShellHtml() {
   `;
 }
 
-function triggerAlertsModal(filter = 'all') {
+function updateHeaderAlertBadges() {
+  const invoices = getInvoicesSync();
+  const unresolvedCount = getUnresolvedAlerts(invoices).length;
+  const bellBtn = document.getElementById('hdr-bell-btn');
+  if (bellBtn) {
+    let badge = bellBtn.querySelector('#hdr-bell-badge');
+    if (unresolvedCount > 0) {
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.id = 'hdr-bell-badge';
+        badge.className = 'header-bell-badge num';
+        bellBtn.appendChild(badge);
+      }
+      badge.textContent = unresolvedCount > 99 ? '99+' : String(unresolvedCount);
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+}
+
+async function ensureFullArchiveForSearch() {
+  if (getArchiveState().hasMore) {
+    await loadAllInvoicesBackground();
+  }
+}
+
+async function triggerAlertsModal(filter = 'all') {
+  await ensureFullArchiveForSearch();
   openAlertsModal({
     invoices: getInvoicesSync(),
     initialFilter: filter,
@@ -266,7 +339,8 @@ function triggerAlertsModal(filter = 'all') {
   });
 }
 
-function triggerQuickSearchModal() {
+async function triggerQuickSearchModal() {
+  await ensureFullArchiveForSearch();
   openQuickSearchModal({
     invoices: getInvoicesSync(),
     onOpenInvoice: openInvoiceById,
@@ -382,9 +456,30 @@ function openSupplier(supplierKey) {
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
+function mountView(viewRoot, view) {
+  if (!view || !viewRoot) return;
+  viewRoot.innerHTML = view.html;
+  const maybeCleanup = view.bind?.(viewRoot);
+  if (typeof maybeCleanup === 'function') {
+    activeViewCleanup = maybeCleanup;
+  }
+}
+
+function renderLazyLoadingPlaceholder(viewRoot, label = 'جاري التحميل...') {
+  if (!viewRoot) return;
+  viewRoot.innerHTML = `
+    <div class="card lazy-view-loader" role="status" aria-live="polite">
+      <span class="spinner"></span>
+      <span>${label}</span>
+    </div>
+  `;
+}
+
 function render() {
   const appEl = document.getElementById('app');
   if (!appEl) return;
+
+  const seq = ++renderSeq;
 
   if (typeof activeViewCleanup === 'function') {
     try {
@@ -399,7 +494,7 @@ function render() {
   const invoices = getInvoicesSync();
   const customSuppliers = getCustomSuppliers();
   const updater = getUpdaterState();
-  if (!draft) draft = createEmptyDraft(settings);
+  if (!draft) draft = createFallbackDraft(settings);
   if (!saleDraft) saleDraft = createEmptySaleDraft(settings);
 
   appEl.innerHTML = getShellHtml();
@@ -440,11 +535,11 @@ function render() {
       const action = btn.dataset.fabAction;
       toggleFab(false);
       if (action === 'scan-ai') {
-        draft = createEmptyDraft(settings);
+        draft = createFallbackDraft(settings);
         scanMode = 'image';
         navigate('scan');
       } else if (action === 'manual') {
-        draft = createEmptyDraft(settings);
+        draft = createFallbackDraft(settings);
         scanMode = 'manual';
         navigate('scan');
       } else if (action === 'add-supplier') {
@@ -456,9 +551,9 @@ function render() {
   const viewRoot = appEl.querySelector('#view-root');
   if (!viewRoot) return;
 
-  let view;
+  // === Synchronous instant default view: «الكاشير السريع» ===
   if (currentTab === 'cashier') {
-    view = renderCashierView({
+    const view = renderCashierView({
       saleDraft,
       subTab: cashierSubTab,
       logDate: cashierLogDate,
@@ -492,193 +587,262 @@ function render() {
         render();
       },
     });
-  } else if (currentTab === 'home') {
-    view = renderHomeView({
-      invoices,
-      customSuppliers,
-      settings,
-      updater,
-      onOpenSupplier: openSupplier,
-      onOpenInvoice: openInvoiceById,
-      onOpenAlerts: (filter) => triggerAlertsModal(filter),
-      onOpenQuickSearch: triggerQuickSearchModal,
-      onApplyUpdate: applyInstantUpdate,
-      onQuickCapture(mode) {
-        draft = createEmptyDraft(settings);
-        scanMode = mode;
-        navigate('scan');
-      },
-    });
-  } else if (currentTab === 'supplier') {
-    const groups = buildSupplierGroups(invoices, customSuppliers, settings.defaultCurrency || 'YER');
-    const supplier = groups.find((g) => g.key === activeSupplierKey) || null;
-    view = renderSupplierView({
-      supplier,
-      settings,
-      activeTab: activeSupplierTab,
-      onBack: () => navigate('home'),
-      onChangeTab(tab) {
-        activeSupplierTab = tab;
-        render();
-      },
-      onOpenInvoice: openInvoiceById,
-      async onResolveSupplier(key, name) {
-        await markSupplierAlertsResolved(key, normalizeArabic, true);
-        showToast(`تمت تسوية جميع تنبيهات "${name}" وإزالتها من الجرس`, 'ok');
-        render();
-      },
-      async onReopenSupplier(key, name) {
-        await markSupplierAlertsResolved(key, normalizeArabic, false);
-        showToast(`تمت إعادة فتح تنبيهات "${name}"`, 'warn');
-        render();
-      },
-      onAddInvoiceForSupplier(name) {
-        draft = createEmptyDraft(settings);
-        draft.supplierName = name;
-        scanMode = 'image';
-        navigate('scan');
-      },
-    });
-  } else if (currentTab === 'history') {
-    view = renderHistoryView({
-      invoices,
-      initialFilter: historyFilter,
-      onOpenInvoice: openInvoiceById,
-      onNavigate: navigate,
-    });
-  } else if (currentTab === 'scan') {
-    view = renderScanView({
-      draft,
-      mode: scanMode,
-      existingInvoices: invoices,
-      suppliers: getSupplierNames(),
-      customUnits: getCustomUnits(),
-      settings,
-      async onAddUnit(unitName) {
-        return addCustomUnit(unitName);
-      },
-      onChangeMode(m) {
-        scanMode = m;
-      },
-      onResetDraft() {
-        draft = createEmptyDraft(settings);
-        render();
-        showToast('تم تفريغ النموذج', 'ok');
-      },
-      async onSave(record) {
-        const wasEditing = draft.isEditing;
-        // Saving/editing an invoice with unresolved issues resets settlement only if new issues exist
-        const toSave = {
-          ...record,
-          alertsResolved: wasEditing ? Boolean(draft.alertsResolved) : false,
-        };
-        await saveInvoice(toSave);
-        storageStats = await getStorageStats();
-        draft = createEmptyDraft(settings);
-        if (toSave.audit?.status === 'discrepancy' && !toSave.alertsResolved) {
-          showToast(`تم الحفظ — تنبيه: تم كشف ${toSave.audit.dangerCount} فرق/ارتفاع حاد!`, 'danger', 4200);
-        } else if (toSave.audit?.status === 'warning' && !toSave.alertsResolved) {
-          showToast('تم الحفظ مع تنبيهات للمراجعة', 'warn', 3500);
-        } else {
-          showToast(wasEditing ? 'تم تحديث الفاتورة بنجاح' : 'تم حفظ الفاتورة (مطابقة 100%)', 'ok');
-        }
-        openSupplier(normalizeArabic(toSave.supplierName || 'مورد غير محدد'));
-      },
-    });
-  } else if (currentTab === 'reports') {
-    view = renderReportsView({
-      invoices,
-      settings,
-      onOpenInvoice: openInvoiceById,
-      async onImportBackup(list) {
-        const existing = getInvoicesSync();
-        const audited = [];
-        for (const item of list) {
-          if (!item || typeof item !== 'object') continue;
-          const id = item.id || uid('inv');
-          const inv = { ...item, id };
-          inv.audit = auditInvoice(inv, [...existing, ...audited], settings);
-          audited.push(inv);
-        }
-        await saveInvoicesBulk(audited);
-        storageStats = await getStorageStats();
-        render();
-      },
-    });
-  } else if (currentTab === 'settings') {
-    if (settingsView === 'print-design') {
-      const sales = getSalesSync();
-      view = renderPrintDesignerView({
-        settings,
-        sampleInvoice: invoices[0] || null,
-        sampleSale: sales[0] || null,
-        onBack() {
-          settingsView = 'main';
-          render();
-          window.scrollTo({ top: 0, behavior: 'instant' });
-        },
-        async onSaved(nextDesign) {
-          try {
-            await updateSettings({ documentDesignSettings: nextDesign });
-          } catch {
-            // localStorage remains primary instant store
-          }
-        },
-      });
-    } else {
-      view = renderSettingsView({
-        settings,
-        updater,
-        storageStats,
-        sampleInvoice: invoices[0] || null,
-        onOpenPrintDesigner() {
-          settingsView = 'print-design';
-          render();
-          window.scrollTo({ top: 0, behavior: 'instant' });
-        },
-        async onSaveSettings(patch) {
-          const next = await updateSettings(patch);
-          if (patch.theme !== undefined) applyTheme(next.theme);
-          render();
-        },
-        async onLoadDemo() {
-          const demo = buildSeedInvoices(settings);
-          await saveInvoicesBulk(demo);
-          storageStats = await getStorageStats();
-          showToast('تم تحميل 5 فواتير تجريبية متنوعة', 'ok');
-          navigate('home');
-        },
-        async onClearAll() {
-          await clearAllInvoices();
-          storageStats = await getStorageStats();
-          showToast('تم مسح جميع الفواتير بنجاح', 'ok');
-          render();
-        },
-      });
-    }
+    mountView(viewRoot, view);
+    return;
   }
 
-  if (view) {
-    viewRoot.innerHTML = view.html;
-    const maybeCleanup = view.bind?.(viewRoot);
-    if (typeof maybeCleanup === 'function') {
-      activeViewCleanup = maybeCleanup;
+  // === Code-Split Lazy Views (loaded on demand and cached in memory) ===
+  renderLazyLoadingPlaceholder(
+    viewRoot,
+    currentTab === 'settings' && settingsView === 'print-design'
+      ? 'جاري تحميل مصمم المستندات والخطوط...'
+      : currentTab === 'scan'
+        ? 'جاري تحميل شاشة الفحص والتدقيق...'
+        : currentTab === 'history'
+          ? 'جاري تحميل سجل الفواتير...'
+          : 'جاري التحميل...'
+  );
+
+  (async () => {
+    try {
+      let view = null;
+
+      if (currentTab === 'home') {
+        const [{ renderHomeView }] = await Promise.all([
+          loadHomeMod(),
+          loadAllInvoicesBackground(),
+        ]);
+        if (seq !== renderSeq) return;
+        view = renderHomeView({
+          invoices: getInvoicesSync(),
+          customSuppliers,
+          settings,
+          updater,
+          onOpenSupplier: openSupplier,
+          onOpenInvoice: openInvoiceById,
+          onOpenAlerts: (filter) => triggerAlertsModal(filter),
+          onOpenQuickSearch: triggerQuickSearchModal,
+          onApplyUpdate: applyInstantUpdate,
+          onQuickCapture(mode) {
+            draft = createFallbackDraft(settings);
+            scanMode = mode;
+            navigate('scan');
+          },
+        });
+      } else if (currentTab === 'supplier') {
+        const [{ renderSupplierView }] = await Promise.all([
+          loadSupplierMod(),
+          loadAllInvoicesBackground(),
+        ]);
+        if (seq !== renderSeq) return;
+        const groups = buildSupplierGroups(
+          getInvoicesSync(),
+          customSuppliers,
+          settings.defaultCurrency || 'YER'
+        );
+        const supplier = groups.find((g) => g.key === activeSupplierKey) || null;
+        view = renderSupplierView({
+          supplier,
+          settings,
+          activeTab: activeSupplierTab,
+          onBack: () => navigate('home'),
+          onChangeTab(tab) {
+            activeSupplierTab = tab;
+            render();
+          },
+          onOpenInvoice: openInvoiceById,
+          async onResolveSupplier(key, name) {
+            await markSupplierAlertsResolved(key, normalizeArabic, true);
+            showToast(`تمت تسوية جميع تنبيهات "${name}" وإزالتها من الجرس`, 'ok');
+            render();
+          },
+          async onReopenSupplier(key, name) {
+            await markSupplierAlertsResolved(key, normalizeArabic, false);
+            showToast(`تمت إعادة فتح تنبيهات "${name}"`, 'warn');
+            render();
+          },
+          onAddInvoiceForSupplier(name) {
+            draft = createFallbackDraft(settings);
+            draft.supplierName = name;
+            scanMode = 'image';
+            navigate('scan');
+          },
+        });
+      } else if (currentTab === 'history') {
+        // Opens immediately with the latest 30 invoices (no full-archive blocking!)
+        const { renderHistoryView } = await loadHistoryMod();
+        if (seq !== renderSeq) return;
+        view = renderHistoryView({
+          invoices: getInvoicesSync(),
+          initialFilter: historyFilter,
+          onOpenInvoice: openInvoiceById,
+          onNavigate: navigate,
+        });
+      } else if (currentTab === 'scan') {
+        const { renderScanView, createEmptyDraft } = await loadScanMod();
+        if (seq !== renderSeq) return;
+        if (!draft) draft = createEmptyDraft(settings);
+        view = renderScanView({
+          draft,
+          mode: scanMode,
+          existingInvoices: getInvoicesSync(),
+          suppliers: getSupplierNames(),
+          customUnits: getCustomUnits(),
+          settings,
+          async onAddUnit(unitName) {
+            return addCustomUnit(unitName);
+          },
+          onChangeMode(m) {
+            scanMode = m;
+          },
+          onResetDraft() {
+            draft = createEmptyDraft(settings);
+            render();
+            showToast('تم تفريغ النموذج', 'ok');
+          },
+          async onSave(record) {
+            const wasEditing = draft.isEditing;
+            const toSave = {
+              ...record,
+              alertsResolved: wasEditing ? Boolean(draft.alertsResolved) : false,
+            };
+            await saveInvoice(toSave);
+            storageStats = await getStorageStats();
+            draft = createEmptyDraft(settings);
+            if (toSave.audit?.status === 'discrepancy' && !toSave.alertsResolved) {
+              showToast(`تم الحفظ — تنبيه: تم كشف ${toSave.audit.dangerCount} فرق/ارتفاع حاد!`, 'danger', 4200);
+            } else if (toSave.audit?.status === 'warning' && !toSave.alertsResolved) {
+              showToast('تم الحفظ مع تنبيهات للمراجعة', 'warn', 3500);
+            } else {
+              showToast(wasEditing ? 'تم تحديث الفاتورة بنجاح' : 'تم حفظ الفاتورة (مطابقة 100%)', 'ok');
+            }
+            openSupplier(normalizeArabic(toSave.supplierName || 'مورد غير محدد'));
+          },
+        });
+      } else if (currentTab === 'reports') {
+        const [{ renderReportsView }] = await Promise.all([
+          loadReportsMod(),
+          loadAllInvoicesBackground(),
+        ]);
+        if (seq !== renderSeq) return;
+        view = renderReportsView({
+          invoices: getInvoicesSync(),
+          settings,
+          onOpenInvoice: openInvoiceById,
+          async onImportBackup(list) {
+            const existing = getInvoicesSync();
+            const audited = [];
+            for (const item of list) {
+              if (!item || typeof item !== 'object') continue;
+              const id = item.id || uid('inv');
+              const inv = { ...item, id };
+              inv.audit = auditInvoice(inv, [...existing, ...audited], settings);
+              audited.push(inv);
+            }
+            await saveInvoicesBulk(audited);
+            storageStats = await getStorageStats();
+            render();
+          },
+        });
+      } else if (currentTab === 'settings') {
+        if (settingsView === 'print-design') {
+          const { renderPrintDesignerView } = await loadPrintDesignerMod();
+          if (seq !== renderSeq) return;
+          const sales = getSalesSync();
+          view = renderPrintDesignerView({
+            settings,
+            sampleInvoice: getInvoicesSync()[0] || null,
+            sampleSale: sales[0] || null,
+            onBack() {
+              settingsView = 'main';
+              render();
+              window.scrollTo({ top: 0, behavior: 'instant' });
+            },
+            async onSaved(nextDesign) {
+              try {
+                await updateSettings({ documentDesignSettings: nextDesign });
+              } catch {
+                // localStorage remains primary instant store
+              }
+            },
+          });
+        } else {
+          const { renderSettingsView } = await loadSettingsMod();
+          if (seq !== renderSeq) return;
+          storageStats = await getStorageStats();
+          if (seq !== renderSeq) return;
+          view = renderSettingsView({
+            settings,
+            updater,
+            storageStats,
+            sampleInvoice: getInvoicesSync()[0] || null,
+            onOpenPrintDesigner() {
+              settingsView = 'print-design';
+              render();
+              window.scrollTo({ top: 0, behavior: 'instant' });
+            },
+            async onSaveSettings(patch) {
+              const next = await updateSettings(patch);
+              if (patch.theme !== undefined) applyTheme(next.theme);
+              render();
+            },
+            async onLoadDemo() {
+              const { buildSeedInvoices } = await loadSeedMod();
+              const demo = buildSeedInvoices(settings);
+              await saveInvoicesBulk(demo);
+              storageStats = await getStorageStats();
+              showToast('تم تحميل 5 فواتير تجريبية متنوعة', 'ok');
+              navigate('home');
+            },
+            async onClearAll() {
+              await clearAllInvoices();
+              storageStats = await getStorageStats();
+              showToast('تم مسح جميع الفواتير بنجاح', 'ok');
+              render();
+            },
+          });
+        }
+      }
+
+      if (seq === renderSeq && view) {
+        mountView(viewRoot, view);
+      }
+    } catch (err) {
+      if (seq !== renderSeq) return;
+      console.error('Lazy view load error:', err);
+      viewRoot.innerHTML = `
+        <div class="alert-item danger">
+          ${icon('alertOctagon')}
+          <div>
+            <div class="alert-title">تعذر تحميل الشاشة</div>
+            <div class="alert-desc">${err?.message || 'تحقق من الاتصال ثم أعد المحاولة.'}</div>
+          </div>
+        </div>
+      `;
     }
+  })();
+}
+
+function scheduleIdle(fn, delayMs = 450) {
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(() => fn(), { timeout: Math.max(800, delayMs + 500) });
+  } else {
+    setTimeout(fn, delayMs);
   }
 }
 
 async function bootstrap() {
-  await initDB();
+  // Fast initial DB read: settings + sales + salePrices + customItems + latest 30 invoices ONLY
+  await initDB({ initialInvoiceLimit: ARCHIVE_PAGE_SIZE });
   const settings = getSettings();
   applyTheme(settings.theme);
 
   if (!settings.seeded && getInvoicesSync().length === 0) {
+    const { buildSeedInvoices } = await loadSeedMod();
     const seeded = buildSeedInvoices(settings);
     await saveInvoicesBulk(seeded);
     await updateSettings({ seeded: true });
   }
-
-  storageStats = await getStorageStats();
 
   const params = new URLSearchParams(window.location.search);
   const tabParam = params.get('tab');
@@ -742,8 +906,27 @@ async function bootstrap() {
   });
 
   initCashierKeyboardWatcher();
-  subscribe(() => {});
+  subscribe(() => updateHeaderAlertBadges());
+
+  // Render Quick Cashier IMMEDIATELY (before background stats / full archive / secondary fonts)
   render();
+
+  // Defer non-critical background hydration so first paint stays sub-second
+  scheduleIdle(async () => {
+    try {
+      if (getArchiveState().hasMore) {
+        await loadAllInvoicesBackground();
+        updateHeaderAlertBadges();
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      storageStats = await getStorageStats();
+    } catch {
+      // ignore
+    }
+  }, 450);
 }
 
 function initCashierKeyboardWatcher() {
@@ -798,26 +981,16 @@ function initCashierKeyboardWatcher() {
   };
 
   document.addEventListener('focusin', (e) => {
-    if (focusBlurTimer) {
-      clearTimeout(focusBlurTimer);
-      focusBlurTimer = null;
-    }
-    if (
-      isTypingField(e.target) &&
-      (e.target.closest('#cashier-new-view') || e.target.closest('#scan-root'))
-    ) {
+    if (focusBlurTimer) clearTimeout(focusBlurTimer);
+    if (isTypingField(e.target)) {
       syncKbState();
     }
   });
-
   document.addEventListener('focusout', () => {
     if (focusBlurTimer) clearTimeout(focusBlurTimer);
     focusBlurTimer = setTimeout(syncKbState, 120);
   });
-
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', syncKbState);
-  }
+  window.visualViewport?.addEventListener('resize', syncKbState);
   window.addEventListener('resize', syncKbState);
 }
 

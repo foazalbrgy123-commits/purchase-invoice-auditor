@@ -1,6 +1,6 @@
 // Thermal Receipt Printing (80mm / 58mm) & Crisp A4 RTL Arabic PDF Export Engine
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
+// Heavy libraries (html2canvas, jsPDF) are dynamically imported only when generating canvas/PDF.
+import { ensureSelectedDocFontsLoaded } from './fontLoader.js';
 import { tafqeetYemeni } from './tafqeet.js';
 import { getThermalMetrics, getThermalSettings } from './thermalSettings.js';
 import { escapeHtml, formatDateArabic, formatMoneyPlain } from './utils.js';
@@ -781,6 +781,8 @@ export async function renderThermalReceiptCanvas(
   const { widthPx, bodyFontMeta, headerFontMeta, fontWeight, headerFontWeight, sizes } = m;
   const builder = typeof htmlBuilder === 'function' ? htmlBuilder : buildThermalReceiptHtml;
 
+  await ensureSelectedDocFontsLoaded(m.prefs);
+
   if (document.fonts?.load) {
     try {
       const fams = new Set([bodyFontMeta.familyName, headerFontMeta.familyName]);
@@ -797,6 +799,8 @@ export async function renderThermalReceiptCanvas(
       // fallback gracefully to system Arabic fonts offline
     }
   }
+
+  const { default: html2canvas } = await import('html2canvas');
 
   const host = document.createElement('div');
   host.style.cssText = `position:fixed;left:-10000px;top:0;width:${widthPx}px;margin:0;padding:0;background:#ffffff;z-index:-1;`;
@@ -853,6 +857,7 @@ export async function generateThermalPdfBlob(
   const pdfHeight = Math.max(20, Number(((canvas.height * pageWidthMm) / canvas.width).toFixed(1)));
   const orientation = pdfHeight >= pageWidthMm ? 'portrait' : 'landscape';
 
+  const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({
     orientation,
     unit: 'mm',
@@ -1185,6 +1190,11 @@ export async function generateInvoicePdfBlob(invoice, settings = {}) {
       // fallback gracefully to system Arabic fonts offline
     }
   }
+
+  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+    import('html2canvas'),
+    import('jspdf'),
+  ]);
 
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#fff;z-index:-1;';

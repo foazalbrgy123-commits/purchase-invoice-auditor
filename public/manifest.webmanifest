@@ -3,7 +3,7 @@
   "short_name": "مدقق الفواتير",
   "description": "تدقيق ذكي وفوري لفواتير المشتريات واكتشاف الفروقات الحسابية وتغيرات الأسعار باستخدام الذكاء الاصطناعي والتخزين المحلي فائق السرعة.",
   "id": "/",
-  "start_url": "/?source=pwa",
+  "start_url": "/?tab=cashier&source=pwa",
   "scope": "/",
   "lang": "ar",
   "dir": "rtl",
@@ -34,6 +34,13 @@
     }
   ],
   "shortcuts": [
+    {
+      "name": "الكاشير السريع",
+      "short_name": "الكاشير",
+      "description": "فتح فاتورة مبيعات جديدة فوراً أوفلاين",
+      "url": "/?tab=cashier",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
     {
       "name": "فحص فاتورة جديدة",
       "short_name": "فحص جديد",

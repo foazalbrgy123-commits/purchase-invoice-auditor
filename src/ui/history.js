@@ -1,13 +1,21 @@
-// History / Ledger View — Ultra-fast Arabic-normalized search, filter chips, sort, & CSV export
+// History / Ledger View — Paginated (last 30 invoices first) Arabic-normalized search, filter chips, sort, & CSV export
+import { ARCHIVE_PAGE_SIZE, getArchiveState, getInvoicesSync, loadAllInvoicesBackground } from '../core/db.js';
 import { icon } from '../core/icons.js';
 import { escapeHtml, exportInvoicesCSV, normalizeArabic } from '../core/utils.js';
 import { renderInvoiceRow } from './home.js';
 import { showToast } from './modals.js';
 
-export function renderHistoryView({ invoices, initialFilter = 'all', onOpenInvoice, onNavigate }) {
+export function renderHistoryView({ invoices: initialInvoices, initialFilter = 'all', onOpenInvoice }) {
+  let invoices = Array.isArray(initialInvoices) ? initialInvoices : getInvoicesSync();
   let query = '';
   let filter = initialFilter;
   let sortBy = 'date_desc';
+  let visibleLimit = ARCHIVE_PAGE_SIZE;
+  let loadingMore = false;
+
+  function syncLatestInvoices() {
+    invoices = getInvoicesSync();
+  }
 
   function getFiltered() {
     const nq = normalizeArabic(query);
@@ -32,13 +40,39 @@ export function renderHistoryView({ invoices, initialFilter = 'all', onOpenInvoi
     });
   }
 
+  function updateChips(root) {
+    const cAll = invoices.length;
+    const cDisc = invoices.filter((i) => i.audit?.status === 'discrepancy').length;
+    const cWarn = invoices.filter((i) => i.audit?.status === 'warning').length;
+    const cOk = invoices.filter((i) => i.audit?.status === 'verified').length;
+    const setChip = (f, val) => {
+      const el = root.querySelector(`[data-filter="${f}"] .num`);
+      if (el) el.textContent = String(val);
+    };
+    setChip('all', cAll);
+    setChip('discrepancy', cDisc);
+    setChip('warning', cWarn);
+    setChip('verified', cOk);
+  }
+
   function renderListOnly(root) {
+    const archive = getArchiveState();
     const filtered = getFiltered();
+    const visible = filtered.slice(0, visibleLimit);
+    const remainingFiltered = Math.max(0, filtered.length - visible.length);
+    const remainingDb = archive.hasMore ? Math.max(0, archive.totalCount - archive.loadedCount) : 0;
+    const totalRemaining = remainingFiltered + remainingDb;
+
     const listEl = root.querySelector('#history-list');
     const countEl = root.querySelector('#history-count');
-    if (countEl) countEl.textContent = String(filtered.length);
+    if (countEl) {
+      countEl.textContent = archive.hasMore && !query && filter === 'all'
+        ? `${filtered.length} / ${archive.totalCount}`
+        : String(filtered.length);
+    }
     if (!listEl) return;
-    if (filtered.length === 0) {
+
+    if (visible.length === 0) {
       listEl.innerHTML = `
         <div class="card empty-state">
           ${icon('search')}
@@ -48,10 +82,39 @@ export function renderHistoryView({ invoices, initialFilter = 'all', onOpenInvoi
       `;
       return;
     }
-    listEl.innerHTML = `<div class="invoice-list">${filtered.map(renderInvoiceRow).join('')}</div>`;
+
+    const loadMoreHtml =
+      totalRemaining > 0
+        ? `
+        <button type="button" class="btn btn-secondary btn-block mt-2" id="btn-history-load-more" ${loadingMore ? 'disabled' : ''}>
+          ${loadingMore ? '<span class="spinner"></span> جاري تحميل المزيد...' : `${icon('list')} عرض ${Math.min(ARCHIVE_PAGE_SIZE, totalRemaining)} فاتورة إضافية (متبقي <span class="num">${totalRemaining}</span>)`}
+        </button>`
+        : '';
+
+    listEl.innerHTML = `<div class="invoice-list">${visible.map(renderInvoiceRow).join('')}</div>${loadMoreHtml}`;
     listEl.querySelectorAll('[data-open-invoice]').forEach((el) => {
       el.addEventListener('click', () => onOpenInvoice(el.dataset.openInvoice));
     });
+    listEl.querySelector('#btn-history-load-more')?.addEventListener('click', async () => {
+      visibleLimit += ARCHIVE_PAGE_SIZE;
+      if (getArchiveState().hasMore) {
+        loadingMore = true;
+        renderListOnly(root);
+        await loadAllInvoicesBackground();
+        syncLatestInvoices();
+        loadingMore = false;
+        updateChips(root);
+      }
+      renderListOnly(root);
+    });
+  }
+
+  async function ensureFullLoadedForSearch(root) {
+    if (!getArchiveState().hasMore) return;
+    await loadAllInvoicesBackground();
+    syncLatestInvoices();
+    updateChips(root);
+    renderListOnly(root);
   }
 
   const cAll = invoices.length;
@@ -64,7 +127,7 @@ export function renderHistoryView({ invoices, initialFilter = 'all', onOpenInvoi
       <div class="row-between">
         <div>
           <h2 class="section-title" style="font-size:1.08rem;">سجل الفواتير (<span class="num" id="history-count">${cAll}</span>)</h2>
-          <p class="text-xs text-muted" style="margin:2px 0 0;">بحث عربي ذكي فوري في الذاكرة المحلية</p>
+          <p class="text-xs text-muted" style="margin:2px 0 0;">تحميل فوري بنظام الصفحات (آخر ${ARCHIVE_PAGE_SIZE} فاتورة أولاً)</p>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-export-csv">
           ${icon('download')} تصدير Excel
@@ -101,20 +164,29 @@ export function renderHistoryView({ invoices, initialFilter = 'all', onOpenInvoi
       renderListOnly(root);
       root.querySelector('#history-search')?.addEventListener('input', (e) => {
         query = e.target.value;
+        visibleLimit = ARCHIVE_PAGE_SIZE;
         renderListOnly(root);
+        if (query.trim()) ensureFullLoadedForSearch(root);
       });
       root.querySelector('#history-sort')?.addEventListener('change', (e) => {
         sortBy = e.target.value;
         renderListOnly(root);
+        if (sortBy !== 'date_desc') ensureFullLoadedForSearch(root);
       });
       root.querySelectorAll('[data-filter]').forEach((chip) => {
         chip.addEventListener('click', () => {
           filter = chip.dataset.filter;
+          visibleLimit = ARCHIVE_PAGE_SIZE;
           root.querySelectorAll('[data-filter]').forEach((c) => c.classList.toggle('active', c === chip));
           renderListOnly(root);
+          if (filter !== 'all') ensureFullLoadedForSearch(root);
         });
       });
-      root.querySelector('#btn-export-csv')?.addEventListener('click', () => {
+      root.querySelector('#btn-export-csv')?.addEventListener('click', async () => {
+        if (getArchiveState().hasMore) {
+          await loadAllInvoicesBackground();
+          syncLatestInvoices();
+        }
         const list = getFiltered();
         if (!list.length) {
           showToast('لا توجد فواتير للتصدير', 'warn');

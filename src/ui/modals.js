@@ -6,10 +6,17 @@ import {
   BLE_CHUNK_SIZE,
   connectBluetoothPrinter,
   disconnectBluetoothPrinter,
-  encodeCanvasToEscPosRaster,
+  encodeCanvasToEscPosRasterWithStats,
+  ensureBluetoothConnectionReady,
   getConnectedPrinterInfo,
+  getPreferredChunkSize,
   sendEscPosBytes,
 } from '../core/bluetoothPrinter.js';
+import {
+  cancelPendingPrintJobs,
+  enqueuePrintJob,
+  getPrintQueueState,
+} from '../core/printQueue.js';
 import {
   buildSampleThermalInvoice,
   getThermalMetrics,
@@ -443,7 +450,17 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
   }
 
   const printerName = connection.device?.name || 'طابعة حرارية BLE';
-  let cancelled = false;
+  const activeChunkHint = getPreferredChunkSize(connection.device, connection.characteristic) || BLE_CHUNK_SIZE;
+  const invLabel = invoice?.invoiceNumber ? `#${invoice.invoiceNumber}` : 'فاتورة حرارية';
+  const qBefore = getPrintQueueState();
+  const isQueuedBehind = qBefore.printing;
+
+  let modalClosed = false;
+  let statusEl = null;
+  let barEl = null;
+  let metaEl = null;
+  let stateEl = null;
+  let footerEl = null;
 
   openModal({
     title: `طباعة حرارية — ${printerName}`,
@@ -451,13 +468,19 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
       <div class="stack-sm" id="ble-print-state">
         <div class="ai-progress">
           <span class="spinner"></span>
-          <span id="ble-status-text">${connection.reused ? 'متصل بالطابعة! جاري تجهيز الفاتورة...' : 'تم الاتصال! جاري تحويل الفاتورة إلى أوامر ESC/POS...'}</span>
+          <span id="ble-status-text">${
+            isQueuedBehind
+              ? `تمت إضافة الفاتورة للطابور (#${qBefore.totalPendingIncludingActive + 1}) — ستُطبع فور انتهاء الفاتورة الحالية...`
+              : connection.reused
+                ? 'اتصال مفتوح! جاري تجهيز الفاتورة بأقصى سرعة...'
+                : 'تم الاتصال! جاري تحويل الفاتورة إلى أوامر ESC/POS...'
+          }</span>
         </div>
         <div style="width:100%;height:10px;background:#e5e7eb;border-radius:999px;overflow:hidden;">
-          <div id="ble-progress-bar" style="width:0%;height:100%;background:var(--brand,#0b6e4f);transition:width 120ms linear;"></div>
+          <div id="ble-progress-bar" style="width:0%;height:100%;background:var(--brand,#0b6e4f);transition:width 100ms linear;"></div>
         </div>
         <div class="text-xs text-muted" id="ble-meta-text" style="text-align:center;">
-          1-bit Monochrome • دفعات <span class="num">${BLE_CHUNK_SIZE}B</span> / <span class="num">${BLE_CHUNK_DELAY_MS}ms</span> • قص/تغذية 3 أسطر
+          1-bit Monochrome • دفعات <span class="num">${activeChunkHint}B</span> / <span class="num">${BLE_CHUNK_DELAY_MS}ms</span> • قص الفراغات بـ ESC J
         </div>
       </div>
     `,
@@ -465,102 +488,133 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
       <button type="button" class="btn btn-secondary btn-block" id="btn-ble-disconnect">فصل الطابعة</button>
     `,
     onMount(root) {
-      const stateEl = root.querySelector('#ble-print-state');
-      const statusEl = root.querySelector('#ble-status-text');
-      const barEl = root.querySelector('#ble-progress-bar');
-      const metaEl = root.querySelector('#ble-meta-text');
-      const footerEl = root.querySelector('.modal-footer');
+      stateEl = root.querySelector('#ble-print-state');
+      statusEl = root.querySelector('#ble-status-text');
+      barEl = root.querySelector('#ble-progress-bar');
+      metaEl = root.querySelector('#ble-meta-text');
+      footerEl = root.querySelector('.modal-footer');
 
       root.querySelector('#btn-ble-disconnect')?.addEventListener('click', () => {
+        cancelPendingPrintJobs();
+        disconnectBluetoothPrinter();
+        showToast('تم فصل الطابعة الحرارية وإلغاء الطلبات المعلّقة', 'default');
+        closeModal();
+      });
+    },
+    onClose() {
+      modalClosed = true;
+    },
+  });
+
+  if (isQueuedBehind) {
+    showToast(`تمت إضافة ${invLabel} إلى طابور الطباعة`, 'default', 2200);
+  }
+
+  const { promise } = enqueuePrintJob(
+    async ({ setProgress }) => {
+      setProgress(2, 'جاري الطباعة... لا تغلق الشاشة');
+
+      // Re-verify persistent GATT connection right before sending (auto-reconnects only if dropped)
+      const liveConn = await ensureBluetoothConnectionReady();
+
+      const canvas = await renderThermalReceiptCanvas(invoice, settings, {
+        threshold: 190,
+        thermalSettings: effectivePrefs,
+        htmlBuilder: options.htmlBuilder || null,
+      });
+
+      const raster = encodeCanvasToEscPosRasterWithStats(canvas, {
+        threshold: 190,
+        bandHeight: 128,
+        feedLines: 3,
+      });
+      const escPosBytes = raster.bytes;
+      const kb = (escPosBytes.length / 1024).toFixed(1);
+      const savedRows = raster.trimmedTop + raster.trimmedBottom + raster.compressedRows;
+      const chunkStart = getPreferredChunkSize(liveConn.device, liveConn.characteristic) || BLE_CHUNK_SIZE;
+
+      if (!modalClosed) {
+        if (statusEl) {
+          statusEl.textContent = `جاري الإرسال إلى ${printerName}... (0%)`;
+        }
+        if (metaEl) {
+          const trimNote = savedRows > 0 ? ` • ضُغط ${savedRows} صف أبيض` : '';
+          metaEl.textContent = `الحجم: ${kb} KB (${canvas.width}×${canvas.height}px)${trimNote} • دفعات ${chunkStart}B / ${BLE_CHUNK_DELAY_MS}ms`;
+        }
+      }
+
+      const sendResult = await sendEscPosBytes(liveConn.characteristic, escPosBytes, {
+        chunkSize: chunkStart,
+        delayMs: BLE_CHUNK_DELAY_MS,
+        onProgress({ sent, percent, chunkSize: curChunk }) {
+          setProgress(percent, 'جاري الطباعة... لا تغلق الشاشة');
+          if (!modalClosed) {
+            if (barEl) barEl.style.width = `${percent}%`;
+            if (statusEl) {
+              statusEl.textContent = `جاري الطباعة عبر ${printerName}... ${percent}% (${(sent / 1024).toFixed(1)}/${kb} KB — ${curChunk}B)`;
+            }
+          }
+        },
+      });
+
+      return { kb, savedRows, sendResult, raster, width: canvas.width, height: canvas.height };
+    },
+    { label: invLabel, bannerText: 'جاري الطباعة... لا تغلق الشاشة' }
+  );
+
+  try {
+    const res = await promise;
+    showToast(`تمت الطباعة على ${printerName} بنجاح`, 'ok');
+
+    if (!modalClosed && stateEl) {
+      const trimInfo =
+        res.savedRows > 0
+          ? ` • تم قص/ضغط <span class="num">${res.savedRows}</span> صف فارغ (${res.raster.compressedGaps} فجوة ESC J)`
+          : '';
+      stateEl.innerHTML = `
+        <div class="alert-item ok">
+          ${icon('checkCircle')}
+          <div>
+            <div class="alert-title">تم إرسال الفاتورة للطابعة بنجاح</div>
+            <div class="alert-desc">
+              الطابعة: <strong>${escapeHtml(printerName)}</strong> • تم إرسال <span class="num">${res.kb} KB</span> بحزم <span class="num">${res.sendResult.chunkSizeUsed}B</span> (${res.sendResult.useNoResponse ? 'بدون انتظار رد' : 'بانتظار رد'})${trimInfo}.
+            </div>
+          </div>
+        </div>
+        <div class="card-subtle text-xs text-muted">
+          الاتصال محفوظ ومفتوح — الفاتورة التالية ستُطبع فوراً بدون إعادة اقتران أو انطفاء للشاشة.
+        </div>
+      `;
+    }
+
+    if (!modalClosed && footerEl) {
+      footerEl.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
+          <button type="button" class="btn btn-primary flex-1" id="btn-ble-print-again">
+            ${icon('printer')} <span>طباعة مرة أخرى</span>
+          </button>
+          <button type="button" class="btn btn-secondary flex-1" id="btn-ble-disconnect-done">
+            <span>فصل الطابعة</span>
+          </button>
+        </div>
+      `;
+      footerEl.querySelector('#btn-ble-print-again')?.addEventListener('click', () => {
+        handleThermalBluetoothPrint(invoice, settings, options);
+      });
+      footerEl.querySelector('#btn-ble-disconnect-done')?.addEventListener('click', () => {
+        cancelPendingPrintJobs();
         disconnectBluetoothPrinter();
         showToast('تم فصل الطابعة الحرارية', 'default');
         closeModal();
       });
-
-      (async () => {
-        try {
-          const canvas = await renderThermalReceiptCanvas(invoice, settings, {
-            threshold: 190,
-            thermalSettings: effectivePrefs,
-            htmlBuilder: options.htmlBuilder || null,
-          });
-          if (cancelled) return;
-
-          const escPosBytes = encodeCanvasToEscPosRaster(canvas, {
-            threshold: 190,
-            bandHeight: 128,
-            feedLines: 3,
-          });
-          const kb = (escPosBytes.length / 1024).toFixed(1);
-          if (statusEl) {
-            statusEl.textContent = `جاري الإرسال إلى ${printerName}... (0%)`;
-          }
-          if (metaEl) {
-            metaEl.textContent = `الحجم: ${kb} KB (${canvas.width}×${canvas.height}px) • دفعات ${BLE_CHUNK_SIZE}B / ${BLE_CHUNK_DELAY_MS}ms`;
-          }
-
-          await sendEscPosBytes(connection.characteristic, escPosBytes, {
-            chunkSize: BLE_CHUNK_SIZE,
-            delayMs: BLE_CHUNK_DELAY_MS,
-            onProgress({ sent, total, percent }) {
-              if (cancelled) return;
-              if (barEl) barEl.style.width = `${percent}%`;
-              if (statusEl) {
-                statusEl.textContent = `جاري الطباعة عبر ${printerName}... ${percent}% (${(sent / 1024).toFixed(1)}/${kb} KB)`;
-              }
-            },
-          });
-
-          if (cancelled) return;
-          showToast(`تمت الطباعة على ${printerName} بنجاح`, 'ok');
-
-          if (stateEl) {
-            stateEl.innerHTML = `
-              <div class="alert-item ok">
-                ${icon('checkCircle')}
-                <div>
-                  <div class="alert-title">تم إرسال الفاتورة للطابعة بنجاح</div>
-                  <div class="alert-desc">
-                    الطابعة: <strong>${escapeHtml(printerName)}</strong> • تم إرسال <span class="num">${kb} KB</span> على دفعات <span class="num">${BLE_CHUNK_SIZE}B</span> مع تغذية 3 أسطر فارغة.
-                  </div>
-                </div>
-              </div>
-              <div class="card-subtle text-xs text-muted">
-                تم حفظ اتصال الطابعة — عند الضغط على «طباعة حرارية» في الفاتورة التالية ستُطبع بضغطة زر واحدة.
-              </div>
-            `;
-          }
-
-          if (footerEl) {
-            footerEl.innerHTML = `
-              <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
-                <button type="button" class="btn btn-primary flex-1" id="btn-ble-print-again">
-                  ${icon('printer')} <span>طباعة مرة أخرى</span>
-                </button>
-                <button type="button" class="btn btn-secondary flex-1" id="btn-ble-disconnect-done">
-                  <span>فصل الطابعة</span>
-                </button>
-              </div>
-            `;
-            footerEl.querySelector('#btn-ble-print-again')?.addEventListener('click', () => {
-              handleThermalBluetoothPrint(invoice, settings, options);
-            });
-            footerEl.querySelector('#btn-ble-disconnect-done')?.addEventListener('click', () => {
-              disconnectBluetoothPrinter();
-              showToast('تم فصل الطابعة الحرارية', 'default');
-              closeModal();
-            });
-          }
-        } catch (err) {
-          if (cancelled) return;
-          showBleErrorModal(err, invoice, settings, options);
-        }
-      })();
-    },
-    onClose() {
-      cancelled = true;
-    },
-  });
+    }
+  } catch (err) {
+    if (!modalClosed) {
+      showBleErrorModal(err, invoice, settings, options);
+    } else {
+      showToast(err?.message || 'تعذرت الطباعة عبر البلوتوث', 'danger', 3800);
+    }
+  }
 }
 
 export function openThermalPreviewModal(

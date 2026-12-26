@@ -22,6 +22,8 @@ export const DEFAULT_SETTINGS = {
   lastSaleSeq: 0,
 };
 
+export const ARCHIVE_PAGE_SIZE = 30;
+
 let dbPromise = null;
 const invoiceCache = new Map();
 const salesCache = new Map();
@@ -29,6 +31,9 @@ const salePricesCache = new Map();
 const customItemsCache = new Map();
 let settingsCache = { ...DEFAULT_SETTINGS };
 let initialized = false;
+let allInvoicesLoaded = false;
+let totalInvoicesCount = 0;
+let loadingRemainingPromise = null;
 const listeners = new Set();
 
 function salePriceKey(name, unit) {
@@ -84,6 +89,32 @@ function txRequest(req) {
   });
 }
 
+function readLatestInvoicesCursor(store, limit = ARCHIVE_PAGE_SIZE) {
+  return new Promise((resolve) => {
+    const results = [];
+    let source = store;
+    try {
+      if (store.indexNames.contains('date')) {
+        source = store.index('date');
+      }
+    } catch {
+      source = store;
+    }
+
+    const req = source.openCursor(null, 'prev');
+    req.onsuccess = (ev) => {
+      const cursor = ev.target.result;
+      if (!cursor || results.length >= limit) {
+        resolve(results);
+        return;
+      }
+      if (cursor.value?.id) results.push(cursor.value);
+      cursor.continue();
+    };
+    req.onerror = () => resolve(results);
+  });
+}
+
 function emit() {
   for (const fn of listeners) {
     try {
@@ -99,7 +130,121 @@ export function subscribe(fn) {
   return () => listeners.delete(fn);
 }
 
-export async function initDB() {
+export function getArchiveState() {
+  return {
+    loadedCount: invoiceCache.size,
+    totalCount: Math.max(totalInvoicesCount, invoiceCache.size),
+    allLoaded: allInvoicesLoaded,
+    hasMore: !allInvoicesLoaded && Math.max(totalInvoicesCount, invoiceCache.size) > invoiceCache.size,
+  };
+}
+
+/**
+ * Loads the rest of archived invoices from IndexedDB without blocking first paint.
+ */
+export async function loadAllInvoicesBackground() {
+  if (allInvoicesLoaded) return getInvoicesSync();
+  if (loadingRemainingPromise) return loadingRemainingPromise;
+
+  loadingRemainingPromise = (async () => {
+    try {
+      const db = await openDatabase();
+      if (!db.objectStoreNames.contains('invoices')) {
+        allInvoicesLoaded = true;
+        return getInvoicesSync();
+      }
+      const tx = db.transaction('invoices', 'readonly');
+      const allRows = await txRequest(tx.objectStore('invoices').getAll());
+      for (const inv of allRows || []) {
+        if (inv?.id && !invoiceCache.has(inv.id)) {
+          invoiceCache.set(inv.id, inv);
+        }
+      }
+      totalInvoicesCount = invoiceCache.size;
+      allInvoicesLoaded = true;
+      emit();
+    } catch {
+      allInvoicesLoaded = true;
+    } finally {
+      loadingRemainingPromise = null;
+    }
+    return getInvoicesSync();
+  })();
+
+  return loadingRemainingPromise;
+}
+
+/**
+ * Reads a paginated slice of archived invoices (default 30 per page) from IndexedDB/cache.
+ */
+export async function getInvoicesPage({ limit = ARCHIVE_PAGE_SIZE, offset = 0 } = {}) {
+  if (allInvoicesLoaded || invoiceCache.size >= offset + limit) {
+    const all = getInvoicesSync();
+    const total = Math.max(totalInvoicesCount, all.length);
+    const items = all.slice(offset, offset + limit);
+    return {
+      items,
+      total,
+      hasMore: offset + items.length < total,
+      nextOffset: offset + items.length,
+    };
+  }
+
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('invoices', 'readonly');
+    const store = tx.objectStore('invoices');
+    const source = store.indexNames.contains('date') ? store.index('date') : store;
+    const total = await txRequest(store.count());
+    totalInvoicesCount = total;
+
+    const items = await new Promise((resolve) => {
+      const out = [];
+      let skipped = false;
+      const req = source.openCursor(null, 'prev');
+      req.onsuccess = (ev) => {
+        const cursor = ev.target.result;
+        if (!cursor || out.length >= limit) {
+          resolve(out);
+          return;
+        }
+        if (offset > 0 && !skipped) {
+          skipped = true;
+          cursor.advance(offset);
+          return;
+        }
+        if (cursor.value?.id) {
+          invoiceCache.set(cursor.value.id, cursor.value);
+          out.push(cursor.value);
+        }
+        cursor.continue();
+      };
+      req.onerror = () => resolve(out);
+    });
+
+    if (invoiceCache.size >= total) {
+      allInvoicesLoaded = true;
+    }
+
+    return {
+      items,
+      total,
+      hasMore: offset + items.length < total,
+      nextOffset: offset + items.length,
+    };
+  } catch {
+    const all = getInvoicesSync();
+    const items = all.slice(offset, offset + limit);
+    return {
+      items,
+      total: all.length,
+      hasMore: offset + items.length < all.length,
+      nextOffset: offset + items.length,
+    };
+  }
+}
+
+export async function initDB({ initialInvoiceLimit = ARCHIVE_PAGE_SIZE } = {}) {
   if (initialized) return;
   try {
     const db = await openDatabase();
@@ -107,24 +252,30 @@ export async function initDB() {
       db.objectStoreNames.contains(n)
     );
     const tx = db.transaction(storeNames, 'readonly');
-    const [rawInvoices, rawSettings, rawSales, rawSalePrices, rawCustomItems] = await Promise.all([
-      txRequest(tx.objectStore('invoices').getAll()),
-      txRequest(tx.objectStore('settings').getAll()),
-      db.objectStoreNames.contains('sales')
-        ? txRequest(tx.objectStore('sales').getAll())
-        : Promise.resolve([]),
-      db.objectStoreNames.contains('salePrices')
-        ? txRequest(tx.objectStore('salePrices').getAll())
-        : Promise.resolve([]),
-      db.objectStoreNames.contains('customItems')
-        ? txRequest(tx.objectStore('customItems').getAll())
-        : Promise.resolve([]),
-    ]);
+    const invStore = tx.objectStore('invoices');
+
+    const [rawInvoices, invCount, rawSettings, rawSales, rawSalePrices, rawCustomItems] =
+      await Promise.all([
+        readLatestInvoicesCursor(invStore, initialInvoiceLimit),
+        txRequest(invStore.count()),
+        txRequest(tx.objectStore('settings').getAll()),
+        db.objectStoreNames.contains('sales')
+          ? txRequest(tx.objectStore('sales').getAll())
+          : Promise.resolve([]),
+        db.objectStoreNames.contains('salePrices')
+          ? txRequest(tx.objectStore('salePrices').getAll())
+          : Promise.resolve([]),
+        db.objectStoreNames.contains('customItems')
+          ? txRequest(tx.objectStore('customItems').getAll())
+          : Promise.resolve([]),
+      ]);
 
     invoiceCache.clear();
     for (const inv of rawInvoices || []) {
-      invoiceCache.set(inv.id, inv);
+      if (inv?.id) invoiceCache.set(inv.id, inv);
     }
+    totalInvoicesCount = Number(invCount) || invoiceCache.size;
+    allInvoicesLoaded = invoiceCache.size >= totalInvoicesCount;
 
     salesCache.clear();
     for (const sale of rawSales || []) {
@@ -152,6 +303,8 @@ export async function initDB() {
     try {
       const saved = JSON.parse(localStorage.getItem('pia_fallback_invoices') || '[]');
       saved.forEach((inv) => invoiceCache.set(inv.id, inv));
+      totalInvoicesCount = invoiceCache.size;
+      allInvoicesLoaded = true;
       const savedSales = JSON.parse(localStorage.getItem('pia_fallback_sales') || '[]');
       savedSales.forEach((s) => s?.id && salesCache.set(s.id, s));
       const savedPrices = JSON.parse(localStorage.getItem('pia_fallback_sale_prices') || '[]');
@@ -226,12 +379,14 @@ export function getInvoiceSync(id) {
 
 export async function saveInvoice(invoice) {
   const now = Date.now();
+  const isNew = !invoiceCache.has(invoice.id);
   const record = {
     ...invoice,
     createdAt: invoice.createdAt || now,
     updatedAt: now,
   };
   invoiceCache.set(record.id, record);
+  if (isNew) totalInvoicesCount = Math.max(totalInvoicesCount + 1, invoiceCache.size);
   try {
     const db = await openDatabase();
     const tx = db.transaction('invoices', 'readwrite');
@@ -254,7 +409,12 @@ export async function saveInvoicesBulk(invoices) {
     createdAt: inv.createdAt || now,
     updatedAt: inv.updatedAt || now,
   }));
-  records.forEach((r) => invoiceCache.set(r.id, r));
+  let added = 0;
+  records.forEach((r) => {
+    if (!invoiceCache.has(r.id)) added += 1;
+    invoiceCache.set(r.id, r);
+  });
+  totalInvoicesCount = Math.max(totalInvoicesCount + added, invoiceCache.size);
   try {
     const db = await openDatabase();
     const tx = db.transaction('invoices', 'readwrite');
@@ -272,7 +432,8 @@ export async function saveInvoicesBulk(invoices) {
 }
 
 export async function deleteInvoice(id) {
-  invoiceCache.delete(id);
+  const existed = invoiceCache.delete(id);
+  if (existed) totalInvoicesCount = Math.max(0, totalInvoicesCount - 1);
   try {
     const db = await openDatabase();
     const tx = db.transaction('invoices', 'readwrite');
@@ -289,6 +450,8 @@ export async function deleteInvoice(id) {
 
 export async function clearAllInvoices() {
   invoiceCache.clear();
+  totalInvoicesCount = 0;
+  allInvoicesLoaded = true;
   try {
     const db = await openDatabase();
     const tx = db.transaction('invoices', 'readwrite');

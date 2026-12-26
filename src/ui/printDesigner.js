@@ -1,4 +1,5 @@
 // «تصميم المستندات والمعاينة» — Complete Document Designer with Sticky Live Preview, Image/PDF tabs, Fixed Bottom Bar & 6 Accordions
+import { ensureAllDocFontsLoaded } from '../core/fontLoader.js';
 import { icon } from '../core/icons.js';
 import { buildSalesReceiptHtml, buildThermalReceiptHtml } from '../core/printer.js';
 import {
@@ -733,6 +734,15 @@ export function renderPrintDesignerView({
 
       syncBadgesAndControls();
       renderLivePreview();
+
+      ensureAllDocFontsLoaded()
+        .then(() => {
+          if (document.fonts?.ready) {
+            return document.fonts.ready.then(() => updatePreviewScale());
+          }
+          updatePreviewScale();
+        })
+        .catch(() => {});
 
       if (document.fonts?.ready) {
         document.fonts.ready.then(() => updatePreviewScale()).catch(() => {});
