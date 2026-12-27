@@ -703,6 +703,7 @@ async function handleAsk(rawQuery) {
       history: conversationHistory.slice(-MAX_HISTORY_MESSAGES),
       settings: getSettingsFn(),
       signal: abortController.signal,
+      onStatus: (msg) => loader?.setStatus(msg),
     });
     loader?.remove();
 

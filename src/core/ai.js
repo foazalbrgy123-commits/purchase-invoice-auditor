@@ -1295,3 +1295,293 @@ export async function runGeminiJsonPrompt({
     deadline.cleanup();
   }
 }
+
+/**
+ * Normalizes conversation history into clean alternating text-only Gemini turns (up to 15 messages).
+ * Ensures the sequence starts with 'user' and never sends duplicate consecutive roles.
+ */
+function normalizeAgentHistory(history = [], maxMessages = 15) {
+  if (!Array.isArray(history)) return [];
+  const raw = history
+    .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+    .slice(-maxMessages)
+    .map((m) => ({
+      role: m.role === 'model' || m.role === 'assistant' ? 'model' : 'user',
+      text: m.text.trim().slice(0, 700),
+    }));
+
+  // Gemini REST multiturn contents should start with a 'user' message
+  while (raw.length > 0 && raw[0].role !== 'user') {
+    raw.shift();
+  }
+
+  const merged = [];
+  for (const item of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.parts[0].text = `${prev.parts[0].text}\n${item.text}`.slice(0, 1200);
+    } else {
+      merged.push({
+        role: item.role,
+        parts: [{ text: item.text }],
+      });
+    }
+  }
+  return merged;
+}
+
+/**
+ * Gemini Function Calling / Tools Agent Loop (v1.9.0).
+ * Preserves pinned models (gemini-3.5-flash-lite + fallback gemini-3.8-flash),
+ * executes up to `maxToolSteps` (default 2) tool-call rounds locally on IndexedDB,
+ * preserves thoughtSignature/model content verbatim across turns, and ignores internal thought parts.
+ */
+export async function runGeminiAgentWithTools({
+  systemInstruction = '',
+  history = [],
+  userMessage = '',
+  tools = [],
+  executeTool = async () => ({ ok: false, error: 'أداة غير معرفة' }),
+  settings = {},
+  preferredModel = '',
+  fastChat = true,
+  timeoutMs = 25000,
+  maxAttempts = MAX_FALLBACK_ATTEMPTS,
+  maxToolSteps = 2,
+  onStatus = null,
+  signal = null,
+}) {
+  const apiKey = String(settings.geminiApiKey || '').trim();
+  const mode = settings.aiMode || 'auto';
+  const preference = normalizeModelPreference(settings.aiModelPreference);
+  const hasKey = apiKey.length > 10;
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, offline: true, error: 'أنت غير متصل بالإنترنت حالياً.' };
+  }
+  if (mode === 'local') {
+    return { ok: false, localMode: true, error: 'تم ضبط التطبيق على الوضع المحلي.' };
+  }
+  if (!hasKey) {
+    return {
+      ok: false,
+      needsKey: true,
+      error: 'أضف مفتاح Gemini API في صفحة الإعدادات لتفعيل المساعد الذكي.',
+    };
+  }
+
+  const baseHistory = normalizeAgentHistory(history, 15);
+  const msgText = String(userMessage || '').trim();
+  if (!msgText) {
+    return { ok: false, error: 'اكتب سؤالك أو طلبك أولاً.' };
+  }
+
+  // Merge user message cleanly if the trailing history turn was also 'user'
+  const contents = [...baseHistory];
+  if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+    contents[contents.length - 1] = {
+      role: 'user',
+      parts: [{ text: `${contents[contents.length - 1].parts[0].text}\n${msgText}` }],
+    };
+  } else {
+    contents.push({
+      role: 'user',
+      parts: [{ text: msgText }],
+    });
+  }
+
+  const deadline = createDeadlineController(timeoutMs, signal);
+  const hasTools = Array.isArray(tools) && tools.length > 0;
+  const triedModels = new Set();
+  const attempts = [];
+  let toolsUsedCount = 0;
+
+  try {
+    const queue = await buildGeminiModelQueue({
+      apiKey,
+      preferredModel,
+      preference,
+      fastChat,
+      signal: deadline.signal,
+    });
+
+    let activeModel = '';
+    while ((activeModel || queue.length > 0) && attempts.length < maxAttempts + maxToolSteps) {
+      if (!activeModel) {
+        while (queue.length > 0) {
+          const candidate = queue.shift();
+          if (candidate && !triedModels.has(candidate)) {
+            activeModel = candidate;
+            triedModels.add(candidate);
+            break;
+          }
+        }
+        if (!activeModel) break;
+      }
+
+      const conversation = contents.map((turn) => ({
+        ...turn,
+        parts: Array.isArray(turn.parts) ? turn.parts.map((p) => ({ ...p })) : [],
+      }));
+      let toolStepsTaken = 0;
+      let modelFailedRetryable = false;
+
+      // Up to maxToolSteps rounds of tool calls + 1 final synthesis turn
+      for (let round = 0; round <= maxToolSteps; round++) {
+        if (deadline.wasCancelled()) {
+          return { ok: false, aborted: true, error: 'تم إلغاء الطلب.' };
+        }
+        if (deadline.wasTimedOut()) {
+          return {
+            ok: false,
+            timedOut: true,
+            model: activeModel,
+            error: 'انتهت المهلة الزمنية — تحقق من سرعة الإنترنت وحاول مرة أخرى.',
+          };
+        }
+
+        const allowToolsThisRound = hasTools && round < maxToolSteps;
+        const reqBody = {
+          contents: conversation,
+          generationConfig: {
+            temperature: 0.15,
+          },
+        };
+        if (systemInstruction) {
+          reqBody.systemInstruction = { parts: [{ text: systemInstruction }] };
+        }
+        if (hasTools) {
+          reqBody.tools = [{ functionDeclarations: tools }];
+          reqBody.toolConfig = {
+            functionCallingConfig: {
+              mode: allowToolsThisRound ? 'AUTO' : 'NONE',
+            },
+          };
+        }
+
+        let res;
+        try {
+          res = await fetch(getGeminiUrl(activeModel), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify(reqBody),
+            signal: deadline.signal,
+          });
+        } catch (netErr) {
+          if (deadline.wasCancelled()) {
+            return { ok: false, aborted: true, model: activeModel, error: 'تم إلغاء الطلب.' };
+          }
+          if (deadline.wasTimedOut()) {
+            return {
+              ok: false,
+              timedOut: true,
+              model: activeModel,
+              error: 'انتهت المهلة الزمنية — حاول مرة أخرى.',
+            };
+          }
+          return {
+            ok: false,
+            model: activeModel,
+            error: `تعذر الاتصال بالنموذج (${activeModel}): ${netErr.message}`,
+          };
+        }
+
+        if (!res.ok) {
+          const rawErr = await res.text();
+          const googleMessage = extractGoogleErrorMessage(rawErr);
+          attempts.push({ model: activeModel, status: res.status, message: googleMessage });
+          if (RETRYABLE_HTTP_STATUSES.has(res.status) && queue.length > 0) {
+            activeModel = '';
+            modelFailedRetryable = true;
+            break;
+          }
+          return {
+            ok: false,
+            model: activeModel,
+            status: res.status,
+            error: `النموذج المستخدم: ${activeModel} (HTTP ${res.status})\n${googleMessage}`,
+          };
+        }
+
+        const data = await res.json();
+        const candidateContent = data?.candidates?.[0]?.content;
+        const parts = Array.isArray(candidateContent?.parts) ? candidateContent.parts : [];
+        const functionCalls = parts
+          .filter((p) => p && p.functionCall && typeof p.functionCall.name === 'string')
+          .map((p) => p.functionCall);
+
+        if (functionCalls.length > 0 && allowToolsThisRound) {
+          toolStepsTaken += 1;
+          toolsUsedCount += functionCalls.length;
+          onStatus?.('جاري البحث في البيانات...');
+
+          // Preserve exact model turn (including thoughtSignature if returned by Gemini 3.x)
+          conversation.push({
+            role: 'model',
+            parts,
+          });
+
+          const responseParts = [];
+          for (const call of functionCalls) {
+            let toolOutput;
+            try {
+              toolOutput = await executeTool(call.name, call.args || {});
+            } catch (toolErr) {
+              toolOutput = { ok: false, error: toolErr?.message || 'تعذر تنفيذ الأداة المحلية.' };
+            }
+            const wrapped =
+              toolOutput && typeof toolOutput === 'object' && !Array.isArray(toolOutput)
+                ? toolOutput
+                : { value: toolOutput };
+            const fnResp = {
+              name: call.name,
+              response: { result: wrapped },
+            };
+            if (call.id) fnResp.id = call.id;
+            responseParts.push({ functionResponse: fnResp });
+          }
+
+          conversation.push({
+            role: 'user',
+            parts: responseParts,
+          });
+          continue;
+        }
+
+        // Extract visible text (skip internal thought parts)
+        const textOut = parts
+          .filter((p) => p && typeof p.text === 'string' && !p.thought)
+          .map((p) => p.text)
+          .join('')
+          .trim();
+
+        setActiveGeminiModel(activeModel);
+        return {
+          ok: true,
+          model: activeModel,
+          text: textOut,
+          toolSteps: toolStepsTaken,
+          toolsUsed: toolsUsedCount,
+        };
+      }
+
+      if (!modelFailedRetryable) {
+        break;
+      }
+    }
+
+    const lastAttempt = attempts[attempts.length - 1];
+    const details = attempts.map((a) => `• ${a.model} [${a.status}]: ${a.message}`).join('\n');
+    return {
+      ok: false,
+      model: lastAttempt?.model || GEMINI_PRIMARY_MODEL,
+      status: lastAttempt?.status || 503,
+      error: details || 'تعذر الحصول على رد من Gemini.',
+    };
+  } finally {
+    deadline.cleanup();
+  }
+}
