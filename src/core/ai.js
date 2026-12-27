@@ -1159,10 +1159,10 @@ export async function runGeminiJsonPrompt({
   const normalizedHistory = Array.isArray(history)
     ? history
         .filter((m) => m && typeof m.text === 'string' && m.text.trim())
-        .slice(-4)
+        .slice(-15)
         .map((m) => ({
           role: m.role === 'model' || m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.text.trim().slice(0, 900) }],
+          parts: [{ text: m.text.trim().slice(0, 700) }],
         }))
     : [];
 

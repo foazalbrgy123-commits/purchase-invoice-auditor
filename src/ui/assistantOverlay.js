@@ -4,8 +4,11 @@ import { Capacitor } from '@capacitor/core';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { icon } from '../core/icons.js';
 import {
+  MAX_CHAT_HISTORY,
   askSmartAssistant,
+  clearActiveContext,
   executeConfirmedAction,
+  recordContextFromPreview,
   resolveAgentAction,
   runQuickStoreQuery,
 } from '../core/smartAssistant.js';
@@ -15,8 +18,20 @@ import { showToast } from './modals.js';
 export const DEFAULT_ASSISTANT_AVATAR = '/icons/cooperation-logo.png';
 const AVATAR_KEY = 'pia_ai_avatar_dataurl';
 const FAB_POS_KEY = 'pia_ai_fab_pos';
+const CHAT_STORAGE_KEY = 'pia_ai_chat_history';
 const DRAG_THRESHOLD_PX = 10;
-const MAX_HISTORY_MESSAGES = 4;
+const MAX_HISTORY_MESSAGES = MAX_CHAT_HISTORY; // 15 text-only messages
+const MAX_UI_MESSAGES = 40;
+
+const WELCOME_HTML = `
+  <div class="pia-ai-welcome">
+    اسأل أو اطلب تنفيذ عملية مباشرة (يعمل أونلاين وأوفلاين مع بطاقة تأكيد قبل أي تعديل):<br />
+    • «كم سعر الحبة من ماء شملان؟» أو «عدّل عدد حباته إلى 24»<br />
+    • «فاتورة بقالة الأمل: 2 كرتون ماء، 1 سكر»<br />
+    • «عدّل سعر بيع زيت الجبل إلى 4,500»<br />
+    • «مبيعات اليوم» / «الآجل والديون» / «زيادات الأسعار»
+  </div>
+`;
 
 let initialized = false;
 let fabBtn = null;
@@ -36,20 +51,81 @@ let isContinuousDictating = false;
 let dictationRestartTimer = null;
 let isBusy = false;
 let activeAbortController = null;
+let usingLocalFallback = false;
 let getSettingsFn = () => ({});
 let onOpenCashierDraftFn = null;
 let conversationHistory = [];
+let persistedUiMessages = [];
+
+function saveChatState() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      CHAT_STORAGE_KEY,
+      JSON.stringify({
+        history: conversationHistory.slice(-MAX_HISTORY_MESSAGES),
+        messages: persistedUiMessages.slice(-MAX_UI_MESSAGES),
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadChatState() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = JSON.parse(localStorage.getItem(CHAT_STORAGE_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      if (Array.isArray(raw.history)) {
+        conversationHistory = raw.history
+          .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+          .slice(-MAX_HISTORY_MESSAGES)
+          .map((m) => ({
+            role: m.role === 'model' || m.role === 'assistant' ? 'model' : 'user',
+            text: m.text.trim().slice(0, 1200),
+          }));
+      }
+      if (Array.isArray(raw.messages)) {
+        persistedUiMessages = raw.messages
+          .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
+          .slice(-MAX_UI_MESSAGES);
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+}
+
+function clearChatHistoryAndContext() {
+  conversationHistory = [];
+  persistedUiMessages = [];
+  usingLocalFallback = false;
+  clearActiveContext();
+  try {
+    localStorage.removeItem(CHAT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  if (messagesEl) {
+    messagesEl.innerHTML = WELCOME_HTML;
+    messagesEl.scrollTop = 0;
+  }
+  syncOnlineState();
+  showToast('تم بدء محادثة جديدة ومسح السجل', 'ok', 2000);
+}
 
 function pushHistory(role, text) {
   const clean = String(text || '').trim();
   if (!clean) return;
   conversationHistory.push({
     role: role === 'model' || role === 'assistant' ? 'model' : 'user',
-    text: clean.slice(0, 1800),
+    text: clean.slice(0, 1200),
   });
   if (conversationHistory.length > MAX_HISTORY_MESSAGES) {
     conversationHistory = conversationHistory.slice(-MAX_HISTORY_MESSAGES);
   }
+  saveChatState();
 }
 
 export function getAssistantAvatarUrl() {
@@ -184,13 +260,16 @@ function applyFabPosition(pos, animate = false) {
 
 function syncOnlineState() {
   const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const offlineMode = !online || usingLocalFallback;
   if (statusDot) {
-    statusDot.classList.toggle('offline', !online);
-    statusDot.title = online ? 'متصل — المساعد الذكي جاهز' : 'أوفلاين — البحث المحلي متاح';
+    statusDot.classList.toggle('offline', offlineMode);
+    statusDot.title = offlineMode
+      ? 'الوضع المحلي (أوفلاين) — البحث والتقارير والأوامر المحلية متاحة'
+      : 'متصل — المساعد الذكي جاهز';
   }
   if (sheetOnlinePill) {
-    sheetOnlinePill.className = `pia-ai-net-pill ${online ? 'online' : 'offline'}`;
-    sheetOnlinePill.textContent = online ? 'متصل' : 'أوفلاين';
+    sheetOnlinePill.className = `pia-ai-net-pill ${offlineMode ? 'offline' : 'online'}`;
+    sheetOnlinePill.textContent = offlineMode ? 'الوضع المحلي (أوفلاين)' : 'متصل';
   }
 }
 
@@ -227,7 +306,15 @@ function shareOnWhatsApp(text) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-function appendMessage({ role, title = '', text = '', canShare = false, isError = false }) {
+function appendMessage({
+  role,
+  title = '',
+  text = '',
+  canShare = false,
+  isError = false,
+  modeBadge = '',
+  persist = true,
+}) {
   if (!messagesEl) return null;
   const welcome = messagesEl.querySelector('.pia-ai-welcome');
   if (welcome) welcome.remove();
@@ -238,7 +325,13 @@ function appendMessage({ role, title = '', text = '', canShare = false, isError 
   if (role === 'user') {
     card.textContent = text;
   } else {
-    const safeTitle = title ? `<div class="pia-ai-msg-title">${escapeHtml(title)}</div>` : '';
+    const badgeHtml = modeBadge
+      ? `<span class="pia-ai-mode-badge">${escapeHtml(modeBadge)}</span>`
+      : '';
+    const safeTitle =
+      title || badgeHtml
+        ? `<div class="pia-ai-msg-title-row">${title ? `<span class="pia-ai-msg-title">${escapeHtml(title)}</span>` : ''}${badgeHtml}</div>`
+        : '';
     const safeBody = `<div class="pia-ai-msg-body">${escapeHtml(text)}</div>`;
     const actions = canShare
       ? `<div class="pia-ai-msg-actions">
@@ -260,6 +353,22 @@ function appendMessage({ role, title = '', text = '', canShare = false, isError 
 
   messagesEl.appendChild(card);
   messagesEl.scrollTop = messagesEl.scrollHeight;
+
+  if (persist) {
+    persistedUiMessages.push({
+      role: role === 'user' ? 'user' : 'assistant',
+      title: String(title || '').slice(0, 120),
+      text: String(text || '').slice(0, 2200),
+      canShare: Boolean(canShare),
+      isError: Boolean(isError),
+      modeBadge: String(modeBadge || '').slice(0, 60),
+    });
+    if (persistedUiMessages.length > MAX_UI_MESSAGES) {
+      persistedUiMessages = persistedUiMessages.slice(-MAX_UI_MESSAGES);
+    }
+    saveChatState();
+  }
+
   return card;
 }
 
@@ -358,7 +467,10 @@ function appendActionPreview(preview, overrides = {}) {
         }
         card.remove();
         const nextPreview = resolveAgentAction(preview.originalAction, getSettingsFn(), nextOverrides);
-        if (nextPreview) appendActionPreview(nextPreview, nextOverrides);
+        if (nextPreview) {
+          recordContextFromPreview(nextPreview);
+          appendActionPreview(nextPreview, nextOverrides);
+        }
       });
     });
     card.querySelector('[data-act-cancel]')?.addEventListener('click', () => {
@@ -500,6 +612,7 @@ function appendActionPreview(preview, overrides = {}) {
           closeSheet();
         },
       });
+      recordContextFromPreview(preview);
       card.classList.add('executed');
       if (btnsWrap) {
         btnsWrap.outerHTML = `<div class="pia-ai-act-status done">✅ ${escapeHtml(execRes.message || 'تم التنفيذ بنجاح')}</div>`;
@@ -592,10 +705,21 @@ async function handleAsk(rawQuery) {
       signal: abortController.signal,
     });
     loader?.remove();
+
+    if (!res.aborted) {
+      if (res.offline || (res.localEngine && !navigator.onLine)) {
+        usingLocalFallback = true;
+      } else if (res.ok && res.model) {
+        usingLocalFallback = false;
+      }
+      syncOnlineState();
+    }
+
     appendMessage({
       role: 'assistant',
       title: res.title || (res.ok ? 'إجابة المساعد الذكي' : 'تنبيه'),
       text: res.text,
+      modeBadge: res.modeBadge || (res.offline && res.localEngine ? 'الوضع المحلي (أوفلاين)' : ''),
       canShare: Boolean(res.text) && !res.actionPreview && !res.aborted,
       isError: !res.ok && !res.offline && !res.aborted,
     });
@@ -605,15 +729,13 @@ async function handleAsk(rawQuery) {
     if (!res.aborted) {
       pushHistory('user', q);
       if (res.ok) {
-        pushHistory(
-          'model',
-          JSON.stringify({
-            reply: res.text,
-            action: serializeActionForHistory(res.actionPreview),
-          })
-        );
+        const serializedAct = serializeActionForHistory(res.actionPreview);
+        const histText = serializedAct
+          ? JSON.stringify({ reply: res.text, action: serializedAct })
+          : String(res.text || '');
+        pushHistory('model', histText);
       } else if (res.text && !res.timedOut) {
-        pushHistory('model', JSON.stringify({ reply: res.text, action: null }));
+        pushHistory('model', String(res.text || ''));
       }
     }
   } catch (err) {
@@ -933,6 +1055,11 @@ function openSheet() {
   backdropEl.setAttribute('aria-hidden', 'false');
   sheetEl.setAttribute('aria-hidden', 'false');
   document.body.classList.add('pia-ai-sheet-open');
+  if (messagesEl) {
+    requestAnimationFrame(() => {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    });
+  }
 }
 
 function closeSheet() {
@@ -1113,9 +1240,15 @@ export function initAssistantOverlay({
           </div>
         </div>
       </div>
-      <button type="button" class="icon-btn light pia-ai-close" id="pia-ai-close" aria-label="إغلاق">
-        ${icon('close')}
-      </button>
+      <div class="pia-ai-head-actions">
+        <button type="button" class="pia-ai-new-chat-btn" id="pia-ai-clear-chat" title="محادثة جديدة" aria-label="محادثة جديدة ومسح السجل">
+          ${icon('trash')}
+          <span>محادثة جديدة</span>
+        </button>
+        <button type="button" class="icon-btn light pia-ai-close" id="pia-ai-close" aria-label="إغلاق">
+          ${icon('close')}
+        </button>
+      </div>
     </div>
 
     <div class="pia-ai-chips" role="toolbar" aria-label="بحث سريع">
@@ -1126,13 +1259,7 @@ export function initAssistantOverlay({
     </div>
 
     <div class="pia-ai-messages" id="pia-ai-messages">
-      <div class="pia-ai-welcome">
-        اسأل أو اطلب تنفيذ عملية مباشرة (مع بطاقة تأكيد قبل أي تعديل):<br />
-        • «جهز فاتورة آجل لبقالة الأمل: 2 كرتون ماء»<br />
-        • «عدّل سعر بيع زيت الجبل إلى 4,500»<br />
-        • «جهز تذكير واتساب لعميل آجل»<br />
-        • «قارن سعر سكر 10 كيلو بـ 13,500»
-      </div>
+      ${WELCOME_HTML}
     </div>
 
     <button type="button" class="pia-ai-dictation-bar" id="pia-ai-dictation-bar" aria-label="إيقاف الإملاء المستمر">
@@ -1169,11 +1296,21 @@ export function initAssistantOverlay({
   dictationBannerEl = sheetEl.querySelector('#pia-ai-dictation-bar');
   sheetOnlinePill = sheetEl.querySelector('#pia-ai-net-pill');
 
+  // Restore saved chat conversation from localStorage so history survives closing chat or app
+  loadChatState();
+  if (persistedUiMessages.length > 0) {
+    messagesEl.innerHTML = '';
+    for (const m of persistedUiMessages) {
+      appendMessage({ ...m, persist: false });
+    }
+  }
+
   dictationBannerEl?.addEventListener('click', () => {
     stopVoiceRecognition();
     if (inputEl) inputEl.focus();
   });
 
+  sheetEl.querySelector('#pia-ai-clear-chat')?.addEventListener('click', clearChatHistoryAndContext);
   sheetEl.querySelector('#pia-ai-close')?.addEventListener('click', closeSheet);
   sheetEl.querySelectorAll('[data-qkey]').forEach((chip) => {
     chip.addEventListener('click', () => {
@@ -1190,7 +1327,10 @@ export function initAssistantOverlay({
   micBtn?.addEventListener('click', toggleVoiceRecognition);
 
   syncOnlineState();
-  window.addEventListener('online', syncOnlineState);
+  window.addEventListener('online', () => {
+    usingLocalFallback = false;
+    syncOnlineState();
+  });
   window.addEventListener('offline', syncOnlineState);
   window.addEventListener('resize', () => applyFabPosition(loadFabPosition(), false));
 }

@@ -36,11 +36,13 @@ function readAllLocalStorage() {
 export async function buildFullBackupPayload() {
   const idbData = await exportAllIndexedDBData();
   const lsData = readAllLocalStorage();
+  const itemPacks = Array.isArray(idbData.itemPacks) ? idbData.itemPacks : [];
   const counts = {
     invoices: idbData.invoices.length,
     sales: idbData.sales.length,
     salePrices: idbData.salePrices.length,
     customItems: idbData.customItems.length,
+    itemPacks: itemPacks.length,
     settings: idbData.settings.length,
     localStorageKeys: Object.keys(lsData).length,
   };
@@ -50,7 +52,7 @@ export async function buildFullBackupPayload() {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     counts,
-    indexedDB: idbData,
+    indexedDB: { ...idbData, itemPacks },
     localStorage: lsData,
   };
 }
@@ -109,6 +111,7 @@ export function parseAndValidateBackup(rawInput) {
       sales: [],
       salePrices: [],
       customItems: [],
+      itemPacks: [],
     };
   } else if (parsed && typeof parsed === 'object' && parsed.indexedDB && typeof parsed.indexedDB === 'object') {
     format = 'full';
@@ -118,6 +121,7 @@ export function parseAndValidateBackup(rawInput) {
       sales: Array.isArray(parsed.indexedDB.sales) ? parsed.indexedDB.sales : [],
       salePrices: Array.isArray(parsed.indexedDB.salePrices) ? parsed.indexedDB.salePrices : [],
       customItems: Array.isArray(parsed.indexedDB.customItems) ? parsed.indexedDB.customItems : [],
+      itemPacks: Array.isArray(parsed.indexedDB.itemPacks) ? parsed.indexedDB.itemPacks : [],
     };
     if (parsed.localStorage && typeof parsed.localStorage === 'object' && !Array.isArray(parsed.localStorage)) {
       ls = parsed.localStorage;
@@ -136,6 +140,7 @@ export function parseAndValidateBackup(rawInput) {
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
       salePrices: Array.isArray(parsed.salePrices) ? parsed.salePrices : [],
       customItems: Array.isArray(parsed.customItems) ? parsed.customItems : [],
+      itemPacks: Array.isArray(parsed.itemPacks) ? parsed.itemPacks : [],
     };
     if (parsed.localStorage && typeof parsed.localStorage === 'object' && !Array.isArray(parsed.localStorage)) {
       ls = parsed.localStorage;
@@ -153,6 +158,7 @@ export function parseAndValidateBackup(rawInput) {
     sales: idb.sales.length,
     salePrices: idb.salePrices.length,
     customItems: idb.customItems.length,
+    itemPacks: idb.itemPacks.length,
     settings: idb.settings.length,
     localStorageKeys: Object.keys(ls).length,
   };
@@ -162,6 +168,7 @@ export function parseAndValidateBackup(rawInput) {
     counts.sales +
     counts.salePrices +
     counts.customItems +
+    counts.itemPacks +
     counts.settings +
     counts.localStorageKeys;
 

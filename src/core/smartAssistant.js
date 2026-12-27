@@ -1,19 +1,30 @@
-// Actionable Smart AI Agent & Local Store Search Engine (v1.4.0)
+// Actionable Smart AI Agent & Full Offline Local Store Engine (v1.7.0)
 // Strict JSON protocol: { reply: string, action: null | ActionPayload }
-// Accounting safety rule: NEVER mutates IndexedDB without explicit user confirmation card.
-// Pre-computes exact totals & performs smart Arabic matching/disambiguation before any action.
+// Accounting safety rule: NEVER mutates IndexedDB sale prices/invoices without explicit user confirmation card.
+// Self-learning packSize memory + persistent active context + full offline fallback.
 import { runGeminiJsonPrompt } from './ai.js';
 import { buildItemCatalog } from './auditor.js';
 import {
+  getAllItemPacksSync,
   getAllSalePricesSync,
   getCustomItemsSync,
   getCustomSuppliers,
   getInvoicesSync,
+  getItemPackSync,
   getSalePriceSync,
   getSalesByDateSync,
   getSalesSync,
+  saveItemPack,
   saveSalePrice,
 } from './db.js';
+import {
+  detectSmallUnitQuery,
+  normalizeSubUnitLabel,
+  parsePackFromName,
+  parsePackSizeAnswer,
+  parseUpdatePackCommand,
+  resolveItemPackInfo,
+} from './packUtils.js';
 import { buildSupplierGroups, getUnresolvedAlerts } from './suppliers.js';
 import {
   arabicSimilarity,
@@ -26,6 +37,69 @@ import {
   toNumber,
 } from './utils.js';
 
+export const ACTIVE_CONTEXT_KEY = 'pia_ai_active_context';
+
+function emptyActiveContext() {
+  return {
+    lastItem: null,
+    lastCustomer: null,
+    lastInvoice: null,
+    pendingPackQuestion: null,
+    updatedAt: 0,
+  };
+}
+
+let activeContextCache = null;
+
+export function getActiveContext() {
+  if (activeContextCache) return activeContextCache;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = JSON.parse(localStorage.getItem(ACTIVE_CONTEXT_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        activeContextCache = {
+          ...emptyActiveContext(),
+          ...raw,
+        };
+        return activeContextCache;
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  activeContextCache = emptyActiveContext();
+  return activeContextCache;
+}
+
+export function setActiveContext(patch = {}) {
+  const prev = getActiveContext();
+  activeContextCache = {
+    ...prev,
+    ...patch,
+    updatedAt: Date.now(),
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ACTIVE_CONTEXT_KEY, JSON.stringify(activeContextCache));
+    }
+  } catch {
+    // ignore quota errors
+  }
+  return activeContextCache;
+}
+
+export function clearActiveContext() {
+  activeContextCache = emptyActiveContext();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(ACTIVE_CONTEXT_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  return activeContextCache;
+}
+
 function numStr(val, cur = 'YER') {
   return formatMoneyPlain(roundMoney(Number(val) || 0, 2), cur);
 }
@@ -34,39 +108,47 @@ function numOnly(val, cur = 'YER') {
   return formatMoneyPlain(roundMoney(Number(val) || 0, 2), cur).replace(/\s+\S+$/, '');
 }
 
-function extractKeywords(question) {
-  const stopWords = new Set([
-    'كم', 'سعر', 'اسعار', 'اذكر', 'اذكرلي', 'اعطني', 'اعطيني', 'عطني', 'هات', 'قول', 'قلي', 'قل',
-    'وريني', 'شوف', 'ابحث', 'دور', 'لي', 'لنا', 'لهم', 'له', 'عليه', 'علينا', 'عندي', 'مع', 'عند',
-    'حبه', 'كرتون', 'كرتونه', 'شده', 'كيس', 'علبه', 'دبه', 'تنك', 'درزن', 'باكت', 'شنطه', 'قطعه',
-    'فاتوره', 'فواتير', 'مبيعات', 'مشتريات', 'بكم', 'بكام', 'وبكم', 'كميه', 'الكميه',
-    'اخر', 'من', 'اي', 'مورد', 'اشترينا', 'شراء', 'بيع', 'هل', 'ما', 'هو', 'هي', 'في', 'عن', 'على',
-    'الي', 'اللي', 'هذا', 'هذه', 'تبع', 'حق', 'مال', 'ممكن', 'لو', 'سمحت', 'كيف', 'وش', 'ايش', 'شو',
-    'اليوم', 'امس', 'مره', 'عميل', 'زبون', 'اجمالي', 'اجل', 'دين', 'ديون', 'صنف', 'اصناف', 'منتج',
-    'متجر', 'كان', 'حساب', 'رصيد', 'زياده', 'زيادات', 'ارتفع', 'ارتفاع', 'ارخص', 'اغلى', 'متبقي',
-    'فلان', 'كل', 'جميع', 'جهز', 'سجل', 'اعمل', 'عدل', 'غير', 'خلي', 'خليه', 'ارسل', 'ابعت',
-    'تذكير', 'واتساب', 'قارن', 'مقارنه', 'نقدي', 'نقد', 'كاش', 'جديد', 'جديده', 'واحد', 'اثنين',
-  ]);
+const SEARCH_STOP_WORDS = new Set([
+  'كم', 'سعر', 'اسعار', 'السعر', 'اذكر', 'اذكرلي', 'اعطني', 'اعطيني', 'عطني', 'هات', 'قول', 'قلي', 'قل',
+  'وريني', 'شوف', 'ابحث', 'دور', 'لي', 'لنا', 'لهم', 'له', 'لها', 'عليه', 'عليها', 'علينا', 'عندي', 'مع', 'عند',
+  'حبه', 'حبات', 'كرتون', 'كرتونه', 'كراتين', 'شده', 'شدات', 'كيس', 'اكياس', 'علبه', 'علب', 'دبه', 'تنك', 'درزن',
+  'باكت', 'باكيت', 'بكت', 'شنطه', 'قطعه', 'قطع', 'قاروره', 'قوارير', 'كيلو', 'كجم', 'كغ', 'مفرد', 'تجزيه', 'فرط',
+  'فاتوره', 'فواتير', 'مبيعات', 'مشتريات', 'بكم', 'بكام', 'وبكم', 'كميه', 'الكميه', 'واحده', 'الواحده',
+  'اخر', 'من', 'اي', 'مورد', 'اشترينا', 'شراء', 'بيع', 'هل', 'ما', 'هو', 'هي', 'في', 'عن', 'على', 'الي', 'الى',
+  'اللي', 'هذا', 'هذه', 'تبع', 'حق', 'مال', 'ممكن', 'لو', 'سمحت', 'كيف', 'وش', 'ايش', 'شو', 'ايه', 'وين', 'مين',
+  'اليوم', 'امس', 'مره', 'عميل', 'زبون', 'اجمالي', 'اجل', 'دين', 'ديون', 'صنف', 'اصناف', 'منتج', 'بضاعه',
+  'متجر', 'كان', 'حساب', 'رصيد', 'زياده', 'زيادات', 'ارتفع', 'ارتفاع', 'ارخص', 'اغلى', 'اغلي', 'متبقي',
+  'فلان', 'كل', 'جميع', 'جهز', 'سجل', 'اعمل', 'عدل', 'غير', 'خلي', 'خليه', 'خليها', 'ارسل', 'ابعت', 'احسب',
+  'تذكير', 'واتساب', 'قارن', 'مقارنه', 'نقدي', 'نقد', 'كاش', 'جديد', 'جديده', 'واحد', 'اثنين', 'تفاصيل', 'معلومات',
+  'ابغى', 'ابغا', 'اريد', 'بدي', 'معرفه', 'عرض', 'يعرض', 'اطبع', 'نفسه', 'نفسها',
+]);
 
+function extractKeywords(question) {
   const rawTokens = normalizeArabic(question || '')
     .replace(/[؟?!.,،:؛"'()[\]{}\/\\-]/g, ' ')
     .split(/\s+/)
     .map((w) => w.trim())
     .filter((w) => w.length >= 2);
 
+  const isStop = (w) => {
+    if (!w || w.length < 2) return true;
+    const candidates = [w];
+    if (w.startsWith('و') && w.length > 3) candidates.push(w.slice(1));
+    if (w.startsWith('بال') && w.length > 4) candidates.push(w.slice(3));
+    if (w.startsWith('لل') && w.length > 4) candidates.push(w.slice(2));
+    if (w.startsWith('ب') && w.length > 3) candidates.push(w.slice(1));
+    for (const c of candidates) {
+      if (SEARCH_STOP_WORDS.has(c)) return true;
+      const bare = c.startsWith('ال') && c.length > 3 ? c.slice(2) : c;
+      if (SEARCH_STOP_WORDS.has(bare)) return true;
+    }
+    return false;
+  };
+
   const expanded = new Set();
   for (const w of rawTokens) {
-    const noWaw = w.startsWith('و') && w.length > 3 ? w.slice(1) : w;
+    if (isStop(w)) continue;
     const bare = w.startsWith('ال') && w.length > 3 ? w.slice(2) : w;
-    const bareNoWaw = noWaw.startsWith('ال') && noWaw.length > 3 ? noWaw.slice(2) : noWaw;
-    if (
-      stopWords.has(w) ||
-      stopWords.has(bare) ||
-      stopWords.has(noWaw) ||
-      stopWords.has(bareNoWaw)
-    ) {
-      continue;
-    }
     expanded.add(w);
     if (bare !== w && bare.length >= 2) expanded.add(bare);
   }
@@ -200,7 +282,18 @@ export function buildStoreSnapshot(settings = {}) {
   for (const ci of customItems) {
     upsertKnownItem(ci.name, ci.defaultUnit || 'حبة');
   }
-  const knownItems = Array.from(itemIndexMap.values());
+  const itemPacks = getAllItemPacksSync() || [];
+  const knownItems = Array.from(itemIndexMap.values()).map((it) => {
+    const savedPack = getItemPackSync(it.name);
+    const parsedPack = savedPack ? null : parsePackFromName(it.name);
+    const pack = savedPack || parsedPack;
+    return {
+      ...it,
+      packSize: pack?.packSize >= 2 ? Number(pack.packSize) : null,
+      subUnit: pack?.subUnit || null,
+      packSaved: Boolean(savedPack),
+    };
+  });
 
   // Latest purchase invoices
   const recentPurchaseInvoices = [...invoices]
@@ -292,6 +385,7 @@ export function buildStoreSnapshot(settings = {}) {
     invoices,
     catalog,
     salePrices,
+    itemPacks,
     knownItems,
   };
 }
@@ -902,11 +996,73 @@ export function runQuickStoreQuery(key, settings = {}) {
 }
 
 const MAX_CONTEXT_RECORDS = 30;
-const MAX_CHAT_HISTORY = 4;
+export const MAX_CHAT_HISTORY = 15;
+
+export function recordContextFromPreview(preview) {
+  if (!preview || preview.kind !== 'preview') return;
+  if (preview.type === 'CREATE_CASHIER_INVOICE') {
+    const patch = {
+      lastInvoice: {
+        type: 'cashier',
+        customerName: preview.customerName || 'عميل نقدي',
+        paymentType: preview.paymentType || 'cash',
+        priceMode: preview.priceMode || 'sale',
+        items: (preview.items || []).map((it) => ({
+          name: it.name,
+          unit: it.unit,
+          qty: it.qty,
+          unitPrice: it.unitPrice || 0,
+        })),
+      },
+    };
+    if (preview.customerName && preview.customerName !== 'عميل نقدي') {
+      patch.lastCustomer = { customerName: preview.customerName, normName: normalizeArabic(preview.customerName) };
+    }
+    if (preview.items?.length === 1) {
+      const only = preview.items[0];
+      patch.lastItem = {
+        name: only.name,
+        normName: normalizeArabic(only.name),
+        unit: only.unit,
+        lastSalePrice: only.unitPrice > 0 ? only.unitPrice : null,
+      };
+    }
+    setActiveContext(patch);
+  } else if (preview.type === 'UPDATE_ITEM_PRICE') {
+    setActiveContext({
+      lastItem: {
+        name: preview.itemName,
+        normName: normalizeArabic(preview.itemName),
+        unit: preview.unit,
+        lastSalePrice: preview.newPrice,
+        lastPurchasePrice: preview.lastPurchasePrice || null,
+      },
+    });
+  } else if (preview.type === 'OPEN_WHATSAPP_REMINDER') {
+    setActiveContext({
+      lastCustomer: {
+        customerName: preview.customerName,
+        normName: normalizeArabic(preview.customerName),
+        creditSalesTotal: preview.creditSalesTotal || 0,
+      },
+    });
+  } else if (preview.type === 'PRICE_COMPARISON') {
+    setActiveContext({
+      lastItem: {
+        name: preview.itemName,
+        normName: normalizeArabic(preview.itemName),
+        unit: preview.unit,
+        lastSalePrice: preview.currentSalePrice || null,
+        lastPurchasePrice: preview.newPrice || null,
+      },
+    });
+  }
+}
 
 function buildPrunedContext(question, snap) {
   const normQ = normalizeArabic(question || '');
   const kws = extractKeywords(question);
+  const ctx = getActiveContext();
   const asksCredit = /اجل|آجل|دين|ديون|رصيد|حساب|ذمه|ذمة|عميل|زبون|تذكير|واتساب/.test(normQ);
   const asksRecent = /اخر|آخر|احدث|أحدث|اليوم|امس|أمس|جديد|سجل|كل/.test(normQ);
   const asksSpikes = /زياد|ارتف|ارتفاع|غال|اغلى|أغلى|تنبيه|فرق/.test(normQ);
@@ -925,9 +1081,10 @@ function buildPrunedContext(question, snap) {
 
   const candidates = [];
 
-  // 1) Unified known items (last sale + last purchase combined to avoid duplicate rows!)
+  // 1) Unified known items (include saved/parsed packSize & subUnit + active lastItem!)
   for (const it of snap.knownItems) {
-    const score = scoreText(it.name) + scoreText(it.lastSupplierName);
+    const isLastItem = ctx.lastItem?.normName && it.normName === ctx.lastItem.normName;
+    const score = scoreText(it.name) + scoreText(it.lastSupplierName) + (isLastItem ? 5 : 0);
     if (score > 0) {
       candidates.push({
         score: score + 2,
@@ -940,6 +1097,8 @@ function buildPrunedContext(question, snap) {
           pp: it.lastPurchasePrice,
           sup: it.lastSupplierName || undefined,
           d: it.lastPurchaseDate || undefined,
+          ps: it.packSize || undefined,
+          su: it.subUnit || undefined,
         },
       });
     }
@@ -947,7 +1106,8 @@ function buildPrunedContext(question, snap) {
 
   // 2) Credit customers
   for (const c of snap.creditCustomers) {
-    const score = scoreText(c.customerName) + (asksCredit ? 2 : 0);
+    const isLastCust = ctx.lastCustomer?.normName && c.normName === ctx.lastCustomer.normName;
+    const score = scoreText(c.customerName) + (asksCredit ? 2 : 0) + (isLastCust ? 5 : 0);
     if (score > 0) {
       candidates.push({
         score: score + (asksCredit ? 4 : 0),
@@ -980,7 +1140,7 @@ function buildPrunedContext(question, snap) {
     }
   }
 
-  // 4) Unresolved price spikes (only if relevant or keyword hits)
+  // 4) Unresolved price spikes
   for (const sp of snap.priceSpikes) {
     const score = scoreText(sp.itemName) + scoreText(sp.supplierName) + (asksSpikes ? 3 : 0);
     if (score > 0) {
@@ -999,7 +1159,7 @@ function buildPrunedContext(question, snap) {
     }
   }
 
-  // 5) Recent purchase/sales invoices (only if relevant or keyword hits)
+  // 5) Recent purchase/sales invoices
   for (const inv of snap.recentPurchaseInvoices) {
     const score = scoreText(inv.supplierName) + scoreText(inv.invoiceNumber) + (asksRecent ? 2 : 0);
     if (score > 0) {
@@ -1038,7 +1198,6 @@ function buildPrunedContext(question, snap) {
   candidates.sort((a, b) => b.score - a.score);
   let records = candidates.slice(0, MAX_CONTEXT_RECORDS).map((c) => c.row);
 
-  // If no keyword matches (broad question), send only a tiny recent overview (<= 15 entries)
   if (records.length === 0) {
     records = [
       ...snap.knownItems.slice(0, 8).map((it) => ({
@@ -1048,6 +1207,8 @@ function buildPrunedContext(question, snap) {
         sp: it.lastSalePrice,
         pp: it.lastPurchasePrice,
         sup: it.lastSupplierName || undefined,
+        ps: it.packSize || undefined,
+        su: it.subUnit || undefined,
       })),
       ...snap.creditCustomers.slice(0, 4).map((c) => ({
         t: 'credit',
@@ -1065,6 +1226,11 @@ function buildPrunedContext(question, snap) {
     ].slice(0, MAX_CONTEXT_RECORDS);
   }
 
+  const activeSummary = {};
+  if (ctx.lastItem?.name) activeSummary.lastItem = ctx.lastItem;
+  if (ctx.lastCustomer?.customerName) activeSummary.lastCustomer = ctx.lastCustomer.customerName;
+  if (ctx.lastInvoice?.items?.length) activeSummary.lastInvoice = ctx.lastInvoice;
+
   return {
     today: snap.today,
     cur: snap.currency,
@@ -1075,82 +1241,1063 @@ function buildPrunedContext(question, snap) {
       todaySales: snap.todaySalesSummary,
       allSales: snap.allTimeSalesSummary,
     },
+    ...(Object.keys(activeSummary).length ? { ctx: activeSummary } : {}),
     records,
   };
 }
 
-function formatLocalFallbackMatches(question, snap) {
-  const cur = snap.currency;
-  const kws = extractKeywords(question);
-  if (!kws.length) return '';
+// ============================================================================
+// Self-Learning Pack Memory Calculator (works 100% deterministically online & offline)
+// ============================================================================
 
-  const hits = (text) => {
-    const norm = normalizeArabic(text || '');
-    return kws.some((kw) => norm.includes(kw));
+const LARGE_UNIT_PRIORITY = new Set([
+  'كرتون', 'شده', 'كيس', 'شوال', 'جوال', 'درزن', 'تنك', 'دبه', 'باكت', 'شنطه',
+]);
+
+function pickContainerAndSubEntries(itemName, subUnit, snap) {
+  const norm = normalizeArabic(itemName);
+  const subNorm = normalizeUnit(subUnit || 'حبة');
+  const related = snap.knownItems.filter((it) => it.normName === norm);
+  if (!related.length) return { container: null, subEntry: null };
+
+  const subEntry = related.find((it) => it.canonicalUnit === subNorm) || null;
+  const nonSub = related.filter((it) => it.canonicalUnit !== subNorm);
+
+  const scoreContainer = (it) => {
+    let sc = 0;
+    if (LARGE_UNIT_PRIORITY.has(it.canonicalUnit)) sc += 20;
+    if (it.lastSalePrice > 0) sc += 10;
+    if (it.lastPurchasePrice > 0) sc += 6;
+    return sc;
   };
+  nonSub.sort((a, b) => scoreContainer(b) - scoreContainer(a));
+  const container = nonSub[0] || related[0];
+  return { container, subEntry };
+}
 
-  const pMatches = snap.catalog.filter((it) => hits(it.name) || hits(it.supplierName)).slice(0, 5);
-  const sMatches = snap.salePrices.filter((sp) => hits(sp.name)).slice(0, 5);
-  const cMatches = snap.creditCustomers.filter((c) => hits(c.customerName)).slice(0, 5);
-
+function formatPackCalculationReply({
+  itemName,
+  containerUnit,
+  largeSalePrice,
+  largePurchasePrice,
+  savedSmallSalePrice,
+  packSize,
+  subUnit,
+  currency,
+  introLine = '',
+}) {
   const lines = [];
-  if (pMatches.length) {
-    lines.push('مطابقات أسعار الشراء المسجّلة:');
-    for (const m of pMatches) {
-      lines.push(`• ${m.name} (${m.unit}): ${numStr(m.unitPrice, m.currency || cur)} — ${m.supplierName || 'مورد'}${m.date ? ` (${m.date})` : ''}`);
-    }
+  if (introLine) lines.push(introLine, '');
+  lines.push(`الصنف: ${itemName}`);
+  lines.push(`• العبوة الكبيرة (${containerUnit || 'العبوة'}):`);
+  if (largeSalePrice > 0) {
+    lines.push(`  - سعر البيع: ${numStr(largeSalePrice, currency)}`);
   }
-  if (sMatches.length) {
-    lines.push('مطابقات آخر سعر بيع:');
-    for (const m of sMatches) {
-      lines.push(`• ${m.name} (${m.unit}): ${numStr(m.price, cur)}`);
-    }
+  if (largePurchasePrice > 0) {
+    lines.push(`  - آخر سعر شراء: ${numStr(largePurchasePrice, currency)}`);
   }
-  if (cMatches.length) {
-    lines.push('مطابقات الآجل للعملاء:');
-    for (const c of cMatches) {
-      lines.push(`• ${c.customerName}: آجل ${numStr(c.creditSalesTotal, cur)} (${c.creditInvoicesCount} فاتورة)`);
-    }
+  lines.push(`• عدد الوحدات داخل العبوة: ${packSize} ${subUnit}`);
+  if (largeSalePrice > 0) {
+    const unitSale = roundMoney(largeSalePrice / packSize, 2);
+    lines.push(`• سعر بيع ال${subUnit} المحسوب: ${numStr(unitSale, currency)}`);
+  }
+  if (largePurchasePrice > 0) {
+    const unitCost = roundMoney(largePurchasePrice / packSize, 2);
+    lines.push(`• تكلفة شراء ال${subUnit}: ${numStr(unitCost, currency)}`);
+  }
+  if (savedSmallSalePrice > 0) {
+    lines.push(`• سعر بيع ال${subUnit} المحفوظ في الكاشير: ${numStr(savedSmallSalePrice, currency)}`);
+  }
+  if (!(largeSalePrice > 0) && !(largePurchasePrice > 0)) {
+    lines.push(`(لا يوجد سعر بيع أو شراء مسجل للعبوة الكبيرة بعد)`);
   }
   return lines.join('\n');
 }
 
+function findBestItemsByKeywords(kws, snap) {
+  if (!kws.length) return [];
+  const normJoined = normalizeArabic(kws.join(' '));
+
+  // Deduplicate by normName keeping best price info
+  const byName = new Map();
+  for (const it of snap.knownItems) {
+    let score = 0;
+    if (it.normName === normJoined) score += 100;
+    else if (it.normName.includes(normJoined) && normJoined.length >= 2) score += 50;
+    else if (normJoined.includes(it.normName) && it.normName.length >= 3) score += 35;
+
+    let hitCount = 0;
+    for (const kw of kws) {
+      if (it.normName.includes(kw)) {
+        hitCount += 1;
+        score += kw.length >= 3 ? 12 : 6;
+      } else if (arabicSimilarity(kw, it.normName) >= 0.72) {
+        score += 5;
+      }
+    }
+    if (kws.length > 1 && hitCount === kws.length) score += 20;
+    if (it.lastSupplierName && kws.some((kw) => normalizeArabic(it.lastSupplierName).includes(kw))) {
+      score += 4;
+    }
+
+    if (score >= 6) {
+      const prev = byName.get(it.normName);
+      if (!prev || score > prev.score || (score === prev.score && (it.lastSalePrice || 0) > (prev.item.lastSalePrice || 0))) {
+        byName.set(it.normName, { item: it, score });
+      }
+    }
+  }
+
+  return Array.from(byName.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6);
+}
+
+async function handlePendingPackAnswer(rawQuestion, snap) {
+  const ctx = getActiveContext();
+  const pending = ctx.pendingPackQuestion;
+  if (!pending || !pending.itemName) return null;
+
+  const ans = parsePackSizeAnswer(rawQuestion);
+  if (!ans) return null;
+
+  if (ans.packSize < 2) {
+    return {
+      ok: true,
+      localEngine: true,
+      title: 'عدد غير صالح',
+      text: `يرجى إدخال عدد أكبر من 1 (مثل 6 أو 12 أو 24) لحساب سعر الوحدة الصغيرة لصنف «${pending.itemName}».`,
+    };
+  }
+
+  const effectiveSubUnit = ans.subUnit || pending.subUnit || 'حبة';
+  await saveItemPack(pending.itemName, ans.packSize, effectiveSubUnit, {
+    parentUnit: pending.unit || '',
+    source: 'learned',
+  });
+
+  // Refresh from live snapshot
+  const cur = snap.currency;
+  const { container, subEntry } = pickContainerAndSubEntries(pending.itemName, effectiveSubUnit, snap);
+  const largeSalePrice = container?.lastSalePrice || pending.largeSalePrice || 0;
+  const largePurchasePrice = container?.lastPurchasePrice || pending.largePurchasePrice || 0;
+  const containerUnit = container?.unit || pending.unit || 'العبوة';
+  const savedSmallSalePrice = subEntry?.lastSalePrice || 0;
+
+  setActiveContext({
+    pendingPackQuestion: null,
+    lastItem: {
+      name: pending.itemName,
+      normName: normalizeArabic(pending.itemName),
+      unit: containerUnit,
+      lastSalePrice: largeSalePrice || null,
+      lastPurchasePrice: largePurchasePrice || null,
+      packSize: ans.packSize,
+      subUnit: effectiveSubUnit,
+    },
+  });
+
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  return {
+    ok: true,
+    offline: !isOnline,
+    localEngine: true,
+    modeBadge: isOnline ? '' : 'الوضع المحلي (أوفلاين)',
+    title: 'تم الحساب والحفظ الدائم',
+    text: formatPackCalculationReply({
+      itemName: pending.itemName,
+      containerUnit,
+      largeSalePrice,
+      largePurchasePrice,
+      savedSmallSalePrice,
+      packSize: ans.packSize,
+      subUnit: effectiveSubUnit,
+      currency: cur,
+      introLine: `تم الحساب وحفظ أن العبوة تحتوي ${ans.packSize} ${effectiveSubUnit} للمرات القادمة.`,
+    }),
+  };
+}
+
+async function handleUpdatePackCommand(rawQuestion, snap) {
+  const cmd = parseUpdatePackCommand(rawQuestion);
+  if (!cmd) return null;
+
+  const ctx = getActiveContext();
+  let targetName = cmd.itemName;
+  let targetUnit = '';
+
+  if (!targetName && cmd.hasPronoun && ctx.lastItem?.name) {
+    targetName = ctx.lastItem.name;
+    targetUnit = ctx.lastItem.unit || '';
+  }
+
+  if (!targetName) {
+    return {
+      ok: true,
+      localEngine: true,
+      title: 'تحديد الصنف مطلوب',
+      text: 'اذكر اسم الصنف المطلوب تعديل عدد حباته، مثل: «عدّل عدد حبات ماء شملان إلى 24».',
+    };
+  }
+
+  if (cmd.packSize < 2) {
+    return {
+      ok: true,
+      localEngine: true,
+      title: 'عدد غير صالح',
+      text: 'يجب أن يكون عدد الوحدات داخل العبوة 2 أو أكثر.',
+    };
+  }
+
+  // Match against known items so canonical name & container unit are used
+  const match = matchKnownItem(targetName, '', snap.knownItems);
+  const existingPack = getItemPackSync(match.item?.name || targetName);
+  const finalName = match.item?.name || existingPack?.name || targetName;
+  const subUnit = cmd.subUnit || existingPack?.subUnit || 'حبة';
+  const { container, subEntry } = pickContainerAndSubEntries(finalName, subUnit, snap);
+  const parentUnit = container?.unit || targetUnit || existingPack?.parentUnit || '';
+
+  await saveItemPack(finalName, cmd.packSize, subUnit, {
+    parentUnit,
+    source: 'manual',
+  });
+
+  setActiveContext({
+    pendingPackQuestion: null,
+    lastItem: {
+      name: finalName,
+      normName: normalizeArabic(finalName),
+      unit: parentUnit || 'العبوة',
+      lastSalePrice: container?.lastSalePrice || null,
+      lastPurchasePrice: container?.lastPurchasePrice || null,
+      packSize: cmd.packSize,
+      subUnit,
+    },
+  });
+
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  return {
+    ok: true,
+    offline: !isOnline,
+    localEngine: true,
+    modeBadge: isOnline ? '' : 'الوضع المحلي (أوفلاين)',
+    title: 'تم تحديث عدد الوحدات',
+    text: formatPackCalculationReply({
+      itemName: finalName,
+      containerUnit: parentUnit || 'العبوة',
+      largeSalePrice: container?.lastSalePrice || 0,
+      largePurchasePrice: container?.lastPurchasePrice || 0,
+      savedSmallSalePrice: subEntry?.lastSalePrice || 0,
+      packSize: cmd.packSize,
+      subUnit,
+      currency: snap.currency,
+      introLine: `تم تحديث وحفظ أن عبوة «${finalName}» تحتوي ${cmd.packSize} ${subUnit}.`,
+    }),
+  };
+}
+
+async function handleSmallUnitCalculation(rawQuestion, snap, { forceOfflineBadge = false } = {}) {
+  const detection = detectSmallUnitQuery(rawQuestion);
+  if (!detection.isSmallUnitQuery) return null;
+
+  const ctx = getActiveContext();
+  const kws = extractKeywords(rawQuestion);
+  const cur = snap.currency;
+
+  let chosenItem = null;
+  if (kws.length > 0) {
+    const matches = findBestItemsByKeywords(kws, snap);
+    if (matches.length > 0) {
+      chosenItem = matches[0].item;
+    } else {
+      return {
+        ok: true,
+        offline: forceOfflineBadge,
+        localEngine: true,
+        modeBadge: forceOfflineBadge ? 'الوضع المحلي (أوفلاين)' : '',
+        title: 'لم أجد الصنف',
+        text: `لم أجد صنفاً مطابقاً لـ «${kws.join(' ')}» في السجل المحلي.\nتحقق من الاسم أو جرّب البحث باسم جزء من الصنف.`,
+      };
+    }
+  } else if (ctx.lastItem?.name) {
+    const normLast = normalizeArabic(ctx.lastItem.name);
+    chosenItem = snap.knownItems.find((it) => it.normName === normLast) || {
+      name: ctx.lastItem.name,
+      normName: normLast,
+      unit: ctx.lastItem.unit || 'كرتون',
+      lastSalePrice: ctx.lastItem.lastSalePrice || null,
+      lastPurchasePrice: ctx.lastItem.lastPurchasePrice || null,
+    };
+  } else {
+    return null;
+  }
+
+  // Step 1: Check saved IndexedDB itemPacks first
+  let packInfo = resolveItemPackInfo(chosenItem.name, getItemPackSync);
+  let introLine = '';
+
+  // Step 2: If parsed from name (not saved yet), auto-save permanently to IndexedDB!
+  if (packInfo && !packInfo.saved && packInfo.packSize >= 2) {
+    const { container } = pickContainerAndSubEntries(chosenItem.name, packInfo.subUnit, snap);
+    await saveItemPack(chosenItem.name, packInfo.packSize, packInfo.subUnit, {
+      parentUnit: container?.unit || chosenItem.unit || '',
+      source: 'parsed',
+    });
+    packInfo = { ...packInfo, saved: true };
+    introLine = `تم استخراج العدد من اسم الصنف وحفظه تلقائياً (${packInfo.packSize} ${packInfo.subUnit}).`;
+  }
+
+  const subUnit = packInfo?.subUnit || detection.requestedSubUnit || 'حبة';
+  const { container, subEntry } = pickContainerAndSubEntries(chosenItem.name, subUnit, snap);
+  const largeSalePrice = container?.lastSalePrice || 0;
+  const largePurchasePrice = container?.lastPurchasePrice || 0;
+  const savedSmallSalePrice = subEntry?.lastSalePrice || 0;
+  const containerUnit = container?.unit || chosenItem.unit || 'العبوة';
+
+  if (packInfo && packInfo.packSize >= 2) {
+    setActiveContext({
+      pendingPackQuestion: null,
+      lastItem: {
+        name: chosenItem.name,
+        normName: normalizeArabic(chosenItem.name),
+        unit: containerUnit,
+        lastSalePrice: largeSalePrice || null,
+        lastPurchasePrice: largePurchasePrice || null,
+        packSize: packInfo.packSize,
+        subUnit,
+      },
+    });
+    return {
+      ok: true,
+      offline: forceOfflineBadge,
+      localEngine: true,
+      modeBadge: forceOfflineBadge ? 'الوضع المحلي (أوفلاين)' : '',
+      title: `حاسبة ال${subUnit}`,
+      text: formatPackCalculationReply({
+        itemName: chosenItem.name,
+        containerUnit,
+        largeSalePrice,
+        largePurchasePrice,
+        savedSmallSalePrice,
+        packSize: packInfo.packSize,
+        subUnit,
+        currency: cur,
+        introLine,
+      }),
+    };
+  }
+
+  // Step 3: Not saved & not found in name -> show large price & ask user to teach!
+  const askSub = detection.requestedSubUnit && detection.explicitSubUnit ? detection.requestedSubUnit : 'حبة';
+  const lines = [`الصنف: ${chosenItem.name}`];
+  if (largeSalePrice > 0) {
+    lines.push(`• سعر بيع العبوة (${containerUnit}): ${numStr(largeSalePrice, cur)}`);
+  }
+  if (largePurchasePrice > 0) {
+    lines.push(`• آخر سعر شراء (${containerUnit}): ${numStr(largePurchasePrice, cur)}`);
+  }
+  if (savedSmallSalePrice > 0) {
+    lines.push(`• سعر بيع ال${askSub} المسجل: ${numStr(savedSmallSalePrice, cur)}`);
+  }
+  lines.push('');
+  if (askSub === 'حبة') {
+    lines.push('لم أجد عدد الحبات في اسم الصنف، كم حبة فيه لأحسب لك وأحفظه للمستقبل؟');
+  } else {
+    lines.push(`لم أجد عدد الوحدات (${askSub}) في اسم الصنف، كم ${askSub} فيه لأحسب لك وأحفظه للمستقبل؟`);
+  }
+
+  setActiveContext({
+    lastItem: {
+      name: chosenItem.name,
+      normName: normalizeArabic(chosenItem.name),
+      unit: containerUnit,
+      lastSalePrice: largeSalePrice || null,
+      lastPurchasePrice: largePurchasePrice || null,
+    },
+    pendingPackQuestion: {
+      itemName: chosenItem.name,
+      normName: normalizeArabic(chosenItem.name),
+      unit: containerUnit,
+      largeSalePrice,
+      largePurchasePrice,
+      subUnit: askSub,
+      askedAt: Date.now(),
+    },
+  });
+
+  return {
+    ok: true,
+    offline: forceOfflineBadge,
+    localEngine: true,
+    modeBadge: forceOfflineBadge ? 'الوضع المحلي (أوفلاين)' : '',
+    title: 'تعليم عدد الوحدات',
+    text: lines.join('\n'),
+  };
+}
+
+// ============================================================================
+// Offline Command Parsers (price edit, invoice draft, follow-up, whatsapp, compare)
+// ============================================================================
+
+const OFFLINE_UNIT_WORDS = [
+  ['كرتون', 'كرتون'], ['كرتونه', 'كرتون'], ['كراتين', 'كرتون'], ['كرتونين', 'كرتون'],
+  ['شده', 'شدة'], ['شدات', 'شدة'], ['شدتين', 'شدة'], ['ربطه', 'شدة'],
+  ['كيس', 'كيس'], ['اكياس', 'كيس'], ['كيسين', 'كيس'],
+  ['شوال', 'شوال'], ['جوال', 'شوال'],
+  ['علبه', 'علبة'], ['علب', 'علبة'], ['علبتين', 'علبة'],
+  ['قاروره', 'قارورة'], ['قوارير', 'قارورة'],
+  ['حبه', 'حبة'], ['حبات', 'حبة'], ['حبتين', 'حبة'], ['قطعه', 'حبة'], ['قطع', 'حبة'],
+  ['درزن', 'درزن'], ['دسته', 'درزن'],
+  ['باكت', 'باكت'], ['باكيت', 'باكت'], ['بكت', 'باكت'],
+  ['دبه', 'دبة'], ['جالون', 'دبة'], ['غالون', 'دبة'],
+  ['تنك', 'تنك'], ['تنكه', 'تنك'],
+  ['كيلو', 'كيلو'], ['كجم', 'كيلو'], ['كغ', 'كيلو'],
+  ['رول', 'رول'], ['شنطه', 'شنطة'],
+];
+
+const ARABIC_WORD_QTY = {
+  واحد: 1, واحده: 1, نص: 0.5, نصف: 0.5, ربع: 0.25,
+  اثنين: 2, اثنان: 2, اثنينه: 2, حبتين: 2, كرتونين: 2, شدتين: 2, كيسين: 2, علبتين: 2,
+  ثلاثه: 3, ثلاث: 3, اربعه: 4, اربع: 4, خمسه: 5, خمس: 5,
+  سته: 6, ست: 6, سبعه: 7, سبع: 7, ثمانيه: 8, ثمان: 8, تسعه: 9, تسع: 9, عشره: 10, عشر: 10,
+};
+
+function parseOfflineDigits(str) {
+  return String(str || '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/٫/g, '.');
+}
+
+function parseOfflinePriceToken(raw) {
+  const s = parseOfflineDigits(raw).replace(/[\s,،]+/g, (m) => (m.includes(',') ? '' : ''));
+  return toNumber(s, 0);
+}
+
+function matchUnitWord(word) {
+  const n = normalizeArabic(word || '');
+  const found = OFFLINE_UNIT_WORDS.find(([alias]) => alias === n);
+  return found ? found[1] : '';
+}
+
+function parseOfflineItemSegment(rawSeg) {
+  let seg = parseOfflineDigits(rawSeg).replace(/^[\-\*•\s]+/, '').trim();
+  if (!seg) return null;
+
+  let unitPrice = 0;
+  const priceMatch = seg.match(/(?:بسعر|سعر|بـ|ب)\s*(\d[\d.,]*)/);
+  if (priceMatch) {
+    unitPrice = parseOfflinePriceToken(priceMatch[1]);
+    seg = seg.replace(priceMatch[0], ' ').trim();
+  }
+
+  let qty = 1;
+  let unit = '';
+  let tokens = seg.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return null;
+
+  // Dual unit shortcut at start: "كرتونين ماء" / "حبتين تونة"
+  const firstNorm = normalizeArabic(tokens[0]);
+  if (/^(?:كرتونين|شدتين|كيسين|علبتين|حبتين)$/.test(firstNorm)) {
+    qty = 2;
+    unit = matchUnitWord(firstNorm) || 'حبة';
+    tokens = tokens.slice(1);
+  } else if (/^\d+(?:\.\d+)?$/.test(tokens[0])) {
+    qty = Math.max(0.01, parseFloat(tokens[0]) || 1);
+    tokens = tokens.slice(1);
+  } else if (ARABIC_WORD_QTY[firstNorm] !== undefined) {
+    qty = ARABIC_WORD_QTY[firstNorm];
+    tokens = tokens.slice(1);
+  } else {
+    // Check trailing qty: "ماء شملان 2 كرتون"
+    const tailNumIdx = tokens.findIndex((t, idx) => idx > 0 && /^\d+(?:\.\d+)?$/.test(t));
+    if (tailNumIdx > 0 && tailNumIdx >= tokens.length - 2) {
+      qty = Math.max(0.01, parseFloat(tokens[tailNumIdx]) || 1);
+      const after = tokens[tailNumIdx + 1];
+      const uAfter = after ? matchUnitWord(after) : '';
+      if (uAfter) {
+        unit = uAfter;
+        tokens.splice(tailNumIdx, 2);
+      } else {
+        tokens.splice(tailNumIdx, 1);
+      }
+    }
+  }
+
+  if (!unit && tokens.length >= 2) {
+    const u0 = matchUnitWord(tokens[0]);
+    if (u0) {
+      unit = u0;
+      tokens = tokens.slice(1);
+    }
+  }
+  if (!unit && tokens.length >= 2) {
+    const uLast = matchUnitWord(tokens[tokens.length - 1]);
+    if (uLast) {
+      unit = uLast;
+      tokens = tokens.slice(0, -1);
+    }
+  }
+
+  // Strip stray leading "من" after unit ("2 كرتون من ماء")
+  if (tokens.length > 1 && normalizeArabic(tokens[0]) === 'من') {
+    tokens = tokens.slice(1);
+  }
+
+  const name = tokens.join(' ').trim();
+  if (!name) return null;
+
+  return { name, unit: unit || 'حبة', qty, unitPrice };
+}
+
+function splitOfflineItemList(rawList) {
+  const cleaned = parseOfflineDigits(rawList).trim();
+  if (!cleaned) return [];
+  // Split on Arabic/English commas, semicolons, newlines, or " و " followed by qty/unit/word
+  const chunks = cleaned
+    .split(/(?:[\n،,;؛]+|\s+و(?=\s*(?:\d|نص|نصف|ربع|واحد|اثنين|ثلاث|اربع|خمس|ست|سبع|ثمان|تسع|عشر|كرتون|شد|كيس|شوال|جوال|علب|قارور|حب|درزن|باكت|بكت|دب|تنك|كيلو))|\s+\+\s*)/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  return chunks.map(parseOfflineItemSegment).filter(Boolean);
+}
+
+function parseOfflinePriceUpdate(rawQuestion) {
+  const clean = parseOfflineDigits(rawQuestion).trim();
+  const norm = normalizeArabic(clean);
+
+  const match = norm.match(
+    /(?:عدل|غير|تعديل|تغيير|خلي|خليه|خليها|اضبط|حدث)\s*(?:سعر\s*(?:البيع\s*|بيع\s*)?)?(?:ال)?(.*?)\s*(?:الي|الى|ل|=|:|بي|ب|يكون)?\s*(\d[\d.,]*)\s*(?:ريال|ر\.?ي|yer|sar|usd)?$/
+  );
+  if (!match) return null;
+  if (/عدد\s*(?:حبات|علب|قوارير|اكياس|كيلو|وحدات)/.test(norm)) return null;
+  // Require explicit price verb OR "سعر"
+  if (!/(?:عدل|غير|تعديل|تغيير|خلي|خليه|خليها|اضبط|حدث)/.test(norm)) return null;
+
+  const newPrice = parseOfflinePriceToken(match[2]);
+  if (!(newPrice > 0)) return null;
+
+  let rawItem = String(match[1] || '').trim();
+  rawItem = rawItem.replace(/^(?:سعر|السعر|سعره|سعرها|بيع|البيع|صنف|الصنف)\s*/g, '').trim();
+  rawItem = rawItem.replace(/\s*(?:الي|الى|ل|=|:|بي|ب|يكون)$/g, '').trim();
+
+  let unit = '';
+  const itemTokens = rawItem.split(/\s+/).filter(Boolean);
+  if (itemTokens.length >= 2) {
+    const firstU = matchUnitWord(itemTokens[0]);
+    const lastU = matchUnitWord(itemTokens[itemTokens.length - 1]);
+    if (firstU) {
+      unit = firstU;
+      itemTokens.shift();
+      rawItem = itemTokens.join(' ');
+    } else if (lastU) {
+      unit = lastU;
+      itemTokens.pop();
+      rawItem = itemTokens.join(' ');
+    }
+  }
+
+  const isPronoun =
+    !rawItem ||
+    /^(?:ه|ها|سعره|سعرها|هذا|هذه|نفسه|نفسها|الصنف|المنتج|الحبه|الكرتون|العلبه|الكيس)$/.test(rawItem);
+
+  const ctx = getActiveContext();
+  if (isPronoun) {
+    if (!ctx.lastItem?.name) return { missingContext: true, newPrice, unit };
+    return {
+      itemName: ctx.lastItem.name,
+      unit: unit || (rawItem === 'الحبه' ? ctx.lastItem.subUnit || 'حبة' : ctx.lastItem.unit || ''),
+      newPrice,
+    };
+  }
+
+  // Also grab original Arabic spelling from clean text if possible
+  return { itemName: rawItem, unit, newPrice };
+}
+
+function parseOfflineInvoiceCommand(rawQuestion) {
+  const clean = parseOfflineDigits(rawQuestion).trim();
+  const norm = normalizeArabic(clean);
+
+  // Exclude queries asking about invoices ("كم فواتير اليوم؟", "آخر الفواتير")
+  if (/^(?:كم|اخر|آخر|احدث|أحدث|عرض|اعرض|اذكر|هات|قائمه|سجل)(?=$|[^\p{L}\p{N}])/u.test(norm) && !norm.includes(':')) {
+    return null;
+  }
+
+  const isInvoiceCmd = /(?:^|\s)(?:جهز|اعمل|سجل|انشئ|اصدر|افتح|اكتب)?\s*فاتوره(?=$|[^\p{L}\p{N}])/u.test(norm);
+  if (!isInvoiceCmd) return null;
+
+  let paymentType = 'cash';
+  if (/(?:اجل|آجل|دين|على\s*الحساب)/.test(norm)) paymentType = 'credit';
+
+  let priceMode = 'sale';
+  if (/(?:فاتوره\s*حره|حره|حر)/.test(norm)) priceMode = 'free';
+  else if (/(?:بسعر\s*الشراء|بتسعيره\s*الشراء|سعر\s*الشراء|التكلفه|تكلفه)/.test(norm)) priceMode = 'purchase';
+
+  // Prefer colon split: "فاتورة [عميل]: [items...]"
+  let customerName = 'عميل نقدي';
+  let itemsText = '';
+  const colonIdx = clean.indexOf(':');
+  if (colonIdx !== -1) {
+    let head = clean.slice(0, colonIdx).trim();
+    itemsText = clean.slice(colonIdx + 1).trim();
+
+    head = head
+      .replace(/^(?:جهز|اعمل|سجل|انشئ|اصدر|افتح|اكتب)\s+/g, '')
+      .replace(/(?<=^|[^\p{L}\p{N}])(?:فاتورة|فاتوره|كاشير|جديدة|جديده|آجل|اجل|نقدي|نقد|كاش|حرة|حره|بتسعيرة|بتسعيره|بسعر|تسعيرة|الشراء|شراء|تكلفة|للعميل|لعميل|لـ)(?=$|[^\p{L}\p{N}])/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (head.startsWith('ل') && head.length > 2 && !head.startsWith('لبن')) {
+      head = head.slice(1).trim();
+    }
+    if (head) customerName = head;
+  } else {
+    // No colon: strip leading command keywords
+    let body = clean
+      .replace(/^(?:جهز|اعمل|سجل|انشئ|اصدر|افتح|اكتب)\s+/g, '')
+      .replace(/^(?:فاتورة|فاتوره)\s+/g, '')
+      .replace(/(?<=^|[^\p{L}\p{N}])(?:كاشير|آجل|اجل|نقدي|نقد|كاش|حرة|حره|بتسعيرة الشراء|بسعر الشراء|بالتكلفة)(?=$|[^\p{L}\p{N}])/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const firstNumIdx = body.search(/\d/);
+    if (firstNumIdx > 0) {
+      let maybeCust = body.slice(0, firstNumIdx).replace(/^(?:للعميل|لعميل|لـ|ل\s+)/, '').trim();
+      if (maybeCust.startsWith('ل') && maybeCust.length > 2 && !maybeCust.startsWith('لبن')) {
+        maybeCust = maybeCust.slice(1).trim();
+      }
+      if (maybeCust) customerName = maybeCust;
+      itemsText = body.slice(firstNumIdx).trim();
+    } else {
+      itemsText = body;
+    }
+  }
+
+  // Context pronoun customer ("له" / "لنفس العميل")
+  const ctx = getActiveContext();
+  if (/^(?:له|لها|نفس\s*العميل|نفسه)$/.test(normalizeArabic(customerName)) && ctx.lastCustomer?.customerName) {
+    customerName = ctx.lastCustomer.customerName;
+  }
+
+  const items = splitOfflineItemList(itemsText);
+  if (!items.length) return null;
+
+  return {
+    type: 'CREATE_CASHIER_INVOICE',
+    customerName: customerName || 'عميل نقدي',
+    paymentType,
+    priceMode,
+    items,
+  };
+}
+
+function parseOfflineFollowupInvoice(rawQuestion) {
+  const ctx = getActiveContext();
+  if (!ctx.lastInvoice || !Array.isArray(ctx.lastInvoice.items) || !ctx.lastInvoice.items.length) {
+    return null;
+  }
+  const clean = parseOfflineDigits(rawQuestion).trim();
+  const norm = normalizeArabic(clean);
+
+  // Add item(s) to last invoice: "أضف عليه 2 سكر", "اضف عليها 3 كرتون ماء", "زيد 2 زيت", "كمان 1 حليب"
+  const addMatch = norm.match(
+    /^(?:اضف|ضيف|زود|زيد|وكمان|كمان|حط)(?:\s+(?:عليه|عليها|للفاتوره|في\s*الفاتوره|معاه|معها|له|لها))?\s+(.+)$/
+  );
+  if (addMatch) {
+    const newItems = splitOfflineItemList(addMatch[1]);
+    if (newItems.length > 0) {
+      return {
+        type: 'CREATE_CASHIER_INVOICE',
+        customerName: ctx.lastInvoice.customerName || 'عميل نقدي',
+        paymentType: ctx.lastInvoice.paymentType || 'cash',
+        priceMode: ctx.lastInvoice.priceMode || 'sale',
+        items: [...ctx.lastInvoice.items, ...newItems],
+      };
+    }
+  }
+
+  // Toggle payment type / price mode on last invoice: "خليها آجل", "خليها نقدي", "بتسعيرة الشراء", "فاتورة حرة"
+  if (/^(?:خليها|خلها|خليه|حولها|اعملها|غيرها)?\s*(?:اجل|آجل|دين)$/.test(norm)) {
+    return { ...ctx.lastInvoice, type: 'CREATE_CASHIER_INVOICE', paymentType: 'credit' };
+  }
+  if (/^(?:خليها|خلها|خليه|حولها|اعملها|غيرها)?\s*(?:نقد|نقدي|كاش)$/.test(norm)) {
+    return { ...ctx.lastInvoice, type: 'CREATE_CASHIER_INVOICE', paymentType: 'cash' };
+  }
+  if (/^(?:خليها|خلها|خليه|اعملها)?\s*(?:بتسعيره\s*الشراء|بسعر\s*الشراء|بالتكلفه)$/.test(norm)) {
+    return { ...ctx.lastInvoice, type: 'CREATE_CASHIER_INVOICE', priceMode: 'purchase' };
+  }
+  if (/^(?:خليها|خلها|خليه|اعملها)?\s*(?:فاتوره\s*حره|حره|حر)$/.test(norm)) {
+    return { ...ctx.lastInvoice, type: 'CREATE_CASHIER_INVOICE', priceMode: 'free' };
+  }
+
+  return null;
+}
+
+function parseOfflineWhatsappCommand(rawQuestion) {
+  const norm = normalizeArabic(rawQuestion || '');
+  const m = norm.match(/(?:تذكير|واتساب|ذكر)\s*(?:واتساب\s*)?(?:للعميل|لعميل|العميل|ل|عن)?\s*(.*)$/);
+  if (!m) return null;
+  if (!/(?:تذكير|واتساب|ذكر)/.test(norm)) return null;
+  let cust = String(m[1] || '').replace(/^(?:اجل|آجل|دين|رصيد)\s*/, '').trim();
+  const ctx = getActiveContext();
+  if ((!cust || /^(?:له|لها|نفسه|نفس\s*العميل)$/.test(cust)) && ctx.lastCustomer?.customerName) {
+    cust = ctx.lastCustomer.customerName;
+  }
+  return { type: 'OPEN_WHATSAPP_REMINDER', customerName: cust };
+}
+
+function parseOfflinePriceComparison(rawQuestion) {
+  const clean = parseOfflineDigits(rawQuestion).trim();
+  const norm = normalizeArabic(clean);
+  const m = norm.match(/^قارن\s*(?:سعر\s*)?(.+?)\s*(?:بـ|ب|مع|ضد|=)\s*(\d[\d.,]*)/);
+  if (!m) return null;
+  const newPrice = parseOfflinePriceToken(m[2]);
+  if (!(newPrice > 0)) return null;
+  const itemName = String(m[1] || '').trim();
+  return { type: 'PRICE_COMPARISON', itemName, newPrice };
+}
+
+/**
+ * Full Offline Local Agent: executes reports, smart Arabic search, pack calculations,
+ * and preview-card commands directly from IndexedDB with zero internet required.
+ */
+export async function runOfflineLocalAgent({ question, settings = {}, fallbackReason = '' } = {}) {
+  const q = String(question || '').trim();
+  const snap = buildStoreSnapshot(settings);
+  const cur = snap.currency;
+  const normQ = normalizeArabic(q);
+  const badge = 'الوضع المحلي (أوفلاين)';
+  const fallbackPrefix = fallbackReason ? `تعذر الاتصال بـ Gemini — تم التحويل تلقائياً إلى الوضع المحلي.\n\n` : '';
+
+  // 1. Follow-up invoice edit ("أضف عليه 2 سكر", "خليها آجل", ...)
+  const followupInv = parseOfflineFollowupInvoice(q);
+  if (followupInv) {
+    const preview = resolveAgentAction(followupInv, settings);
+    if (preview) {
+      recordContextFromPreview(preview);
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'الوضع المحلي — تعديل فاتورة',
+        text: `${fallbackPrefix}تم تحديث الفاتورة الأخيرة محلياً — راجع بطاقة التأكيد قبل النقل للكاشير.`,
+        actionPreview: preview,
+      };
+    }
+  }
+
+  // 2. Invoice creation ("فاتورة بقالة الأمل: 2 كرتون ماء، 1 سكر")
+  const invCmd = parseOfflineInvoiceCommand(q);
+  if (invCmd) {
+    const preview = resolveAgentAction(invCmd, settings);
+    if (preview) {
+      recordContextFromPreview(preview);
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'الوضع المحلي — مسودة فاتورة',
+        text: `${fallbackPrefix}تم تجهيز مسودة الفاتورة محلياً — راجع التفاصيل واضغط تأكيد لنقلها للكاشير.`,
+        actionPreview: preview,
+      };
+    }
+  }
+
+  // 3. Price update ("عدّل سعر [صنف] إلى [رقم]", "عدّل سعره إلى 500")
+  const priceCmd = parseOfflinePriceUpdate(q);
+  if (priceCmd) {
+    if (priceCmd.missingContext) {
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'تحديد الصنف مطلوب',
+        text: 'اذكر اسم الصنف المراد تعديل سعره، مثل: «عدّل سعر ماء شملان إلى 1500».',
+      };
+    }
+    const preview = resolveAgentAction(
+      {
+        type: 'UPDATE_ITEM_PRICE',
+        itemName: priceCmd.itemName,
+        unit: priceCmd.unit,
+        newPrice: priceCmd.newPrice,
+      },
+      settings
+    );
+    if (preview) {
+      recordContextFromPreview(preview);
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'الوضع المحلي — تعديل سعر',
+        text: `${fallbackPrefix}تحقق من بطاقة المعاينة واضغط تأكيد لحفظ السعر الجديد.`,
+        actionPreview: preview,
+      };
+    }
+  }
+
+  // 4. WhatsApp reminder command
+  const waCmd = parseOfflineWhatsappCommand(q);
+  if (waCmd) {
+    const preview = resolveAgentAction(waCmd, settings);
+    if (preview) {
+      recordContextFromPreview(preview);
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'الوضع المحلي — تذكير آجل',
+        text: `${fallbackPrefix}تم تجهيز رسالة التذكير من السجل المحلي.`,
+        actionPreview: preview,
+      };
+    }
+  }
+
+  // 5. Price comparison command
+  const cmpCmd = parseOfflinePriceComparison(q);
+  if (cmpCmd) {
+    const preview = resolveAgentAction(cmpCmd, settings);
+    if (preview) {
+      recordContextFromPreview(preview);
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'الوضع المحلي — مقارنة سعر',
+        text: `${fallbackPrefix}تمت المقارنة مع سجل المشتريات المحلي.`,
+        actionPreview: preview,
+      };
+    }
+  }
+
+  // 6. Instant Store Reports (zero internet)
+  if (/مبيعات\s*اليوم|كم\s*بعنا|مبيعاتنا|دخل\s*اليوم|صندوق\s*اليوم|تقرير\s*اليوم/.test(normQ)) {
+    const rep = runQuickStoreQuery('today_sales', settings);
+    return {
+      ok: true,
+      offline: true,
+      localEngine: true,
+      modeBadge: badge,
+      title: rep.title,
+      text: `${fallbackPrefix}${rep.text}`,
+    };
+  }
+  if (/زياد(?:ه|ات)\s*(?:ال)?اسعار|ارتف(?:ع|اع)|تنبيه(?:ات)?\s*(?:ال)?اسعار|فروقات\s*(?:ال)?اسعار/.test(normQ)) {
+    const rep = runQuickStoreQuery('price_spikes', settings);
+    return {
+      ok: true,
+      offline: true,
+      localEngine: true,
+      modeBadge: badge,
+      title: rep.title,
+      text: `${fallbackPrefix}${rep.text}`,
+    };
+  }
+  if (/اخر\s*(?:ال)?فواتير|احدث\s*(?:ال)?فواتير|فواتير\s*اليوم|كل\s*(?:ال)?فواتير|سجل\s*(?:ال)?فواتير|اخر\s*فاتوره/.test(normQ)) {
+    const rep = runQuickStoreQuery('recent_invoices', settings);
+    return {
+      ok: true,
+      offline: true,
+      localEngine: true,
+      modeBadge: badge,
+      title: rep.title,
+      text: `${fallbackPrefix}${rep.text}`,
+    };
+  }
+  if (/اجمالي\s*(?:ال)?اجل|(?:ال)?ديون|(?:ال)?اجل|الذمم|من\s*عليه|ارصده|حساب\s*العميل/.test(normQ)) {
+    const kws = extractKeywords(q);
+    if (kws.length > 0) {
+      const custMatch = matchCreditCustomer(kws.join(' '), snap.creditCustomers);
+      if (custMatch.customer) {
+        const c = custMatch.customer;
+        setActiveContext({
+          lastCustomer: {
+            customerName: c.customerName,
+            normName: c.normName,
+            creditSalesTotal: c.creditSalesTotal,
+          },
+        });
+        const amt = c.latestBalanceDue > 0 ? c.latestBalanceDue : c.creditSalesTotal;
+        return {
+          ok: true,
+          offline: true,
+          localEngine: true,
+          modeBadge: badge,
+          title: `رصيد ${c.customerName}`,
+          text: `${fallbackPrefix}العميل: ${c.customerName}\n• إجمالي المبيعات الآجلة: ${numStr(c.creditSalesTotal, cur)} (${c.creditInvoicesCount} فاتورة)${c.latestBalanceDue > 0 ? `\n• آخر رصيد مستحق مسجل: ${numStr(c.latestBalanceDue, cur)}` : ''}\n• الإجمالي المعتمد: ${numStr(amt, cur)}`,
+        };
+      }
+    }
+    const rep = runQuickStoreQuery('credit_debts', settings);
+    return {
+      ok: true,
+      offline: true,
+      localEngine: true,
+      modeBadge: badge,
+      title: rep.title,
+      text: `${fallbackPrefix}${rep.text}`,
+    };
+  }
+
+  // 7. Small-unit pack calculator (if not already handled)
+  const packRes = await handleSmallUnitCalculation(q, snap, { forceOfflineBadge: true });
+  if (packRes) {
+    if (fallbackPrefix) packRes.text = `${fallbackPrefix}${packRes.text}`;
+    return packRes;
+  }
+
+  // 8. Smart Local Item Search (ignores hamzas, ة/ه, ى/ي, common stop-words)
+  const kws = extractKeywords(q);
+  if (kws.length > 0) {
+    const bestMatches = findBestItemsByKeywords(kws, snap);
+    if (bestMatches.length > 0) {
+      const top = bestMatches[0].item;
+      const topPack = resolveItemPackInfo(top.name, getItemPackSync);
+      setActiveContext({
+        lastItem: {
+          name: top.name,
+          normName: top.normName,
+          unit: top.unit,
+          lastSalePrice: top.lastSalePrice || null,
+          lastPurchasePrice: top.lastPurchasePrice || null,
+          packSize: topPack?.packSize || null,
+          subUnit: topPack?.subUnit || null,
+        },
+      });
+
+      const lines = [`نتائج البحث المحلي (${bestMatches.length}):`];
+      for (const { item } of bestMatches.slice(0, 5)) {
+        const sameNameEntries = snap.knownItems.filter((x) => x.normName === item.normName);
+        const pack = resolveItemPackInfo(item.name, getItemPackSync);
+        lines.push(`\n• ${item.name}`);
+        for (const entry of sameNameEntries.slice(0, 3)) {
+          const parts = [];
+          if (entry.lastSalePrice > 0) parts.push(`البيع: ${numStr(entry.lastSalePrice, cur)}`);
+          if (entry.lastPurchasePrice > 0) {
+            parts.push(
+              `آخر شراء: ${numStr(entry.lastPurchasePrice, entry.currency || cur)}${entry.lastSupplierName ? ` (${entry.lastSupplierName})` : ''}`
+            );
+          }
+          if (parts.length) {
+            lines.push(`  - [${entry.unit}] ${parts.join(' | ')}`);
+          } else {
+            lines.push(`  - [${entry.unit}] مسجل بدون سعر`);
+          }
+        }
+        if (pack && pack.packSize >= 2) {
+          const { container } = pickContainerAndSubEntries(item.name, pack.subUnit, snap);
+          const refSale = container?.lastSalePrice || 0;
+          const refBuy = container?.lastPurchasePrice || 0;
+          const hintParts = [`${pack.packSize} ${pack.subUnit}`];
+          if (refSale > 0) hintParts.push(`بيع ال${pack.subUnit} ≈ ${numStr(roundMoney(refSale / pack.packSize, 2), cur)}`);
+          else if (refBuy > 0) hintParts.push(`شراء ال${pack.subUnit} ≈ ${numStr(roundMoney(refBuy / pack.packSize, 2), cur)}`);
+          lines.push(`  - التجزئة المحفوظة: ${hintParts.join(' — ')}`);
+        }
+      }
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'نتائج البحث المحلي',
+        text: `${fallbackPrefix}${lines.join('\n')}`,
+      };
+    }
+
+    // Try credit customers / suppliers if no items matched
+    const custMatch = matchCreditCustomer(kws.join(' '), snap.creditCustomers);
+    if (custMatch.customer) {
+      const c = custMatch.customer;
+      setActiveContext({
+        lastCustomer: {
+          customerName: c.customerName,
+          normName: c.normName,
+          creditSalesTotal: c.creditSalesTotal,
+        },
+      });
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'حساب عميل آجل',
+        text: `${fallbackPrefix}• ${c.customerName}: آجل ${numStr(c.creditSalesTotal, cur)} (${c.creditInvoicesCount} فاتورة)${c.latestBalanceDue > 0 ? ` — آخر رصيد: ${numStr(c.latestBalanceDue, cur)}` : ''}`,
+      };
+    }
+
+    const supHits = snap.suppliersSummary
+      .filter((s) => kws.some((kw) => normalizeArabic(s.name).includes(kw)))
+      .slice(0, 4);
+    if (supHits.length > 0) {
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'نتائج الموردين',
+        text: `${fallbackPrefix}${supHits.map((s) => `• ${s.name}: ${s.invoiceCount} فاتورة — إجمالي ${numStr(s.totalSpend, s.currency)}`).join('\n')}`,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    offline: true,
+    localEngine: true,
+    modeBadge: badge,
+    title: 'الوضع المحلي (أوفلاين)',
+    text:
+      `${fallbackPrefix}لم أجد نتيجة مطابقة لـ «${q}» في البيانات المحلية.\n\n` +
+      `يمكنك أوفلاين:\n` +
+      `• البحث عن أي صنف: «كم سعر ماء شملان؟»\n` +
+      `• حاسبة التجزئة: «كم سعر الحبة؟» أو «عدّل عدد حبات [صنف] إلى 24»\n` +
+      `• التقارير الفورية: «مبيعات اليوم» / «إجمالي الآجل» / «زيادات الأسعار» / «آخر الفواتير»\n` +
+      `• الأوامر التنفيذية: «عدّل سعر [صنف] إلى 500» / «فاتورة [عميل]: 2 كرتون ماء»`,
+  };
+}
+
 /**
  * Answers a natural Arabic query OR proposes a structured executable action (STRICT JSON).
- * Never mutates IndexedDB — returns `{ reply, actionPreview }` for user confirmation.
- * Uses pruned context (<= 30 records + totals), last 4 turns, 15s strict timeout, fast flash default, and 1 fallback.
+ * - Always handles self-learning pack memory deterministically (both online & offline).
+ * - Falls back seamlessly to the full local offline engine when offline or Gemini is unreachable.
+ * - Sends last 15 text-only messages + pruned context + active context state to Gemini.
  */
 export async function askSmartAssistant({ question, history = [], settings = {}, signal = null }) {
   const q = String(question || '').trim();
   if (!q) {
-    return { ok: false, text: 'اكتب سؤالك أو أمرك أولاً، مثل: «جهز فاتورة كاشير لبقالة الأمل: 2 كرتون ماء».' };
+    return { ok: false, text: 'اكتب سؤالك أو أمرك أولاً، مثل: «فاتورة بقالة الأمل: 2 كرتون ماء».' };
   }
 
   const snap = buildStoreSnapshot(settings);
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    const localHits = formatLocalFallbackMatches(q, snap);
-    return {
-      ok: false,
-      offline: true,
-      title: 'وضع عدم الاتصال',
-      text: localHits
-        ? `المساعد التنفيذي الذكي عبر Gemini يحتاج اتصالاً بالإنترنت (التطبيق يعمل أوفلاين كالمعتاد).\n\nنتائج محلية فورية:\n${localHits}`
-        : 'المساعد التنفيذي الذكي عبر Gemini يحتاج اتصالاً بالإنترنت، بينما يعمل التطبيق وجميع الأزرار السريعة أعلاه أوفلاين كالمعتاد.',
-    };
-  }
+  // 1) Self-learning pack memory reply (bare number answer like "24") — works 0ms online & offline!
+  const packAnswerRes = await handlePendingPackAnswer(q, snap);
+  if (packAnswerRes) return packAnswerRes;
 
+  // 2) Explicit pack update command ("عدّل عدد حبات [صنف] إلى [رقم]") — works 0ms online & offline!
+  const updatePackRes = await handleUpdatePackCommand(q, snap);
+  if (updatePackRes) return updatePackRes;
+
+  // 3) Small-unit calculation ("كم سعر الحبة؟", "كم سعر علبة ...؟") — 100% accurate & self-learning!
+  const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+  const smallUnitRes = await handleSmallUnitCalculation(q, snap, { forceOfflineBadge: isOfflineNow });
+  if (smallUnitRes) return smallUnitRes;
+
+  // 4) Offline mode / local mode / missing API key -> full Offline Local Agent!
+  if (isOfflineNow) {
+    return runOfflineLocalAgent({ question: q, settings });
+  }
   const apiKey = String(settings.geminiApiKey || '').trim();
-  if (apiKey.length <= 10) {
-    const localHits = formatLocalFallbackMatches(q, snap);
-    return {
-      ok: false,
-      needsKey: true,
-      title: 'مفتاح Gemini API مطلوب',
-      text: localHits
-        ? `لتشغيل الأوامر التنفيذية الذكية، أضف مفتاح Gemini API في «الإعدادات».\n\nنتائج محلية فورية:\n${localHits}`
-        : 'لتشغيل المساعد التنفيذي، أضف مفتاح Gemini API في صفحة «الإعدادات». يمكنك الآن استخدام أزرار البحث السريعة في الأعلى مباشرة.',
-    };
+  if (settings.aiMode === 'local' || apiKey.length <= 10) {
+    return runOfflineLocalAgent({
+      question: q,
+      settings,
+    });
   }
 
   const contextPayload = buildPrunedContext(q, snap);
@@ -1158,8 +2305,9 @@ export async function askSmartAssistant({ question, history = [], settings = {},
 
   const prompt = `أنت «مساعد تموينات التعاون» التنفيذي السريع. رد دائماً بصيغة JSON صارمة فقط:
 {"reply":"رد عربي مختصر ومباشر","action":null}
-رموز البيانات المضغوطة: t=النوع (item/credit/sup/spike/buy_inv/sale_inv)، n=اسم الصنف/المورد، u=الوحدة، sp=سعر البيع، pp=سعر الشراء، sup=المورد، c=العميل، tot=الإجمالي، bal=الرصيد، d=التاريخ، no=رقم الفاتورة.
-استخدم آخر 4 رسائل فقط لفهم المتابعات (مثل: عدّل الكمية، خلّيها آجل، فاتورة حرة، بتسعيرة الشراء).
+رموز البيانات المضغوطة: t=النوع (item/credit/sup/spike/buy_inv/sale_inv)، n=اسم الصنف/المورد، u=الوحدة، sp=سعر البيع، pp=سعر الشراء، sup=المورد، c=العميل، tot=الإجمالي، bal=الرصيد، d=التاريخ، no=رقم الفاتورة، ps=عدد الوحدات الصغيرة بالعبوة (packSize)، su=الوحدة الصغيرة (subUnit).
+السياق النشط "ctx" يحتوي آخر صنف (lastItem)، آخر عميل (lastCustomer)، وآخر فاتورة (lastInvoice).
+استخدم آخر 15 رسالة وسياق "ctx" لفهم المتابعات بدون تكرار الاسم (مثل: «كم سعر الحبة؟»، «عدّل سعره إلى 500»، «أضف عليه 2 سكر»، «خلّيها آجل»، «فاتورة حرة»، «بتسعيرة الشراء»).
 
 الأوامر المدعومة في "action":
 1) CREATE_CASHIER_INVOICE: {"type":"CREATE_CASHIER_INVOICE","customerName":"عميل نقدي","paymentType":"cash|credit","priceMode":"sale|purchase|free","items":[{"name":"...","unit":"...","qty":1,"unitPrice":0}]}
@@ -1191,16 +2339,12 @@ export async function askSmartAssistant({ question, history = [], settings = {},
         text: 'تم إلغاء الطلب بناءً على رغبتك.',
       };
     }
-    const localHits = formatLocalFallbackMatches(q, snap);
-    return {
-      ok: false,
-      offline: Boolean(res.offline),
-      timedOut: Boolean(res.timedOut),
-      title: res.timedOut ? 'انتهت المهلة الزمنية (20 ثانية)' : 'تعذر الاتصال بالذكاء الاصطناعي',
-      text: localHits
-        ? `${res.error}\n\nنتائج محلية فورية:\n${localHits}`
-        : res.error || 'تعذر الحصول على إجابة الآن.',
-    };
+    // Automatic seamless fallback to full Offline Local Agent when Gemini is unreachable / times out!
+    return runOfflineLocalAgent({
+      question: q,
+      settings,
+      fallbackReason: res.error || 'تعذر الاتصال',
+    });
   }
 
   const payload = res.data && typeof res.data === 'object' ? res.data : {};
@@ -1214,8 +2358,39 @@ export async function askSmartAssistant({ question, history = [], settings = {},
           : 'تمت معالجة طلبك.';
 
   const actionPreview = payload.action ? resolveAgentAction(payload.action, settings) : null;
+  if (actionPreview?.kind === 'preview') {
+    recordContextFromPreview(actionPreview);
+  } else {
+    // Update active context subtly when reply refers to a single matched item/customer from query
+    const kws = extractKeywords(q);
+    if (kws.length > 0) {
+      const topItem = findBestItemsByKeywords(kws, snap)[0]?.item;
+      if (topItem) {
+        setActiveContext({
+          lastItem: {
+            name: topItem.name,
+            normName: topItem.normName,
+            unit: topItem.unit,
+            lastSalePrice: topItem.lastSalePrice || null,
+            lastPurchasePrice: topItem.lastPurchasePrice || null,
+            packSize: topItem.packSize || null,
+            subUnit: topItem.subUnit || null,
+          },
+        });
+      }
+      const custHit = matchCreditCustomer(kws.join(' '), snap.creditCustomers);
+      if (custHit.customer) {
+        setActiveContext({
+          lastCustomer: {
+            customerName: custHit.customer.customerName,
+            normName: custHit.customer.normName,
+            creditSalesTotal: custHit.customer.creditSalesTotal,
+          },
+        });
+      }
+    }
+  }
 
-  // Add a friendly note if any invoice items have price 0 and Gemini didn't mention it
   if (
     actionPreview?.kind === 'preview' &&
     actionPreview.type === 'CREATE_CASHIER_INVOICE' &&

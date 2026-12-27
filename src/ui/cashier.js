@@ -7,12 +7,18 @@ import {
   deleteSale,
   getAllSalePricesSync,
   getCustomItemsSync,
+  getItemPackSync,
   getNextSaleNumber,
   getSalePriceSync,
   getSalesByDateSync,
   saveSale,
   saveSalePricesBulk,
 } from '../core/db.js';
+import {
+  getItemSpecificUnits,
+  resolveCashierUnitPrice,
+  resolveItemPackInfo,
+} from '../core/packUtils.js';
 import { icon } from '../core/icons.js';
 import { buildSalesReceiptHtml } from '../core/printer.js';
 import { tafqeetYemeni } from '../core/tafqeet.js';
@@ -225,9 +231,22 @@ function findLatestPurchaseHint(name, unit, purchaseCatalog) {
   return anyUnitMatch;
 }
 
-function formatPurchaseHintText(hint, fallbackCur = 'YER') {
+function formatPurchaseHintText(hint, fallbackCur = 'YER', itemName = '', selectedUnit = '') {
   if (!hint || !hint.price) return '';
-  const numOnly = formatMoneyPlain(hint.price, hint.currency || fallbackCur).replace(/\s+\S+$/, '');
+  const cur = hint.currency || fallbackCur;
+  const numOnly = formatMoneyPlain(hint.price, cur).replace(/\s+\S+$/, '');
+  if (!hint.exactUnit && itemName && selectedUnit) {
+    const pack = resolveItemPackInfo(itemName, getItemPackSync);
+    if (
+      pack &&
+      pack.packSize >= 2 &&
+      normalizeUnit(pack.subUnit || 'حبة') === normalizeUnit(selectedUnit)
+    ) {
+      const unitCost = roundMoney(hint.price / pack.packSize, 2);
+      const costNum = formatMoneyPlain(unitCost, cur).replace(/\s+\S+$/, '');
+      return `آخر شراء: ${numOnly}/${hint.unit} (≈ ${costNum}/${pack.subUnit || selectedUnit})`;
+    }
+  }
   return `آخر شراء: ${numOnly} / ${hint.unit}`;
 }
 
@@ -370,7 +389,7 @@ export function renderCashierView({
     const price = Math.max(0, toNumber(it.unitPrice, 0));
     const lineTotal = roundMoney(qty * price, 2);
     const hint = freeMode ? null : findLatestPurchaseHint(it.name, it.unit, purchaseCatalog);
-    const hintText = hint ? formatPurchaseHintText(hint, cur) : '';
+    const hintText = hint ? formatPurchaseHintText(hint, cur, it.name, it.unit) : '';
     const numTotal = formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, '');
     const unitLabel = getUnitDisplayLabel(it.unit);
 
@@ -869,20 +888,49 @@ export function renderCashierView({
         hintSlot.textContent = '';
       } else {
         const hint = findLatestPurchaseHint(it.name, it.unit, purchaseCatalog);
-        hintSlot.textContent = formatPurchaseHintText(hint, cur);
+        hintSlot.textContent = formatPurchaseHintText(hint, cur, it.name, it.unit);
       }
     }
     updateTotalsDom(root);
   }
 
-  function applyAutoSalePrice(idx, root) {
+  function applyAutoSalePrice(
+    idx,
+    root,
+    { prevUnit = '', prevPrice = 0, forceResetOnMissing = false, showDerivedToast = false } = {}
+  ) {
     const it = saleDraft.items[idx];
     if (!it || !String(it.name || '').trim()) return;
-    const saved = getSalePriceSync(it.name, it.unit || 'حبة');
-    if (saved && saved.price > 0) {
-      it.unitPrice = saved.price;
-      const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
-      if (priceInput) priceInput.value = String(saved.price);
+    const liveSalePrices = getAllSalePricesSync();
+    const liveCustomItems = getCustomItemsSync();
+    const resolved = resolveCashierUnitPrice(it.name, it.unit || 'حبة', {
+      salePrices: liveSalePrices,
+      purchaseCatalog,
+      customItems: liveCustomItems,
+      getSavedPackFn: getItemPackSync,
+      prevUnit,
+      prevPrice,
+    });
+
+    const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+    if (resolved.price !== null && resolved.price > 0) {
+      it.unitPrice = resolved.price;
+      if (priceInput) priceInput.value = String(resolved.price);
+      updateRowDom(root, idx);
+      if (showDerivedToast && resolved.source === 'derived') {
+        showToast(
+          `تم حساب سعر ال${resolved.subUnit} تلقائياً (${resolved.fromUnit} ÷ ${resolved.packSize}) — يمكنك تعديله وسيُحفظ عند حفظ الفاتورة`,
+          'ok',
+          3200
+        );
+      }
+    } else if (
+      forceResetOnMissing &&
+      prevUnit &&
+      normalizeUnit(prevUnit) !== normalizeUnit(it.unit || 'حبة')
+    ) {
+      it.unitPrice = '';
+      if (priceInput) priceInput.value = '';
       updateRowDom(root, idx);
     }
   }
@@ -989,43 +1037,97 @@ export function renderCashierView({
     closeFloatingPopover(root);
     if (wasOpen) return;
 
-    const currentLabel = getUnitDisplayLabel(saleDraft.items[idx]?.unit);
+    const currentItem = saleDraft.items[idx] || {};
+    const currentLabel = getUnitDisplayLabel(currentItem.unit);
     const currentNorm = normalizeUnit(currentLabel);
+
+    const liveSalePrices = getAllSalePricesSync();
+    const liveCustomItems = getCustomItemsSync();
+    const itemUnitInfo = getItemSpecificUnits(currentItem.name, {
+      salePrices: liveSalePrices,
+      purchaseCatalog,
+      customItems: liveCustomItems,
+      getSavedPackFn: getItemPackSync,
+      currentUnit: currentItem.unit,
+    });
+
     const popover = document.createElement('div');
     popover.id = 'cashier-floating-popover';
     popover.className = 'cashier-floating-popover';
     popover.setAttribute('role', 'listbox');
     popover.setAttribute('aria-label', 'اختيار الوحدة');
 
-    const unitOptionsHtml = activeUnits
-      .map((u) => {
-        const isActive = normalizeUnit(u) === currentNorm;
-        return `
-          <button type="button" class="cashier-unit-opt ${isActive ? 'active' : ''}" data-pick-unit="${escapeHtml(u)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">
-            <span>${escapeHtml(u)}</span>
-            ${isActive ? '<span class="cashier-unit-check" aria-hidden="true">✓</span>' : ''}
-          </button>
-        `;
-      })
-      .join('');
+    const formatHintNum = (val) =>
+      formatMoneyPlain(roundMoney(Number(val) || 0, 2), cur).replace(/\s+\S+$/, '');
 
-    popover.innerHTML = `
-      <div class="cashier-popover-head">اختر الوحدة</div>
-      <div class="cashier-unit-list">
-        ${unitOptionsHtml}
-        <button type="button" class="cashier-unit-opt add-new" data-pick-unit="__ADD_UNIT__">
-          <span>+ إضافة وحدة جديدة...</span>
-        </button>
-      </div>
-    `;
+    const renderPopoverList = (showAllUnits) => {
+      const restricted = itemUnitInfo.isRegistered && !showAllUnits && itemUnitInfo.units.length > 0;
+      const unitsToShow = restricted ? itemUnitInfo.units : activeUnits;
 
-    positionPopover(popover, anchorEl, { preferredWidth: 162, maxHeight: 268 });
+      const unitOptionsHtml = unitsToShow
+        .map((u) => {
+          const canon = normalizeUnit(u);
+          const isActive = canon === currentNorm;
+          const pInfo = itemUnitInfo.unitPriceMap.get(canon);
+          let priceBadge = '';
+          if (itemUnitInfo.isRegistered && pInfo) {
+            if (pInfo.salePrice > 0) {
+              priceBadge = `<span class="cashier-unit-price-hint num">${escapeHtml(formatHintNum(pInfo.salePrice))}</span>`;
+            } else if (pInfo.derivedSalePrice > 0) {
+              priceBadge = `<span class="cashier-unit-price-hint derived num">≈ ${escapeHtml(formatHintNum(pInfo.derivedSalePrice))}</span>`;
+            }
+          }
+          return `
+            <button type="button" class="cashier-unit-opt ${isActive ? 'active' : ''}" data-pick-unit="${escapeHtml(u)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">
+              <span>${escapeHtml(u)}</span>
+              <span class="cashier-unit-opt-meta">
+                ${priceBadge}
+                ${isActive ? '<span class="cashier-unit-check" aria-hidden="true">✓</span>' : ''}
+              </span>
+            </button>
+          `;
+        })
+        .join('');
+
+      const packNoteHtml =
+        restricted && itemUnitInfo.packSize >= 2
+          ? `<div class="cashier-unit-pack-note">العبوة محفوظة: <strong class="num">${itemUnitInfo.packSize}</strong> ${escapeHtml(itemUnitInfo.subUnit || 'حبة')}</div>`
+          : '';
+
+      const footerBtnHtml = restricted
+        ? `<button type="button" class="cashier-unit-opt add-new" data-pick-unit="__SHOW_OTHER_UNITS__">
+            <span>+ وحدة أخرى</span>
+          </button>`
+        : `<button type="button" class="cashier-unit-opt add-new" data-pick-unit="__ADD_UNIT__">
+            <span>+ إضافة وحدة جديدة...</span>
+          </button>`;
+
+      popover.innerHTML = `
+        <div class="cashier-popover-head">${restricted ? 'وحدات الصنف' : showAllUnits ? 'جميع الوحدات العامة' : 'اختر الوحدة'}</div>
+        ${packNoteHtml}
+        <div class="cashier-unit-list">
+          ${unitOptionsHtml}
+          ${footerBtnHtml}
+        </div>
+      `;
+
+      positionPopover(popover, anchorEl, { preferredWidth: restricted ? 196 : 182, maxHeight: 280 });
+    };
+
+    renderPopoverList(false);
     anchorEl.setAttribute('aria-expanded', 'true');
 
     popover.addEventListener('click', async (e) => {
       const pickBtn = e.target.closest('[data-pick-unit]');
       if (!pickBtn) return;
       const val = pickBtn.dataset.pickUnit;
+
+      if (val === '__SHOW_OTHER_UNITS__') {
+        e.stopPropagation();
+        renderPopoverList(true);
+        return;
+      }
+
       closeFloatingPopover(root);
       if (!saleDraft.items[idx]) return;
 
@@ -1042,12 +1144,20 @@ export function renderCashierView({
         }
       }
 
+      const prevUnit = saleDraft.items[idx].unit || '';
+      const prevPrice = toNumber(saleDraft.items[idx].unitPrice, 0);
       saleDraft.items[idx].unit = chosen;
+      if (!activeUnits.includes(chosen)) activeUnits.push(chosen);
       const labelEl = root.querySelector(`[data-unit-label="${idx}"]`);
       if (labelEl) labelEl.textContent = getUnitDisplayLabel(chosen);
 
-      // Smart pricing: auto-fill last sale price for (item, NEW unit)!
-      applyAutoSalePrice(idx, root);
+      // Smart pricing: pull saved sale price from IndexedDB or divide large unit by packSize!
+      applyAutoSalePrice(idx, root, {
+        prevUnit,
+        prevPrice,
+        forceResetOnMissing: itemUnitInfo.isRegistered,
+        showDerivedToast: true,
+      });
       updateRowDom(root, idx);
     });
 
@@ -1234,12 +1344,20 @@ export function renderCashierView({
           const labelEl = root.querySelector(`[data-unit-label="${idx}"]`);
           if (labelEl) labelEl.textContent = getUnitDisplayLabel(pickedUnit);
 
-          // Auto-fill last saved sale price for (name, unit)
-          const savedPrice = getSalePriceSync(pickedName, pickedUnit);
-          if (savedPrice && savedPrice.price > 0) {
-            it.unitPrice = savedPrice.price;
-            const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
-            if (priceInput) priceInput.value = String(savedPrice.price);
+          // Auto-fill last saved or derived sale price for (name, unit)
+          const resolvedPick = resolveCashierUnitPrice(pickedName, pickedUnit, {
+            salePrices: getAllSalePricesSync(),
+            purchaseCatalog,
+            customItems: getCustomItemsSync(),
+            getSavedPackFn: getItemPackSync,
+          });
+          const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+          if (resolvedPick.price !== null && resolvedPick.price > 0) {
+            it.unitPrice = resolvedPick.price;
+            if (priceInput) priceInput.value = String(resolvedPick.price);
+          } else {
+            it.unitPrice = '';
+            if (priceInput) priceInput.value = '';
           }
 
           closeAllAutocomplete(root);
