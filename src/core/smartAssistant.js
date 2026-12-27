@@ -427,6 +427,20 @@ export function resolveAgentAction(rawAction, settings = {}, overrides = {}) {
     const rawItems = Array.isArray(rawAction.items) ? rawAction.items : [];
     if (!rawItems.length) return null;
 
+    const rawPriceMode = String(rawAction.priceMode || 'sale').trim().toLowerCase();
+    const priceMode =
+      rawPriceMode === 'free' || rawPriceMode.includes('حر')
+        ? 'free'
+        : rawPriceMode === 'purchase' || rawPriceMode.includes('شراء') || rawPriceMode.includes('تكلف')
+          ? 'purchase'
+          : 'sale';
+    const priceModeLabel =
+      priceMode === 'free'
+        ? 'فاتورة حرة'
+        : priceMode === 'purchase'
+          ? 'تسعيرة شراء'
+          : 'تسعيرة بيع';
+
     const paymentType =
       String(rawAction.paymentType || '').toLowerCase().includes('credit') ||
       String(rawAction.paymentType || '').includes('آجل') ||
@@ -440,46 +454,82 @@ export function resolveAgentAction(rawAction, settings = {}, overrides = {}) {
       const raw = rawItems[i];
       const overrideKey = overrides.itemOverrides?.[i];
       const qty = Math.max(0.01, toNumber(raw.qty, 1) || 1);
+      const rawItemName = String(raw.name || '').trim();
+      const rawItemUnit = String(raw.unit || 'حبة').trim() || 'حبة';
+      const explicitPrice = toNumber(raw.unitPrice, 0);
 
       let chosen = null;
-      if (overrideKey) {
+      let keepLiteral = priceMode === 'free' || overrideKey === '__KEEP_LITERAL__';
+
+      if (!keepLiteral && overrideKey) {
         chosen = snap.knownItems.find((k) => k.key === overrideKey) || null;
       }
-      if (!chosen) {
-        const match = matchKnownItem(raw.name, raw.unit, snap.knownItems);
+
+      if (!keepLiteral && !chosen) {
+        const match = matchKnownItem(rawItemName, rawItemUnit, snap.knownItems);
         if (match.status === 'ambiguous') {
           return {
             kind: 'disambiguation',
             entityType: 'invoice_item',
             itemIndex: i,
             originalAction: rawAction,
-            prompt: `وجدت أكثر من صنف متشابه لـ «${raw.name}» — اختر الصنف المقصود:`,
-            candidates: match.candidates.map((c) => ({
-              key: c.key,
-              label: `${c.name} (${c.unit})`,
-              hint: c.lastSalePrice
-                ? `بيع: ${numOnly(c.lastSalePrice, cur)}`
-                : c.lastPurchasePrice
-                  ? `شراء: ${numOnly(c.lastPurchasePrice, cur)}`
-                  : '',
-            })),
+            prompt: `وجدت أكثر من صنف متشابه لـ «${rawItemName}» — اختر الصنف المقصود أو أبقه كما ذكرته:`,
+            candidates: [
+              ...match.candidates.map((c) => ({
+                key: c.key,
+                label: `${c.name} (${c.unit})`,
+                hint:
+                  priceMode === 'purchase'
+                    ? c.lastPurchasePrice
+                      ? `شراء: ${numOnly(c.lastPurchasePrice, cur)}`
+                      : 'شراء غير مسجل'
+                    : c.lastSalePrice
+                      ? `بيع: ${numOnly(c.lastSalePrice, cur)}`
+                      : c.lastPurchasePrice
+                        ? `شراء: ${numOnly(c.lastPurchasePrice, cur)}`
+                        : '',
+              })),
+              {
+                key: '__KEEP_LITERAL__',
+                label: `أبقِ «${rawItemName}» كما ذكرته`,
+                hint: 'سعر 0 (تعديل يدوي)',
+              },
+            ],
           };
         }
         chosen = match.item;
+        // If no match found in DB, keep the item literally with price 0 (NEVER refuse the invoice!)
+        if (!chosen) keepLiteral = true;
       }
 
-      const finalName = chosen?.name || String(raw.name || '').trim();
-      const finalUnit = chosen?.unit || String(raw.unit || 'حبة').trim() || 'حبة';
-      const savedSale = getSalePriceSync(finalName, finalUnit);
-      const explicitPrice = toNumber(raw.unitPrice, 0);
-      const unitPrice =
-        explicitPrice > 0
-          ? explicitPrice
-          : savedSale?.price > 0
-            ? savedSale.price
-            : chosen?.lastSalePrice > 0
-              ? chosen.lastSalePrice
-              : 0;
+      const finalName = !keepLiteral && chosen?.name ? chosen.name : rawItemName;
+      const finalUnit = !keepLiteral && chosen?.unit ? chosen.unit : rawItemUnit;
+
+      let unitPrice = 0;
+      let priceSource = 'missing';
+
+      if (explicitPrice > 0) {
+        unitPrice = explicitPrice;
+        priceSource = 'explicit';
+      } else if (priceMode === 'free' || keepLiteral || !chosen) {
+        unitPrice = 0;
+        priceSource = 'missing';
+      } else if (priceMode === 'purchase') {
+        if (chosen.lastPurchasePrice > 0) {
+          unitPrice = chosen.lastPurchasePrice;
+          priceSource = 'purchase';
+        }
+      } else {
+        const savedSale = getSalePriceSync(finalName, finalUnit);
+        if (savedSale?.price > 0) {
+          unitPrice = savedSale.price;
+          priceSource = 'saved';
+        } else if (chosen.lastSalePrice > 0) {
+          unitPrice = chosen.lastSalePrice;
+          priceSource = 'saved';
+        }
+      }
+
       const lineTotal = roundMoney(qty * unitPrice, 2);
 
       resolvedItems.push({
@@ -488,8 +538,8 @@ export function resolveAgentAction(rawAction, settings = {}, overrides = {}) {
         qty,
         unitPrice,
         lineTotal,
-        priceSource:
-          explicitPrice > 0 ? 'explicit' : unitPrice > 0 ? 'saved' : 'missing',
+        priceSource,
+        freeEntry: priceMode === 'free' || keepLiteral || !chosen,
         lastPurchaseHint: chosen?.lastPurchasePrice || null,
       });
     }
@@ -506,6 +556,9 @@ export function resolveAgentAction(rawAction, settings = {}, overrides = {}) {
       customerName,
       paymentType,
       paymentLabel: paymentType === 'credit' ? 'آجل' : 'نقدي',
+      priceMode,
+      priceModeLabel,
+      freeEntryMode: priceMode === 'free',
       items: resolvedItems,
       totalQty,
       subtotal,
@@ -706,15 +759,22 @@ export async function executeConfirmedAction(preview, { onOpenCashierDraft } = {
     const draftPayload = {
       customerName: preview.customerName === 'عميل نقدي' ? '' : preview.customerName,
       paymentType: preview.paymentType,
+      freeEntryMode: Boolean(preview.freeEntryMode),
       items: preview.items.map((it) => ({
         name: it.name,
         unit: it.unit,
         qty: it.qty,
         unitPrice: it.unitPrice > 0 ? it.unitPrice : '',
+        ...(it.freeEntry ? { freeEntry: true } : {}),
       })),
     };
     onOpenCashierDraft?.(draftPayload);
-    return { ok: true, message: 'تم نقل الفاتورة إلى شاشة الكاشير السريع — جاهزة للمراجعة والطباعة!' };
+    return {
+      ok: true,
+      message: preview.freeEntryMode
+        ? 'تم نقل الفاتورة الحرة إلى الكاشير السريع — جاهزة لإدخال الأسعار والطباعة!'
+        : 'تم نقل الفاتورة إلى شاشة الكاشير السريع — جاهزة للمراجعة والطباعة!',
+    };
   }
 
   if (preview.type === 'UPDATE_ITEM_PRICE') {
@@ -909,7 +969,7 @@ function formatLocalFallbackMatches(question, snap) {
  * Answers a natural Arabic query OR proposes a structured executable action (STRICT JSON).
  * Never mutates IndexedDB — returns `{ reply, actionPreview }` for user confirmation.
  */
-export async function askSmartAssistant({ question, settings = {} }) {
+export async function askSmartAssistant({ question, history = [], settings = {} }) {
   const q = String(question || '').trim();
   if (!q) {
     return { ok: false, text: 'اكتب سؤالك أو أمرك أولاً، مثل: «جهز فاتورة كاشير لبقالة الأمل: 2 كرتون ماء».' };
@@ -986,17 +1046,33 @@ export async function askSmartAssistant({ question, settings = {} }) {
     recentSales: snap.recentSales.slice(0, 6),
   };
 
-  const prompt = `أنت «مساعد تموينات التعاون» التنفيذي الذكي (Actionable AI Agent).
+  const prompt = `أنت «مساعد تموينات التعاون» التنفيذي الذكي (Actionable AI Agent) مع ذاكرة محادثة متصلة.
 يجب أن ترد دائماً بصيغة JSON صارمة فقط بهذا الهيكل بالضبط:
 {
-  "reply": "رد عربي مختصر ومباشر جداً يوضح النتيجة أو يعرض المعاينة قبل التأكيد",
+  "reply": "رد عربي مختصر ومباشر جداً",
   "action": null
 }
 
-متى تملأ الحقل "action"؟ فقط عندما يطلب المستخدم تنفيذ إحدى العمليات الأربع التالية:
+استخدم سجل المحادثة السابقة لفهم أي متابعة مثل:
+- «اكتب المطابقة والباقي نزلها كما هي»
+- «عدّل الكمية إلى 5» أو «خلّيها آجل»
+- «جهزها فاتورة حرة» أو «بتسعيرة الشراء»
+دون أن تطلب من المستخدم إعادة كتابة الأصناف السابقة!
+
+الأوامر التنفيذية المدعومة في الحقل "action":
 1) تجهيز أو إنشاء فاتورة كاشير:
-   { "type": "CREATE_CASHIER_INVOICE", "customerName": "اسم العميل أو عميل نقدي", "paymentType": "cash" أو "credit", "items": [{ "name": "اسم الصنف", "unit": "حبة/كرتون/...", "qty": 1, "unitPrice": 0 }] }
-   (اجعل unitPrice صفراً إذا لم يحدده المستخدم، وسيقوم النظام بسحبه تلقائياً من ذاكرة الأسعار.)
+   {
+     "type": "CREATE_CASHIER_INVOICE",
+     "customerName": "اسم العميل أو عميل نقدي",
+     "paymentType": "cash" أو "credit",
+     "priceMode": "sale" أو "purchase" أو "free",
+     "items": [{ "name": "اسم الصنف", "unit": "حبة/كرتون/...", "qty": 1, "unitPrice": 0 }]
+   }
+   قواعد مرنة إلزامية لـ CREATE_CASHIER_INVOICE:
+   - يُمنع منعاً باتاً رفض تجهيز الفاتورة لمجرد وجود أصناف غير موجودة في قاعدة البيانات!
+   - "priceMode": اجعله "sale" افتراضياً (يسحب سعر البيع)، أو "purchase" إذا طلب المستخدم «بتسعيرة الشراء / بسعر الشراء / بالتكلفة»، أو "free" إذا طلب «فاتورة حرة».
+   - الأصناف المطابقة في قاعدة البيانات: يُترك unitPrice صفراً (أو القيمة التي طلبها المستخدم إن ذكر سعراً) ليملأه النظام بدقة حسب priceMode.
+   - الأصناف غير المسجلة في قاعدة البيانات أو في الفاتورة الحرة: أدرجها في items كما ذكرها المستخدم بالضبط (الاسم والكمية والوحدة) مع "unitPrice": 0، وأضف ملاحظة لطيفة في "reply" أن الأصناف التي سعرها 0 جاهزة لتعديل سعرها يدوياً في الكاشير.
 
 2) تعديل سعر بيع صنف:
    { "type": "UPDATE_ITEM_PRICE", "itemName": "اسم الصنف", "unit": "الوحدة إن ذُكرت", "newPrice": 500 }
@@ -1010,12 +1086,12 @@ export async function askSmartAssistant({ question, settings = {} }) {
 قواعد صارمة:
 - إذا كان السؤال مجرد استفسار (مثل: كم سعر السكر؟ كم مبيعات اليوم؟) اجعل "action": null.
 - اعتمد حصرياً على الأرقام الحقيقية في بيانات المتجر (JSON) ولا تخترع أي رقم أو سعر أو رصيد.
-- قل في "reply" عند وجود action جملة قصيرة توضح أنك جهّزت بطاقة المعاينة للتأكيد قبل التنفيذ.
 - لا ترجع أي نص خارج كائن JSON.`;
 
   const res = await runGeminiJsonPrompt({
     prompt,
-    rawText: `بيانات المتجر الدقيقة من IndexedDB:\n${JSON.stringify(contextPayload)}\n\nطلب المستخدم:\n${q}`,
+    rawText: `بيانات المتجر الدقيقة من IndexedDB:\n${JSON.stringify(contextPayload)}\n\nطلب المستخدم الحالي:\n${q}`,
+    history,
     settings: { ...settings, aiMode: 'direct' },
   });
 
@@ -1032,7 +1108,7 @@ export async function askSmartAssistant({ question, settings = {} }) {
   }
 
   const payload = res.data && typeof res.data === 'object' ? res.data : {};
-  const reply =
+  let reply =
     typeof payload.reply === 'string' && payload.reply.trim()
       ? payload.reply.trim()
       : typeof payload.answer === 'string' && payload.answer.trim()
@@ -1042,6 +1118,17 @@ export async function askSmartAssistant({ question, settings = {} }) {
           : 'تمت معالجة طلبك.';
 
   const actionPreview = payload.action ? resolveAgentAction(payload.action, settings) : null;
+
+  // Add a friendly note if any invoice items have price 0 and Gemini didn't mention it
+  if (
+    actionPreview?.kind === 'preview' &&
+    actionPreview.type === 'CREATE_CASHIER_INVOICE' &&
+    actionPreview.missingPricesCount > 0 &&
+    !reply.includes('تعديل سعر') &&
+    !reply.includes('0')
+  ) {
+    reply += `\n\nملاحظة: الأصناف التي سعرها 0 (${actionPreview.missingPricesCount}) جاهزة لتعديل سعرها يدوياً في الكاشير.`;
+  }
 
   return {
     ok: true,

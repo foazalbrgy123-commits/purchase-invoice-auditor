@@ -855,6 +855,7 @@ export async function runGeminiJsonPrompt({
   rawText = '',
   imageBase64 = '',
   mimeType = 'image/jpeg',
+  history = [],
   settings = {},
   preferredModel = '',
 }) {
@@ -876,9 +877,22 @@ export async function runGeminiJsonPrompt({
     };
   }
 
-  const parts = [{ text: prompt }];
+  const normalizedHistory = Array.isArray(history)
+    ? history
+        .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+        .slice(-10)
+        .map((m) => ({
+          role: m.role === 'model' || m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.text.trim().slice(0, 2200) }],
+        }))
+    : [];
+
+  const useSystemInstruction = normalizedHistory.length > 0;
+  const parts = useSystemInstruction ? [] : [{ text: prompt }];
   if (rawText?.trim()) parts.push({ text: rawText.trim() });
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
+
+  const contents = [...normalizedHistory, { role: 'user', parts }];
 
   const queue = [];
   if (preferredModel) queue.push(preferredModel);
@@ -896,6 +910,17 @@ export async function runGeminiJsonPrompt({
     tried.add(model);
 
     const url = getGeminiUrl(model);
+    const reqBody = {
+      contents,
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
+    };
+    if (useSystemInstruction && prompt) {
+      reqBody.systemInstruction = { parts: [{ text: prompt }] };
+    }
+
     let res;
     try {
       res = await fetch(url, {
@@ -904,13 +929,7 @@ export async function runGeminiJsonPrompt({
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
         },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
+        body: JSON.stringify(reqBody),
       });
     } catch (netErr) {
       return {

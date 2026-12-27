@@ -16,6 +16,7 @@ export const DEFAULT_ASSISTANT_AVATAR = '/icons/cooperation-logo.png';
 const AVATAR_KEY = 'pia_ai_avatar_dataurl';
 const FAB_POS_KEY = 'pia_ai_fab_pos';
 const DRAG_THRESHOLD_PX = 10;
+const MAX_HISTORY_MESSAGES = 10;
 
 let initialized = false;
 let fabBtn = null;
@@ -33,6 +34,19 @@ let isListening = false;
 let isBusy = false;
 let getSettingsFn = () => ({});
 let onOpenCashierDraftFn = null;
+let conversationHistory = [];
+
+function pushHistory(role, text) {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  conversationHistory.push({
+    role: role === 'model' || role === 'assistant' ? 'model' : 'user',
+    text: clean.slice(0, 1800),
+  });
+  if (conversationHistory.length > MAX_HISTORY_MESSAGES) {
+    conversationHistory = conversationHistory.slice(-MAX_HISTORY_MESSAGES);
+  }
+}
 
 export function getAssistantAvatarUrl() {
   try {
@@ -273,6 +287,8 @@ async function handleQuickAction(key, label) {
     text: res.text,
     canShare: true,
   });
+  pushHistory('user', label);
+  pushHistory('model', JSON.stringify({ reply: res.text, action: null }));
 }
 
 function fmt(val, cur = 'YER') {
@@ -356,7 +372,8 @@ function appendActionPreview(preview, overrides = {}) {
 
   if (preview.type === 'CREATE_CASHIER_INVOICE') {
     headIcon = 'receipt';
-    badgeHtml = `<span class="pia-ai-act-badge ${preview.paymentType === 'credit' ? 'credit' : ''}">${escapeHtml(preview.paymentLabel)}</span>`;
+    const modeCls = preview.priceMode === 'free' ? 'warn' : preview.priceMode === 'purchase' ? 'ok' : '';
+    badgeHtml = `<span style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;"><span class="pia-ai-act-badge ${modeCls}">${escapeHtml(preview.priceModeLabel || 'تسعيرة بيع')}</span><span class="pia-ai-act-badge ${preview.paymentType === 'credit' ? 'credit' : ''}">${escapeHtml(preview.paymentLabel)}</span></span>`;
     bodyHtml = `
       <div class="pia-ai-act-rows">
         <div class="pia-ai-act-row"><span class="lbl">العميل</span><span class="val">${escapeHtml(preview.customerName)}</span></div>
@@ -367,9 +384,9 @@ function appendActionPreview(preview, overrides = {}) {
           .map(
             (it) => `
           <div class="pia-ai-act-item">
-            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;"><strong>${escapeHtml(it.name)}</strong> × ${it.qty} ${escapeHtml(it.unit)}</span>
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;"><strong>${escapeHtml(it.name)}</strong> × ${it.qty} ${escapeHtml(it.unit)}${it.priceSource === 'purchase' ? ' <small style="color:#15803d;">(شراء)</small>' : ''}</span>
             <span class="num" style="white-space:nowrap;font-weight:700;color:${it.unitPrice > 0 ? 'var(--ink)' : '#b45309'};">
-              ${it.unitPrice > 0 ? escapeHtml(fmt(it.lineTotal, cur)) : 'سعر غير مسجل'}
+              ${it.unitPrice > 0 ? escapeHtml(fmt(it.lineTotal, cur)) : '0 (يدوي)'}
             </span>
           </div>`
           )
@@ -383,7 +400,7 @@ function appendActionPreview(preview, overrides = {}) {
       </div>
       ${
         preview.missingPricesCount > 0
-          ? `<div class="text-xs" style="color:#b45309;font-weight:700;">ملاحظة: يوجد ${preview.missingPricesCount} صنف بدون سعر بيع محفوظ — يمكنك تعديله بعد النقل للكاشير.</div>`
+          ? `<div class="text-xs" style="color:#b45309;font-weight:700;">ملاحظة: الأصناف التي سعرها 0 (${preview.missingPricesCount}) جاهزة لتعديل سعرها يدوياً في الكاشير.</div>`
           : ''
       }
     `;
@@ -499,6 +516,52 @@ function appendActionPreview(preview, overrides = {}) {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
+function serializeActionForHistory(preview) {
+  if (!preview) return null;
+  if (preview.kind === 'disambiguation' && preview.originalAction) {
+    return preview.originalAction;
+  }
+  if (preview.kind !== 'preview') return null;
+  if (preview.type === 'CREATE_CASHIER_INVOICE') {
+    return {
+      type: 'CREATE_CASHIER_INVOICE',
+      customerName: preview.customerName,
+      paymentType: preview.paymentType,
+      priceMode: preview.priceMode || 'sale',
+      items: preview.items.map((it) => ({
+        name: it.name,
+        unit: it.unit,
+        qty: it.qty,
+        unitPrice: it.unitPrice,
+      })),
+    };
+  }
+  if (preview.type === 'UPDATE_ITEM_PRICE') {
+    return {
+      type: 'UPDATE_ITEM_PRICE',
+      itemName: preview.itemName,
+      unit: preview.unit,
+      newPrice: preview.newPrice,
+    };
+  }
+  if (preview.type === 'OPEN_WHATSAPP_REMINDER') {
+    return {
+      type: 'OPEN_WHATSAPP_REMINDER',
+      customerName: preview.customerName,
+    };
+  }
+  if (preview.type === 'PRICE_COMPARISON') {
+    return {
+      type: 'PRICE_COMPARISON',
+      itemName: preview.itemName,
+      unit: preview.unit,
+      newPrice: preview.newPrice,
+      supplierName: preview.supplierName,
+    };
+  }
+  return null;
+}
+
 async function handleAsk(rawQuery) {
   const q = String(rawQuery ?? inputEl?.value ?? '').trim();
   if (!q || isBusy) return;
@@ -507,7 +570,11 @@ async function handleAsk(rawQuery) {
   const loader = appendLoadingBubble();
   setBusy(true);
   try {
-    const res = await askSmartAssistant({ question: q, settings: getSettingsFn() });
+    const res = await askSmartAssistant({
+      question: q,
+      history: conversationHistory.slice(-MAX_HISTORY_MESSAGES),
+      settings: getSettingsFn(),
+    });
     loader?.remove();
     appendMessage({
       role: 'assistant',
@@ -518,6 +585,18 @@ async function handleAsk(rawQuery) {
     });
     if (res.actionPreview) {
       appendActionPreview(res.actionPreview);
+    }
+    pushHistory('user', q);
+    if (res.ok) {
+      pushHistory(
+        'model',
+        JSON.stringify({
+          reply: res.text,
+          action: serializeActionForHistory(res.actionPreview),
+        })
+      );
+    } else if (res.text) {
+      pushHistory('model', JSON.stringify({ reply: res.text, action: null }));
     }
   } catch (err) {
     loader?.remove();
