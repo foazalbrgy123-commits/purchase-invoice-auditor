@@ -378,13 +378,25 @@ function appendLoadingBubble(onCancel = null) {
   if (welcome) welcome.remove();
   const el = document.createElement('div');
   el.className = 'pia-ai-msg assistant loading';
-  el.innerHTML = `<span class="spinner"></span><span>جاري البحث السريع...</span><button type="button" class="pia-ai-cancel-btn" data-ai-cancel>إلغاء</button>`;
+  el.innerHTML = `<span class="spinner"></span><span class="pia-ai-load-text">جاري الفهم والمعالجة...</span><button type="button" class="pia-ai-cancel-btn" data-ai-cancel>إلغاء</button>`;
+  const textEl = el.querySelector('.pia-ai-load-text');
   el.querySelector('[data-ai-cancel]')?.addEventListener('click', () => {
-    onCancel?.();
+    if (typeof onCancel === 'function') onCancel();
   });
   messagesEl.appendChild(el);
   messagesEl.scrollTop = messagesEl.scrollHeight;
-  return el;
+  return {
+    el,
+    setStatus(msg) {
+      if (textEl && typeof msg === 'string' && msg.trim()) {
+        textEl.textContent = msg.trim();
+        if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+      }
+    },
+    remove() {
+      el.remove();
+    },
+  };
 }
 
 function setBusy(val) {
@@ -698,14 +710,19 @@ async function handleAsk(rawQuery) {
   });
   setBusy(true);
   try {
+    const settings = typeof getSettingsFn === 'function' ? getSettingsFn() : {};
     const res = await askSmartAssistant({
       question: q,
       history: conversationHistory.slice(-MAX_HISTORY_MESSAGES),
-      settings: getSettingsFn(),
+      settings,
       signal: abortController.signal,
-      onStatus: (msg) => loader?.setStatus(msg),
+      onStatus: (msg) => {
+        if (typeof loader?.setStatus === 'function') {
+          loader.setStatus(msg);
+        }
+      },
     });
-    loader?.remove();
+    if (typeof loader?.remove === 'function') loader.remove();
 
     if (!res.aborted) {
       if (res.offline || (res.localEngine && !navigator.onLine)) {
@@ -740,7 +757,7 @@ async function handleAsk(rawQuery) {
       }
     }
   } catch (err) {
-    loader?.remove();
+    if (typeof loader?.remove === 'function') loader.remove();
     appendMessage({
       role: 'assistant',
       title: abortController.signal.aborted ? 'تم الإلغاء' : 'حدث خطأ',
@@ -1191,8 +1208,8 @@ export function initAssistantOverlay({
   getSettings = () => ({}),
   onOpenCashierDraft = null,
 } = {}) {
-  getSettingsFn = getSettings;
-  onOpenCashierDraftFn = onOpenCashierDraft;
+  getSettingsFn = typeof getSettings === 'function' ? getSettings : () => ({});
+  onOpenCashierDraftFn = typeof onOpenCashierDraft === 'function' ? onOpenCashierDraft : null;
   if (initialized || typeof document === 'undefined') return;
   initialized = true;
 

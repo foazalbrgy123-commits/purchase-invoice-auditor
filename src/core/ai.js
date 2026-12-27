@@ -1506,7 +1506,16 @@ export async function runGeminiAgentWithTools({
           };
         }
 
-        const data = await res.json();
+        let data;
+        try {
+          data = await res.json();
+        } catch (jsonErr) {
+          return {
+            ok: false,
+            model: activeModel,
+            error: `استجابة غير صالحة من النموذج (${activeModel}): ${jsonErr?.message || 'JSON parse error'}`,
+          };
+        }
         const candidateContent = data?.candidates?.[0]?.content;
         const parts = Array.isArray(candidateContent?.parts) ? candidateContent.parts : [];
         const functionCalls = parts
@@ -1516,7 +1525,13 @@ export async function runGeminiAgentWithTools({
         if (functionCalls.length > 0 && allowToolsThisRound) {
           toolStepsTaken += 1;
           toolsUsedCount += functionCalls.length;
-          onStatus?.('جاري البحث في البيانات...');
+          if (typeof onStatus === 'function') {
+            try {
+              onStatus('جاري البحث في البيانات...');
+            } catch {
+              // ignore status callback errors so chat flow never crashes
+            }
+          }
 
           // Preserve exact model turn (including thoughtSignature if returned by Gemini 3.x)
           conversation.push({
@@ -1528,7 +1543,13 @@ export async function runGeminiAgentWithTools({
           for (const call of functionCalls) {
             let toolOutput;
             try {
-              toolOutput = await executeTool(call.name, call.args || {});
+              const safeToolArgs =
+                call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
+              if (typeof executeTool === 'function') {
+                toolOutput = await executeTool(call.name, safeToolArgs);
+              } else {
+                toolOutput = { ok: false, error: 'أداة غير معرفة' };
+              }
             } catch (toolErr) {
               toolOutput = { ok: false, error: toolErr?.message || 'تعذر تنفيذ الأداة المحلية.' };
             }

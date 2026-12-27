@@ -874,7 +874,9 @@ export async function executeConfirmedAction(preview, { onOpenCashierDraft } = {
         ...(it.freeEntry ? { freeEntry: true } : {}),
       })),
     };
-    onOpenCashierDraft?.(draftPayload);
+    if (typeof onOpenCashierDraft === 'function') {
+      onOpenCashierDraft(draftPayload);
+    }
     return {
       ok: true,
       message: preview.freeEntryMode
@@ -3309,20 +3311,45 @@ async function runLocalFallbackFlow(q, snap, settings, { forceOfflineBadge = fal
  * - When online with API key: sends directly to Gemini + last 15 messages + 6 IndexedDB tools (NO local Regex interception!).
  * - Falls back seamlessly to the local offline engine ONLY when offline, aiMode='local', missing API key, or Gemini fails.
  */
-export async function askSmartAssistant({ question, history = [], settings = {}, signal = null, onStatus = null }) {
+export async function askSmartAssistant(options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const {
+    question,
+    history = [],
+    settings = {},
+    signal = null,
+    onStatus = null,
+    setStatus = null,
+  } = safeOpts;
+  const safeSettings = settings && typeof settings === 'object' ? settings : {};
   const q = String(question || '').trim();
   if (!q) {
     return { ok: false, text: 'اكتب سؤالك أو أمرك أولاً، مثل: «فاتورة بقالة الأمل: 2 كرتون ماء».' };
   }
 
-  const snap = buildStoreSnapshot(settings);
+  const notifyStatus = (msg) => {
+    const fn =
+      typeof onStatus === 'function'
+        ? onStatus
+        : typeof setStatus === 'function'
+          ? setStatus
+          : null;
+    if (!fn) return;
+    try {
+      fn(msg);
+    } catch {
+      // ignore status callback errors so chat flow never crashes
+    }
+  };
+
+  const snap = buildStoreSnapshot(safeSettings);
   const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
-  const apiKey = String(settings.geminiApiKey || '').trim();
-  const isLocalMode = settings.aiMode === 'local';
+  const apiKey = String(safeSettings.geminiApiKey || '').trim();
+  const isLocalMode = safeSettings.aiMode === 'local';
 
   // Offline / local mode / missing key -> local fallback engine directly
   if (isOfflineNow || isLocalMode || apiKey.length <= 10) {
-    return runLocalFallbackFlow(q, snap, settings, {
+    return runLocalFallbackFlow(q, snap, safeSettings, {
       forceOfflineBadge: isOfflineNow,
     });
   }
@@ -3336,13 +3363,22 @@ export async function askSmartAssistant({ question, history = [], settings = {},
     history: prunedHistory,
     userMessage: q,
     tools: GEMINI_TOOL_DECLARATIONS,
-    executeTool: (toolName, toolArgs) => executeAssistantTool(toolName, toolArgs, settings, turnState),
-    settings: { ...settings, aiMode: 'direct', aiModelPreference: 'flash' },
+    executeTool: async (toolName, toolArgs) => {
+      try {
+        return await executeAssistantTool(toolName, toolArgs, safeSettings, turnState);
+      } catch (toolErr) {
+        return {
+          ok: false,
+          error: toolErr?.message || 'حدث خطأ أثناء قراءة البيانات المحلية.',
+        };
+      }
+    },
+    settings: { ...safeSettings, aiMode: 'direct', aiModelPreference: 'flash' },
     fastChat: true,
     timeoutMs: 25000,
     maxAttempts: 2,
     maxToolSteps: 2,
-    onStatus,
+    onStatus: notifyStatus,
     signal,
   });
 
@@ -3356,7 +3392,7 @@ export async function askSmartAssistant({ question, history = [], settings = {},
       };
     }
     // Seamless fallback to local offline engine when Gemini is unreachable / times out / errors
-    return runLocalFallbackFlow(q, snap, settings, {
+    return runLocalFallbackFlow(q, snap, safeSettings, {
       forceOfflineBadge: true,
       fallbackReason: res.error || 'تعذر الاتصال',
     });
