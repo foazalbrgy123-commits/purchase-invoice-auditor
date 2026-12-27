@@ -1,13 +1,19 @@
 // Pure Overlay: Draggable Floating Smart Assistant Avatar (56x56) + Bottom Sheet Q&A Modal
 // Zero changes to existing screens, AppBar, bottom navigation, Bluetooth engine, or IndexedDB schema.
 import { icon } from '../core/icons.js';
-import { askSmartAssistant, runQuickStoreQuery } from '../core/smartAssistant.js';
-import { escapeHtml } from '../core/utils.js';
+import {
+  askSmartAssistant,
+  executeConfirmedAction,
+  resolveAgentAction,
+  runQuickStoreQuery,
+} from '../core/smartAssistant.js';
+import { escapeHtml, formatMoneyPlain } from '../core/utils.js';
 import { showToast } from './modals.js';
 
 export const DEFAULT_ASSISTANT_AVATAR = '/icons/cooperation-logo.png';
 const AVATAR_KEY = 'pia_ai_avatar_dataurl';
 const FAB_POS_KEY = 'pia_ai_fab_pos';
+const DRAG_THRESHOLD_PX = 10;
 
 let initialized = false;
 let fabBtn = null;
@@ -24,6 +30,7 @@ let recognition = null;
 let isListening = false;
 let isBusy = false;
 let getSettingsFn = () => ({});
+let onOpenCashierDraftFn = null;
 
 export function getAssistantAvatarUrl() {
   try {
@@ -266,6 +273,230 @@ async function handleQuickAction(key, label) {
   });
 }
 
+function fmt(val, cur = 'YER') {
+  return formatMoneyPlain(Number(val) || 0, cur);
+}
+
+function appendActionPreview(preview, overrides = {}) {
+  if (!messagesEl || !preview) return;
+
+  // Info-only error (e.g. customer has no credit invoices)
+  if (preview.kind === 'info_error') {
+    appendMessage({
+      role: 'assistant',
+      title: preview.title || 'معلومة',
+      text: preview.text,
+      isError: true,
+    });
+    return;
+  }
+
+  // Disambiguation card — never guess between similar items/customers!
+  if (preview.kind === 'disambiguation') {
+    const card = document.createElement('div');
+    card.className = 'pia-ai-action-card';
+    card.innerHTML = `
+      <div class="pia-ai-act-head">
+        <span class="pia-ai-act-title">${icon('search')}<span>تحديد مطلوب</span></span>
+        <span class="pia-ai-act-badge warn">${preview.candidates.length} خيارات</span>
+      </div>
+      <div class="pia-ai-msg-body">${escapeHtml(preview.prompt)}</div>
+      <div class="pia-ai-disambig">
+        ${preview.candidates
+          .map(
+            (c) => `
+          <button type="button" class="pia-ai-choice-btn" data-choice-key="${escapeHtml(c.key)}">
+            <span>${escapeHtml(c.label)}</span>
+            ${c.hint ? `<span class="hint">${escapeHtml(c.hint)}</span>` : ''}
+          </button>`
+          )
+          .join('')}
+      </div>
+      <div class="pia-ai-act-btns">
+        <button type="button" class="pia-ai-cancel-btn" data-act-cancel style="flex:1;">❌ إلغاء</button>
+      </div>
+    `;
+
+    card.querySelectorAll('[data-choice-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.choiceKey;
+        const nextOverrides = { ...overrides };
+        if (preview.entityType === 'invoice_item') {
+          nextOverrides.itemOverrides = {
+            ...(overrides.itemOverrides || {}),
+            [preview.itemIndex]: key,
+          };
+        } else if (preview.entityType === 'price_item' || preview.entityType === 'compare_item') {
+          nextOverrides.itemKey = key;
+        } else if (preview.entityType === 'credit_customer') {
+          nextOverrides.customerKey = key;
+        }
+        card.remove();
+        const nextPreview = resolveAgentAction(preview.originalAction, getSettingsFn(), nextOverrides);
+        if (nextPreview) appendActionPreview(nextPreview, nextOverrides);
+      });
+    });
+    card.querySelector('[data-act-cancel]')?.addEventListener('click', () => {
+      card.classList.add('cancelled');
+      card.innerHTML = `<div class="pia-ai-act-status cancelled">تم الإلغاء</div>`;
+    });
+
+    messagesEl.appendChild(card);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    return;
+  }
+
+  // Executable Action Preview Card (requires explicit confirmation!)
+  const cur = preview.currency || 'YER';
+  let headIcon = 'zap';
+  let badgeHtml = '';
+  let bodyHtml = '';
+
+  if (preview.type === 'CREATE_CASHIER_INVOICE') {
+    headIcon = 'receipt';
+    badgeHtml = `<span class="pia-ai-act-badge ${preview.paymentType === 'credit' ? 'credit' : ''}">${escapeHtml(preview.paymentLabel)}</span>`;
+    bodyHtml = `
+      <div class="pia-ai-act-rows">
+        <div class="pia-ai-act-row"><span class="lbl">العميل</span><span class="val">${escapeHtml(preview.customerName)}</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">عدد الأصناف / الكمية</span><span class="val num">${preview.items.length} / ${preview.totalQty}</span></div>
+      </div>
+      <div class="pia-ai-act-items">
+        ${preview.items
+          .map(
+            (it) => `
+          <div class="pia-ai-act-item">
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;"><strong>${escapeHtml(it.name)}</strong> × ${it.qty} ${escapeHtml(it.unit)}</span>
+            <span class="num" style="white-space:nowrap;font-weight:700;color:${it.unitPrice > 0 ? 'var(--ink)' : '#b45309'};">
+              ${it.unitPrice > 0 ? escapeHtml(fmt(it.lineTotal, cur)) : 'سعر غير مسجل'}
+            </span>
+          </div>`
+          )
+          .join('')}
+      </div>
+      <div class="pia-ai-act-rows">
+        <div class="pia-ai-act-row">
+          <span class="lbl">الإجمالي المحسوب</span>
+          <span class="val new num">${escapeHtml(fmt(preview.total, cur))}</span>
+        </div>
+      </div>
+      ${
+        preview.missingPricesCount > 0
+          ? `<div class="text-xs" style="color:#b45309;font-weight:700;">ملاحظة: يوجد ${preview.missingPricesCount} صنف بدون سعر بيع محفوظ — يمكنك تعديله بعد النقل للكاشير.</div>`
+          : ''
+      }
+    `;
+  } else if (preview.type === 'UPDATE_ITEM_PRICE') {
+    headIcon = 'edit';
+    badgeHtml = `<span class="pia-ai-act-badge warn">${escapeHtml(preview.unit)}</span>`;
+    const diffCls = preview.diff > 0 ? 'up' : preview.diff < 0 ? 'down' : '';
+    const diffTxt =
+      preview.diff !== null
+        ? `${preview.diff > 0 ? '+' : ''}${fmt(preview.diff, cur)}${preview.pct !== null ? ` (${preview.diff > 0 ? '+' : ''}${preview.pct}%)` : ''}`
+        : 'سعر جديد لأول مرة';
+    bodyHtml = `
+      <div class="pia-ai-act-rows">
+        <div class="pia-ai-act-row"><span class="lbl">الصنف</span><span class="val">${escapeHtml(preview.itemName)}</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">السعر القديم</span><span class="val old num">${preview.oldPrice !== null ? escapeHtml(fmt(preview.oldPrice, cur)) : 'غير مسجل'}</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">السعر الجديد</span><span class="val new num">${escapeHtml(fmt(preview.newPrice, cur))}</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">الفرق</span><span class="val ${diffCls} num">${escapeHtml(diffTxt)}</span></div>
+        ${
+          preview.lastPurchasePrice
+            ? `<div class="pia-ai-act-row"><span class="lbl">آخر سعر شراء (مرجع)</span><span class="val num">${escapeHtml(fmt(preview.lastPurchasePrice, cur))}</span></div>`
+            : ''
+        }
+      </div>
+    `;
+  } else if (preview.type === 'OPEN_WHATSAPP_REMINDER') {
+    headIcon = 'whatsapp';
+    badgeHtml = `<span class="pia-ai-act-badge credit">رصيد حقيقي</span>`;
+    bodyHtml = `
+      <div class="pia-ai-act-rows">
+        <div class="pia-ai-act-row"><span class="lbl">العميل</span><span class="val">${escapeHtml(preview.customerName)}</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">الرصيد الآجل المستحق</span><span class="val up num">${escapeHtml(fmt(preview.realAmount, cur))}</span></div>
+      </div>
+      <div class="pia-ai-act-msgbox">${escapeHtml(preview.message)}</div>
+    `;
+  } else if (preview.type === 'PRICE_COMPARISON') {
+    headIcon = 'trendingUp';
+    const isUp = preview.diff > 0;
+    const isDown = preview.diff < 0;
+    badgeHtml = `<span class="pia-ai-act-badge ${isUp ? 'credit' : isDown ? 'ok' : ''}">${isUp ? 'أعلى من السابق' : isDown ? 'وفر أفضل' : 'مقارنة'}</span>`;
+    bodyHtml = `
+      <div class="pia-ai-act-rows">
+        <div class="pia-ai-act-row"><span class="lbl">الصنف</span><span class="val">${escapeHtml(preview.itemName)} (${escapeHtml(preview.unit)})</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">السعر الجديد (${escapeHtml(preview.supplierName)})</span><span class="val new num">${escapeHtml(fmt(preview.newPrice, cur))}</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">آخر شراء مسجل</span><span class="val num">${preview.oldPrice ? `${escapeHtml(fmt(preview.oldPrice, cur))}${preview.oldSupplier ? ` — ${escapeHtml(preview.oldSupplier)}` : ''}` : 'لا يوجد سجل سابق'}</span></div>
+        ${
+          preview.diff !== null
+            ? `<div class="pia-ai-act-row"><span class="lbl">الفرق</span><span class="val ${isUp ? 'up' : isDown ? 'down' : ''} num">${preview.diff > 0 ? '+' : ''}${escapeHtml(fmt(preview.diff, cur))} (${preview.diff > 0 ? '+' : ''}${preview.pct}%)</span></div>`
+            : ''
+        }
+        <div class="pia-ai-act-row"><span class="lbl">سعر البيع المقترح</span><span class="val new num">${escapeHtml(fmt(preview.suggestedSalePrice, cur))}</span></div>
+        <div class="pia-ai-act-row"><span class="lbl">هامش الربح المتوقع</span><span class="val down num">+${escapeHtml(fmt(preview.suggestedProfit, cur))} (${preview.suggestedMarginPct}%)</span></div>
+      </div>
+    `;
+  }
+
+  const card = document.createElement('div');
+  card.className = 'pia-ai-action-card';
+  card.innerHTML = `
+    <div class="pia-ai-act-head">
+      <span class="pia-ai-act-title">${icon(headIcon)}<span>${escapeHtml(preview.title)}</span></span>
+      ${badgeHtml}
+    </div>
+    ${bodyHtml}
+    <div class="pia-ai-act-btns">
+      <button type="button" class="pia-ai-confirm-btn" data-act-confirm>✅ ${escapeHtml(preview.confirmLabel || 'تأكيد التنفيذ')}</button>
+      <button type="button" class="pia-ai-cancel-btn" data-act-cancel>❌ إلغاء</button>
+    </div>
+    ${
+      preview.type === 'OPEN_WHATSAPP_REMINDER'
+        ? `<div class="pia-ai-msg-actions" style="margin-top:0;padding-top:6px;">
+            <button type="button" class="pia-ai-mini-act" data-act-copy>${icon('copy')} <span>نسخ الرسالة</span></button>
+          </div>`
+        : ''
+    }
+  `;
+
+  const confirmBtn = card.querySelector('[data-act-confirm]');
+  const cancelBtn = card.querySelector('[data-act-cancel]');
+  const btnsWrap = card.querySelector('.pia-ai-act-btns');
+
+  card.querySelector('[data-act-copy]')?.addEventListener('click', () => copyText(preview.message));
+
+  confirmBtn?.addEventListener('click', async () => {
+    confirmBtn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      const execRes = await executeConfirmedAction(preview, {
+        onOpenCashierDraft(draftPatch) {
+          onOpenCashierDraftFn?.(draftPatch);
+          closeSheet();
+        },
+      });
+      card.classList.add('executed');
+      if (btnsWrap) {
+        btnsWrap.outerHTML = `<div class="pia-ai-act-status done">✅ ${escapeHtml(execRes.message || 'تم التنفيذ بنجاح')}</div>`;
+      }
+      showToast(execRes.message || 'تم التنفيذ بنجاح', 'ok', 3200);
+    } catch (err) {
+      confirmBtn.disabled = false;
+      cancelBtn.disabled = false;
+      showToast(err?.message || 'تعذر تنفيذ العملية', 'danger', 3400);
+    }
+  });
+
+  cancelBtn?.addEventListener('click', () => {
+    card.classList.add('cancelled');
+    if (btnsWrap) {
+      btnsWrap.outerHTML = `<div class="pia-ai-act-status cancelled">❌ تم إلغاء العملية</div>`;
+    }
+  });
+
+  messagesEl.appendChild(card);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
 async function handleAsk(rawQuery) {
   const q = String(rawQuery ?? inputEl?.value ?? '').trim();
   if (!q || isBusy) return;
@@ -280,9 +511,12 @@ async function handleAsk(rawQuery) {
       role: 'assistant',
       title: res.title || (res.ok ? 'إجابة المساعد الذكي' : 'تنبيه'),
       text: res.text,
-      canShare: Boolean(res.text),
+      canShare: Boolean(res.text) && !res.actionPreview,
       isError: !res.ok && !res.offline,
     });
+    if (res.actionPreview) {
+      appendActionPreview(res.actionPreview);
+    }
   } catch (err) {
     loader?.remove();
     appendMessage({
@@ -387,9 +621,11 @@ function bindDragAndTap() {
   let originLeft = 0;
   let originTop = 0;
   let dragged = false;
+  let lastTapOpenAt = 0;
 
   fabBtn.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.stopPropagation();
     pointerId = e.pointerId;
     startX = e.clientX;
     startY = e.clientY;
@@ -410,7 +646,7 @@ function bindDragAndTap() {
     if (e.pointerId !== pointerId) return;
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
-    if (!dragged && Math.hypot(dx, dy) >= 8) {
+    if (!dragged && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
       dragged = true;
     }
     if (!dragged) return;
@@ -422,31 +658,68 @@ function bindDragAndTap() {
     fabBtn.style.top = `${Math.round(nextTop)}px`;
   });
 
-  const finishPointer = (e) => {
-    if (e.pointerId !== pointerId) return;
-    pointerId = null;
-    fabBtn.classList.remove('dragging');
-    if (dragged) {
-      const rect = fabBtn.getBoundingClientRect();
-      const vw = window.innerWidth || 390;
-      const vh = window.innerHeight || 844;
-      const centerX = rect.left + rect.width / 2;
-      const side = centerX >= vw / 2 ? 'right' : 'left';
-      const yRatio = Math.max(0.08, Math.min(0.88, rect.top / vh));
-      const pos = { side, yRatio };
-      saveFabPosition(pos);
-      applyFabPosition(pos, true);
-    } else {
-      openSheet();
+  const snapCurrentPosition = () => {
+    const rect = fabBtn.getBoundingClientRect();
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 844;
+    const centerX = rect.left + rect.width / 2;
+    const side = centerX >= vw / 2 ? 'right' : 'left';
+    const yRatio = Math.max(0.08, Math.min(0.88, rect.top / vh));
+    const pos = { side, yRatio };
+    saveFabPosition(pos);
+    applyFabPosition(pos, true);
+  };
+
+  const releaseCaptureSafe = (id) => {
+    if (id === null) return;
+    try {
+      if (fabBtn.hasPointerCapture?.(id)) {
+        fabBtn.releasePointerCapture(id);
+      }
+    } catch {
+      // ignore
     }
   };
 
-  fabBtn.addEventListener('pointerup', finishPointer);
-  fabBtn.addEventListener('pointercancel', finishPointer);
+  fabBtn.addEventListener('pointerup', (e) => {
+    if (e.pointerId !== pointerId) return;
+    const activeId = pointerId;
+    pointerId = null;
+    releaseCaptureSafe(activeId);
+    fabBtn.classList.remove('dragging');
+    const totalMoved = Math.hypot(e.clientX - startX, e.clientY - startY);
+    if (dragged || totalMoved >= DRAG_THRESHOLD_PX) {
+      snapCurrentPosition();
+    } else {
+      lastTapOpenAt = Date.now();
+      openSheet();
+    }
+  });
+
+  fabBtn.addEventListener('pointercancel', (e) => {
+    if (e.pointerId !== pointerId) return;
+    const activeId = pointerId;
+    pointerId = null;
+    releaseCaptureSafe(activeId);
+    fabBtn.classList.remove('dragging');
+    if (dragged) {
+      snapCurrentPosition();
+    }
+  });
+
+  // Fallback for accessibility / keyboard activation (Enter/Space on focused button)
+  fabBtn.addEventListener('click', () => {
+    if (Date.now() - lastTapOpenAt < 350 || dragged) return;
+    openSheet();
+  });
 }
 
-export function initAssistantOverlay({ getSettings = () => ({}) } = {}) {
+export function initAssistantOverlay({
+  getSettings = () => ({}),
+  onOpenCashierDraft = null,
+} = {}) {
   getSettingsFn = getSettings;
+  onOpenCashierDraftFn = onOpenCashierDraft;
   if (initialized || typeof document === 'undefined') return;
   initialized = true;
 
@@ -499,10 +772,10 @@ export function initAssistantOverlay({ getSettings = () => ({}) } = {}) {
       <div class="pia-ai-head-info">
         <img id="pia-ai-sheet-avatar" class="pia-ai-sheet-avatar" src="${escapeHtml(getAssistantAvatarUrl())}" alt="المساعد" />
         <div>
-          <div class="pia-ai-sheet-title">المساعد والبحث الذكي</div>
+          <div class="pia-ai-sheet-title">المساعد التنفيذي الذكي</div>
           <div class="pia-ai-sheet-sub">
             <span id="pia-ai-net-pill" class="pia-ai-net-pill online">متصل</span>
-            <span>إجابات دقيقة من السجل المحلي</span>
+            <span>بحث دقيق + تنفيذ بتأكيدك فقط</span>
           </div>
         </div>
       </div>
@@ -520,11 +793,11 @@ export function initAssistantOverlay({ getSettings = () => ({}) } = {}) {
 
     <div class="pia-ai-messages" id="pia-ai-messages">
       <div class="pia-ai-welcome">
-        اسأل مباشرة عن بيانات متجرك، مثل:<br />
-        • «كم سعر الصنف الفلاني؟»<br />
-        • «من أي مورد اشترينا السكر آخر مرة؟»<br />
-        • «كم مبيعات اليوم؟»<br />
-        • «كم إجمالي الآجل على العميل فلان؟»
+        اسأل أو اطلب تنفيذ عملية مباشرة (مع بطاقة تأكيد قبل أي تعديل):<br />
+        • «جهز فاتورة آجل لبقالة الأمل: 2 كرتون ماء»<br />
+        • «عدّل سعر بيع زيت الجبل إلى 4,500»<br />
+        • «جهز تذكير واتساب لعميل آجل»<br />
+        • «قارن سعر سكر 10 كيلو بـ 13,500»
       </div>
     </div>
 
@@ -537,7 +810,7 @@ export function initAssistantOverlay({ getSettings = () => ({}) } = {}) {
         id="pia-ai-input"
         class="pia-ai-input"
         dir="rtl"
-        placeholder="اسأل عن سعر، مورد، مبيعات..."
+        placeholder="اسأل أو اطلب: جهز فاتورة / عدّل سعر..."
         enterkeyhint="send"
         autocomplete="off"
       />

@@ -922,7 +922,22 @@ async function bootstrap() {
 
   initCashierKeyboardWatcher();
   initKeyboardNavBar();
-  initAssistantOverlay({ getSettings: () => settings });
+  initAssistantOverlay({
+    getSettings: () => settings,
+    onOpenCashierDraft(draftPatch) {
+      saleDraft = {
+        ...createEmptySaleDraft(settings),
+        ...draftPatch,
+        items:
+          Array.isArray(draftPatch?.items) && draftPatch.items.length
+            ? draftPatch.items
+            : [{ name: '', unit: 'حبة', qty: 1, unitPrice: '' }],
+      };
+      currentTab = 'cashier';
+      cashierSubTab = 'new';
+      render();
+    },
+  });
   subscribe(() => updateHeaderAlertBadges());
 
   // Render Quick Cashier IMMEDIATELY (before background stats / full archive / secondary fonts)

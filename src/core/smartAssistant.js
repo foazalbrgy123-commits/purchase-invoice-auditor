@@ -1,20 +1,26 @@
-// Floating Smart Assistant & Local Store Search Engine
-// Strictly computes exact numbers from IndexedDB caches before querying Gemini API.
-// Quick actions work 100% locally even offline; free-form AI answers require internet + Gemini API key.
+// Actionable Smart AI Agent & Local Store Search Engine (v1.4.0)
+// Strict JSON protocol: { reply: string, action: null | ActionPayload }
+// Accounting safety rule: NEVER mutates IndexedDB without explicit user confirmation card.
+// Pre-computes exact totals & performs smart Arabic matching/disambiguation before any action.
 import { runGeminiJsonPrompt } from './ai.js';
 import { buildItemCatalog } from './auditor.js';
 import {
   getAllSalePricesSync,
+  getCustomItemsSync,
   getCustomSuppliers,
   getInvoicesSync,
+  getSalePriceSync,
   getSalesByDateSync,
   getSalesSync,
+  saveSalePrice,
 } from './db.js';
 import { buildSupplierGroups, getUnresolvedAlerts } from './suppliers.js';
 import {
+  arabicSimilarity,
   formatDateArabic,
   formatMoneyPlain,
   normalizeArabic,
+  normalizeUnit,
   roundMoney,
   todayISO,
   toNumber,
@@ -22,6 +28,10 @@ import {
 
 function numStr(val, cur = 'YER') {
   return formatMoneyPlain(roundMoney(Number(val) || 0, 2), cur);
+}
+
+function numOnly(val, cur = 'YER') {
+  return formatMoneyPlain(roundMoney(Number(val) || 0, 2), cur).replace(/\s+\S+$/, '');
 }
 
 function extractKeywords(question) {
@@ -34,6 +44,8 @@ function extractKeywords(question) {
     'كان', 'بكم', 'وبكم', 'حساب', 'رصيد', 'زياده', 'زيادة', 'زيادات', 'اسعار', 'أسعار',
     'الاسعار', 'الأسعار', 'ارتفع', 'ارتفاع', 'ارخص', 'أرخص', 'اغلى', 'أغلى', 'المتبقي',
     'فلان', 'لنا', 'علينا', 'له', 'عليه', 'كل', 'الكل', 'جميع', 'كمية', 'كميه',
+    'جهز', 'سجل', 'اعمل', 'عدل', 'غير', 'خلي', 'خليه', 'ارسل', 'ابعت', 'تذكير', 'واتساب',
+    'قارن', 'مقارنه', 'مقارنة', 'نقدي', 'نقد', 'كاش', 'جديد', 'جديده',
   ]);
 
   const cleaned = normalizeArabic(question || '')
@@ -58,6 +70,7 @@ export function buildStoreSnapshot(settings = {}) {
   const invoices = getInvoicesSync() || [];
   const sales = getSalesSync() || [];
   const salePrices = getAllSalePricesSync() || [];
+  const customItems = getCustomItemsSync() || [];
   const customSuppliers = getCustomSuppliers() || [];
   const catalog = buildItemCatalog(invoices);
   const supplierGroups = buildSupplierGroups(invoices, customSuppliers, cur);
@@ -97,6 +110,7 @@ export function buildStoreSnapshot(settings = {}) {
       const key = normalizeArabic(custName);
       const existing = creditByCustomer.get(key) || {
         customerName: custName,
+        normName: key,
         creditInvoicesCount: 0,
         creditSalesTotal: 0,
         latestPreviousBalance: 0,
@@ -126,6 +140,55 @@ export function buildStoreSnapshot(settings = {}) {
   const creditCustomers = Array.from(creditByCustomer.values()).sort(
     (a, b) => Math.max(b.creditSalesTotal, b.latestBalanceDue) - Math.max(a.creditSalesTotal, a.latestBalanceDue)
   );
+
+  // Unified known items index (purchase catalog + salePrices + customItems)
+  const itemIndexMap = new Map();
+  const upsertKnownItem = (name, unit, patch = {}) => {
+    const cleanName = String(name || '').trim();
+    const cleanUnit = String(unit || 'حبة').trim() || 'حبة';
+    const normName = normalizeArabic(cleanName);
+    if (!normName) return;
+    const normUnit = normalizeUnit(cleanUnit);
+    const key = `${normName}__${normUnit}`;
+    const prev = itemIndexMap.get(key) || {
+      key,
+      name: cleanName,
+      normName,
+      unit: cleanUnit,
+      canonicalUnit: normUnit,
+      lastSalePrice: null,
+      lastPurchasePrice: null,
+      lastSupplierName: '',
+      lastPurchaseDate: '',
+      lastInvoiceNumber: '',
+      currency: cur,
+    };
+    itemIndexMap.set(key, {
+      ...prev,
+      ...Object.fromEntries(
+        Object.entries(patch).filter(([, v]) => v !== null && v !== undefined && v !== '')
+      ),
+    });
+  };
+
+  for (const entry of catalog) {
+    upsertKnownItem(entry.name, entry.unit, {
+      lastPurchasePrice: entry.unitPrice > 0 ? entry.unitPrice : null,
+      lastSupplierName: entry.supplierName || '',
+      lastPurchaseDate: entry.date || '',
+      lastInvoiceNumber: entry.invoiceNumber || '',
+      currency: entry.currency || cur,
+    });
+  }
+  for (const sp of salePrices) {
+    upsertKnownItem(sp.name, sp.unit, {
+      lastSalePrice: sp.price > 0 ? sp.price : null,
+    });
+  }
+  for (const ci of customItems) {
+    upsertKnownItem(ci.name, ci.defaultUnit || 'حبة');
+  }
+  const knownItems = Array.from(itemIndexMap.values());
 
   // Latest purchase invoices
   const recentPurchaseInvoices = [...invoices]
@@ -168,6 +231,7 @@ export function buildStoreSnapshot(settings = {}) {
   return {
     currency: cur,
     today,
+    storeName: settings.storeName || 'تموينات التعاون',
     purchaseCount: invoices.length,
     salesCount: sales.length,
     todaySalesSummary: {
@@ -213,9 +277,468 @@ export function buildStoreSnapshot(settings = {}) {
     })),
     recentPurchaseInvoices,
     recentSales,
+    invoices,
     catalog,
     salePrices,
+    knownItems,
   };
+}
+
+/**
+ * Smart Arabic item matcher (ignores hamza variants, ة/ه, ى/ي, diacritics, spaces).
+ * Returns { status: 'exact'|'single'|'ambiguous'|'none', item, candidates }
+ */
+export function matchKnownItem(rawName, rawUnit, knownItems = []) {
+  const normQuery = normalizeArabic(rawName || '');
+  const normUnit = rawUnit ? normalizeUnit(rawUnit) : '';
+  if (!normQuery) return { status: 'none', item: null, candidates: [] };
+
+  // 1. Exact normalized name match
+  const exactName = knownItems.filter((it) => it.normName === normQuery);
+  if (exactName.length > 0) {
+    if (normUnit) {
+      const exactBoth = exactName.find((it) => it.canonicalUnit === normUnit);
+      if (exactBoth) return { status: 'exact', item: exactBoth, candidates: [exactBoth] };
+    }
+    if (exactName.length === 1) {
+      return { status: 'exact', item: exactName[0], candidates: exactName };
+    }
+    return { status: 'ambiguous', item: null, candidates: exactName.slice(0, 5) };
+  }
+
+  // 2. Fuzzy / substring scoring
+  const scored = [];
+  for (const it of knownItems) {
+    const sim = arabicSimilarity(normQuery, it.normName);
+    const contains = it.normName.includes(normQuery) || normQuery.includes(it.normName);
+    let score = sim;
+    if (contains) score = Math.max(score, 0.72);
+    if (normUnit && it.canonicalUnit === normUnit && score >= 0.45) score += 0.08;
+    if (score >= 0.5) {
+      scored.push({ it, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+
+  if (scored.length === 0) return { status: 'none', item: null, candidates: [] };
+
+  // Group by distinct normalized name+unit
+  const top = scored.slice(0, 5).map((s) => s.it);
+  if (scored.length === 1 || (scored[0].score >= 0.88 && scored[0].score - scored[1].score >= 0.14)) {
+    return { status: 'single', item: scored[0].it, candidates: top };
+  }
+
+  // Multiple genuinely close matches -> ask user to disambiguate (never guess!)
+  const distinctNames = new Set(top.map((t) => `${t.normName}|${t.canonicalUnit}`));
+  if (distinctNames.size > 1 && scored[1].score >= 0.55) {
+    return { status: 'ambiguous', item: null, candidates: top };
+  }
+
+  return { status: 'single', item: scored[0].it, candidates: top };
+}
+
+/**
+ * Smart Arabic customer matcher for credit/debt reminders.
+ */
+export function matchCreditCustomer(rawName, creditCustomers = []) {
+  const normQuery = normalizeArabic(rawName || '');
+  if (!normQuery) {
+    if (creditCustomers.length === 1) return { status: 'single', customer: creditCustomers[0], candidates: creditCustomers };
+    if (creditCustomers.length > 1) return { status: 'ambiguous', customer: null, candidates: creditCustomers.slice(0, 5) };
+    return { status: 'none', customer: null, candidates: [] };
+  }
+
+  const exact = creditCustomers.find((c) => c.normName === normQuery);
+  if (exact) return { status: 'exact', customer: exact, candidates: [exact] };
+
+  const scored = [];
+  for (const c of creditCustomers) {
+    const sim = arabicSimilarity(normQuery, c.normName);
+    const contains = c.normName.includes(normQuery) || normQuery.includes(c.normName);
+    const score = contains ? Math.max(sim, 0.74) : sim;
+    if (score >= 0.48) scored.push({ c, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+
+  if (scored.length === 0) return { status: 'none', customer: null, candidates: [] };
+  if (scored.length === 1 || (scored[0].score >= 0.88 && scored[0].score - scored[1].score >= 0.14)) {
+    return { status: 'single', customer: scored[0].c, candidates: scored.slice(0, 5).map((s) => s.c) };
+  }
+  return { status: 'ambiguous', customer: null, candidates: scored.slice(0, 5).map((s) => s.c) };
+}
+
+/**
+ * Collects full purchase price history for a given item across all stored purchase invoices.
+ */
+function getItemPurchaseHistory(itemName, unit, invoices = []) {
+  const nName = normalizeArabic(itemName || '');
+  const nUnit = unit ? normalizeUnit(unit) : '';
+  const history = [];
+
+  for (const inv of invoices) {
+    for (const it of inv.items || []) {
+      const itNorm = normalizeArabic(it.name || '');
+      if (!itNorm) continue;
+      const matchesName = itNorm === nName || itNorm.includes(nName) || nName.includes(itNorm);
+      if (!matchesName) continue;
+      const itUnit = String(it.unit || 'حبة').trim() || 'حبة';
+      if (nUnit && normalizeUnit(itUnit) !== nUnit && history.length > 0) continue;
+      const price = toNumber(it.unitPrice, 0);
+      if (price <= 0) continue;
+      history.push({
+        name: it.name,
+        unit: itUnit,
+        unitPrice: price,
+        supplierName: inv.supplierName || 'مورد غير محدد',
+        invoiceNumber: inv.invoiceNumber || '',
+        date: inv.date || '',
+        currency: inv.currency || 'YER',
+        ts: Number(inv.updatedAt || inv.createdAt || 0),
+      });
+    }
+  }
+
+  return history.sort((a, b) => {
+    const d = String(b.date || '').localeCompare(String(a.date || ''));
+    if (d !== 0) return d;
+    return b.ts - a.ts;
+  });
+}
+
+function roundSuggestedSalePrice(val) {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  if (val >= 1000) return Math.ceil(val / 50) * 50;
+  if (val >= 100) return Math.ceil(val / 10) * 10;
+  return Math.ceil(val);
+}
+
+/**
+ * Resolves a raw Gemini action into a verified, safe preview object (or a disambiguation prompt).
+ * NEVER mutates IndexedDB.
+ */
+export function resolveAgentAction(rawAction, settings = {}, overrides = {}) {
+  if (!rawAction || !rawAction.type) return null;
+  const snap = buildStoreSnapshot(settings);
+  const cur = snap.currency;
+  const type = String(rawAction.type).trim().toUpperCase();
+
+  // ===== 1. CREATE_CASHIER_INVOICE =====
+  if (type === 'CREATE_CASHIER_INVOICE') {
+    const rawItems = Array.isArray(rawAction.items) ? rawAction.items : [];
+    if (!rawItems.length) return null;
+
+    const paymentType =
+      String(rawAction.paymentType || '').toLowerCase().includes('credit') ||
+      String(rawAction.paymentType || '').includes('آجل') ||
+      String(rawAction.paymentType || '').includes('اجل')
+        ? 'credit'
+        : 'cash';
+    const customerName = String(rawAction.customerName || '').trim() || 'عميل نقدي';
+
+    const resolvedItems = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const raw = rawItems[i];
+      const overrideKey = overrides.itemOverrides?.[i];
+      const qty = Math.max(0.01, toNumber(raw.qty, 1) || 1);
+
+      let chosen = null;
+      if (overrideKey) {
+        chosen = snap.knownItems.find((k) => k.key === overrideKey) || null;
+      }
+      if (!chosen) {
+        const match = matchKnownItem(raw.name, raw.unit, snap.knownItems);
+        if (match.status === 'ambiguous') {
+          return {
+            kind: 'disambiguation',
+            entityType: 'invoice_item',
+            itemIndex: i,
+            originalAction: rawAction,
+            prompt: `وجدت أكثر من صنف متشابه لـ «${raw.name}» — اختر الصنف المقصود:`,
+            candidates: match.candidates.map((c) => ({
+              key: c.key,
+              label: `${c.name} (${c.unit})`,
+              hint: c.lastSalePrice
+                ? `بيع: ${numOnly(c.lastSalePrice, cur)}`
+                : c.lastPurchasePrice
+                  ? `شراء: ${numOnly(c.lastPurchasePrice, cur)}`
+                  : '',
+            })),
+          };
+        }
+        chosen = match.item;
+      }
+
+      const finalName = chosen?.name || String(raw.name || '').trim();
+      const finalUnit = chosen?.unit || String(raw.unit || 'حبة').trim() || 'حبة';
+      const savedSale = getSalePriceSync(finalName, finalUnit);
+      const explicitPrice = toNumber(raw.unitPrice, 0);
+      const unitPrice =
+        explicitPrice > 0
+          ? explicitPrice
+          : savedSale?.price > 0
+            ? savedSale.price
+            : chosen?.lastSalePrice > 0
+              ? chosen.lastSalePrice
+              : 0;
+      const lineTotal = roundMoney(qty * unitPrice, 2);
+
+      resolvedItems.push({
+        name: finalName,
+        unit: finalUnit,
+        qty,
+        unitPrice,
+        lineTotal,
+        priceSource:
+          explicitPrice > 0 ? 'explicit' : unitPrice > 0 ? 'saved' : 'missing',
+        lastPurchaseHint: chosen?.lastPurchasePrice || null,
+      });
+    }
+
+    const subtotal = roundMoney(resolvedItems.reduce((s, it) => s + it.lineTotal, 0), 2);
+    const totalQty = roundMoney(resolvedItems.reduce((s, it) => s + it.qty, 0), 3);
+    const missingPricesCount = resolvedItems.filter((it) => it.unitPrice <= 0).length;
+
+    return {
+      kind: 'preview',
+      type: 'CREATE_CASHIER_INVOICE',
+      title: 'معاينة فاتورة كاشير جاهزة',
+      currency: cur,
+      customerName,
+      paymentType,
+      paymentLabel: paymentType === 'credit' ? 'آجل' : 'نقدي',
+      items: resolvedItems,
+      totalQty,
+      subtotal,
+      total: subtotal,
+      missingPricesCount,
+      confirmLabel: 'تأكيد ونقل للكاشير',
+    };
+  }
+
+  // ===== 2. UPDATE_ITEM_PRICE =====
+  if (type === 'UPDATE_ITEM_PRICE') {
+    const newPrice = toNumber(rawAction.newPrice, 0);
+    if (newPrice <= 0) return null;
+
+    let chosen = null;
+    if (overrides.itemKey) {
+      chosen = snap.knownItems.find((k) => k.key === overrides.itemKey) || null;
+    }
+    if (!chosen) {
+      const match = matchKnownItem(rawAction.itemName || rawAction.name, rawAction.unit, snap.knownItems);
+      if (match.status === 'ambiguous') {
+        return {
+          kind: 'disambiguation',
+          entityType: 'price_item',
+          originalAction: rawAction,
+          prompt: `وجدت أكثر من صنف متشابه لـ «${rawAction.itemName || rawAction.name}» — أي صنف تريد تعديل سعره؟`,
+          candidates: match.candidates.map((c) => ({
+            key: c.key,
+            label: `${c.name} (${c.unit})`,
+            hint: c.lastSalePrice
+              ? `السعر الحالي: ${numOnly(c.lastSalePrice, cur)}`
+              : c.lastPurchasePrice
+                ? `شراء: ${numOnly(c.lastPurchasePrice, cur)}`
+                : 'سعر بيع غير مسجل',
+          })),
+        };
+      }
+      chosen = match.item;
+    }
+
+    const finalName = chosen?.name || String(rawAction.itemName || rawAction.name || '').trim();
+    const finalUnit = chosen?.unit || String(rawAction.unit || 'حبة').trim() || 'حبة';
+    const saved = getSalePriceSync(finalName, finalUnit);
+    const oldPrice = saved?.price > 0 ? saved.price : chosen?.lastSalePrice || null;
+    const diff = oldPrice !== null ? roundMoney(newPrice - oldPrice, 2) : null;
+    const pct = oldPrice && oldPrice > 0 ? roundMoney(((newPrice - oldPrice) / oldPrice) * 100, 1) : null;
+
+    return {
+      kind: 'preview',
+      type: 'UPDATE_ITEM_PRICE',
+      title: 'تأكيد تعديل سعر البيع',
+      currency: cur,
+      itemName: finalName,
+      unit: finalUnit,
+      oldPrice,
+      newPrice,
+      diff,
+      pct,
+      lastPurchasePrice: chosen?.lastPurchasePrice || null,
+      isNewItem: !chosen,
+      confirmLabel: 'تأكيد التعديل',
+    };
+  }
+
+  // ===== 3. OPEN_WHATSAPP_REMINDER =====
+  if (type === 'OPEN_WHATSAPP_REMINDER') {
+    let customer = null;
+    if (overrides.customerKey) {
+      customer = snap.creditCustomers.find((c) => c.normName === overrides.customerKey) || null;
+    }
+    if (!customer) {
+      const match = matchCreditCustomer(rawAction.customerName, snap.creditCustomers);
+      if (match.status === 'ambiguous') {
+        return {
+          kind: 'disambiguation',
+          entityType: 'credit_customer',
+          originalAction: rawAction,
+          prompt: `وجدت أكثر من عميل متشابه — اختر العميل المطلوب لإرسال التذكير:`,
+          candidates: match.candidates.map((c) => ({
+            key: c.normName,
+            label: c.customerName,
+            hint: `آجل: ${numOnly(c.creditSalesTotal, cur)}`,
+          })),
+        };
+      }
+      if (match.status === 'none') {
+        return {
+          kind: 'info_error',
+          title: 'لا يوجد رصيد آجل مسجل',
+          text: `لم أجد فواتير آجلة مسجّلة للعميل «${rawAction.customerName || 'المطلوب'}» في السجل المحلي.`,
+        };
+      }
+      customer = match.customer;
+    }
+
+    const realAmount =
+      customer.latestBalanceDue > 0 ? customer.latestBalanceDue : customer.creditSalesTotal;
+    const message = [
+      `السلام عليكم ورحمة الله وبركاته،`,
+      `الأخ العزيز / ${customer.customerName} المحترم،`,
+      `تحية طيبة من ${snap.storeName}.`,
+      `نودّ تذكيركم بلطف بالرصيد الآجل المسجّل في حسابكم بمبلغ: ${numStr(realAmount, cur)}${customer.creditInvoicesCount > 0 ? ` (عدد ${customer.creditInvoicesCount} ${customer.creditInvoicesCount === 1 ? 'فاتورة' : 'فواتير'})` : ''}.`,
+      `شاكرين لكم حسن تعاونكم معنا.`,
+    ].join('\n');
+
+    return {
+      kind: 'preview',
+      type: 'OPEN_WHATSAPP_REMINDER',
+      title: 'معاينة رسالة تذكير آجل (واتساب)',
+      currency: cur,
+      customerName: customer.customerName,
+      creditSalesTotal: customer.creditSalesTotal,
+      creditInvoicesCount: customer.creditInvoicesCount,
+      latestBalanceDue: customer.latestBalanceDue,
+      realAmount,
+      message,
+      waUrl: `https://wa.me/?text=${encodeURIComponent(message)}`,
+      confirmLabel: 'فتح واتساب للإرسال',
+    };
+  }
+
+  // ===== 4. PRICE_COMPARISON =====
+  if (type === 'PRICE_COMPARISON') {
+    const newPrice = toNumber(rawAction.newPrice, 0);
+    if (newPrice <= 0) return null;
+
+    let chosen = null;
+    if (overrides.itemKey) {
+      chosen = snap.knownItems.find((k) => k.key === overrides.itemKey) || null;
+    }
+    if (!chosen) {
+      const match = matchKnownItem(rawAction.itemName || rawAction.name, rawAction.unit, snap.knownItems);
+      if (match.status === 'ambiguous') {
+        return {
+          kind: 'disambiguation',
+          entityType: 'compare_item',
+          originalAction: rawAction,
+          prompt: `وجدت أكثر من صنف متشابه لـ «${rawAction.itemName || rawAction.name}» — اختر الصنف للمقارنة:`,
+          candidates: match.candidates.map((c) => ({
+            key: c.key,
+            label: `${c.name} (${c.unit})`,
+            hint: c.lastPurchasePrice ? `آخر شراء: ${numOnly(c.lastPurchasePrice, cur)}` : '',
+          })),
+        };
+      }
+      chosen = match.item;
+    }
+
+    const finalName = chosen?.name || String(rawAction.itemName || rawAction.name || '').trim();
+    const finalUnit = chosen?.unit || String(rawAction.unit || 'حبة').trim() || 'حبة';
+    const history = getItemPurchaseHistory(finalName, finalUnit, snap.invoices);
+    const latest = history[0] || null;
+    const oldPrice = latest?.unitPrice || chosen?.lastPurchasePrice || null;
+    const diff = oldPrice ? roundMoney(newPrice - oldPrice, 2) : null;
+    const pct = oldPrice && oldPrice > 0 ? roundMoney(((newPrice - oldPrice) / oldPrice) * 100, 1) : null;
+
+    const currentSale = getSalePriceSync(finalName, finalUnit)?.price || chosen?.lastSalePrice || null;
+    const targetMarginPct = 15;
+    const suggestedSalePrice = roundSuggestedSalePrice(newPrice * (1 + targetMarginPct / 100));
+    const profit = roundMoney(suggestedSalePrice - newPrice, 2);
+    const actualMarginPct = suggestedSalePrice > 0 ? roundMoney((profit / newPrice) * 100, 1) : targetMarginPct;
+
+    return {
+      kind: 'preview',
+      type: 'PRICE_COMPARISON',
+      title: 'مقارنة سعر المورد واقتراح البيع',
+      currency: cur,
+      itemName: finalName,
+      unit: finalUnit,
+      supplierName: String(rawAction.supplierName || '').trim() || 'المورد الجديد',
+      newPrice,
+      oldPrice,
+      oldSupplier: latest?.supplierName || chosen?.lastSupplierName || '',
+      oldDate: latest?.date || chosen?.lastPurchaseDate || '',
+      historyCount: history.length,
+      diff,
+      pct,
+      currentSalePrice: currentSale,
+      suggestedSalePrice,
+      suggestedProfit: profit,
+      suggestedMarginPct: actualMarginPct,
+      confirmLabel: `اعتماد سعر البيع (${numOnly(suggestedSalePrice, cur)})`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Executes a CONFIRMED preview action (never called automatically!).
+ */
+export async function executeConfirmedAction(preview, { onOpenCashierDraft } = {}) {
+  if (!preview || preview.kind !== 'preview') {
+    throw new Error('لا توجد عملية صالحة للتنفيذ.');
+  }
+
+  if (preview.type === 'CREATE_CASHIER_INVOICE') {
+    const draftPayload = {
+      customerName: preview.customerName === 'عميل نقدي' ? '' : preview.customerName,
+      paymentType: preview.paymentType,
+      items: preview.items.map((it) => ({
+        name: it.name,
+        unit: it.unit,
+        qty: it.qty,
+        unitPrice: it.unitPrice > 0 ? it.unitPrice : '',
+      })),
+    };
+    onOpenCashierDraft?.(draftPayload);
+    return { ok: true, message: 'تم نقل الفاتورة إلى شاشة الكاشير السريع — جاهزة للمراجعة والطباعة!' };
+  }
+
+  if (preview.type === 'UPDATE_ITEM_PRICE') {
+    await saveSalePrice(preview.itemName, preview.unit, preview.newPrice);
+    return {
+      ok: true,
+      message: `تم تحديث سعر بيع «${preview.itemName}» (${preview.unit}) إلى ${numStr(preview.newPrice, preview.currency)}`,
+    };
+  }
+
+  if (preview.type === 'OPEN_WHATSAPP_REMINDER') {
+    window.open(preview.waUrl, '_blank', 'noopener,noreferrer');
+    return { ok: true, message: `تم تجهيز رسالة التذكير للعميل «${preview.customerName}» في واتساب` };
+  }
+
+  if (preview.type === 'PRICE_COMPARISON') {
+    await saveSalePrice(preview.itemName, preview.unit, preview.suggestedSalePrice);
+    return {
+      ok: true,
+      message: `تم اعتماد سعر بيع «${preview.itemName}» (${preview.unit}) = ${numStr(preview.suggestedSalePrice, preview.currency)}`,
+    };
+  }
+
+  throw new Error('نوع العملية غير مدعوم.');
 }
 
 /**
@@ -383,12 +906,13 @@ function formatLocalFallbackMatches(question, snap) {
 }
 
 /**
- * Answers a natural Arabic question strictly using pre-computed IndexedDB facts + Gemini API.
+ * Answers a natural Arabic query OR proposes a structured executable action (STRICT JSON).
+ * Never mutates IndexedDB — returns `{ reply, actionPreview }` for user confirmation.
  */
 export async function askSmartAssistant({ question, settings = {} }) {
   const q = String(question || '').trim();
   if (!q) {
-    return { ok: false, text: 'اكتب سؤالك أولاً أو اضغط أحد أزرار البحث السريعة.' };
+    return { ok: false, text: 'اكتب سؤالك أو أمرك أولاً، مثل: «جهز فاتورة كاشير لبقالة الأمل: 2 كرتون ماء».' };
   }
 
   const snap = buildStoreSnapshot(settings);
@@ -400,8 +924,8 @@ export async function askSmartAssistant({ question, settings = {} }) {
       offline: true,
       title: 'وضع عدم الاتصال',
       text: localHits
-        ? `البحث الذكي عبر Gemini يحتاج اتصالاً بالإنترنت (بينما التطبيق يعمل أوفلاين كالمعتاد).\n\nنتائج محلية فورية من قاعدة البيانات:\n${localHits}`
-        : 'البحث الذكي عبر Gemini يحتاج اتصالاً بالإنترنت، بينما يعمل التطبيق وجميع الأزرار السريعة أعلاه أوفلاين كالمعتاد.',
+        ? `المساعد التنفيذي الذكي عبر Gemini يحتاج اتصالاً بالإنترنت (التطبيق يعمل أوفلاين كالمعتاد).\n\nنتائج محلية فورية:\n${localHits}`
+        : 'المساعد التنفيذي الذكي عبر Gemini يحتاج اتصالاً بالإنترنت، بينما يعمل التطبيق وجميع الأزرار السريعة أعلاه أوفلاين كالمعتاد.',
     };
   }
 
@@ -413,8 +937,8 @@ export async function askSmartAssistant({ question, settings = {} }) {
       needsKey: true,
       title: 'مفتاح Gemini API مطلوب',
       text: localHits
-        ? `للحصول على إجابات ذكية شاملة، أضف مفتاح Gemini API في «الإعدادات».\n\nنتائج محلية فورية:\n${localHits}`
-        : 'للسؤال بالذكاء الاصطناعي، أضف مفتاح Gemini API في صفحة «الإعدادات». يمكنك الآن استخدام أزرار البحث السريعة في الأعلى مباشرة.',
+        ? `لتشغيل الأوامر التنفيذية الذكية، أضف مفتاح Gemini API في «الإعدادات».\n\nنتائج محلية فورية:\n${localHits}`
+        : 'لتشغيل المساعد التنفيذي، أضف مفتاح Gemini API في صفحة «الإعدادات». يمكنك الآن استخدام أزرار البحث السريعة في الأعلى مباشرة.',
     };
   }
 
@@ -429,6 +953,13 @@ export async function askSmartAssistant({ question, settings = {} }) {
       todaySales: snap.todaySalesSummary,
       allTimeSales: snap.allTimeSalesSummary,
     },
+    knownItems: snap.knownItems.slice(0, 40).map((it) => ({
+      name: it.name,
+      unit: it.unit,
+      lastSalePrice: it.lastSalePrice,
+      lastPurchasePrice: it.lastPurchasePrice,
+      supplier: it.lastSupplierName,
+    })),
     matchedPurchaseItems: relevant.matchedPurchaseItems.map((it) => ({
       name: it.name,
       unit: it.unit,
@@ -444,23 +975,47 @@ export async function askSmartAssistant({ question, settings = {} }) {
       lastSalePrice: sp.price,
     })),
     suppliers: relevant.matchedSuppliers,
-    creditCustomers: relevant.matchedCreditCustomers,
-    unresolvedPriceSpikes: snap.priceSpikes.slice(0, 12),
-    recentPurchaseInvoices: snap.recentPurchaseInvoices.slice(0, 8),
-    recentSales: snap.recentSales.slice(0, 8),
+    creditCustomers: relevant.matchedCreditCustomers.map((c) => ({
+      customerName: c.customerName,
+      creditSalesTotal: c.creditSalesTotal,
+      creditInvoicesCount: c.creditInvoicesCount,
+      latestBalanceDue: c.latestBalanceDue,
+    })),
+    unresolvedPriceSpikes: snap.priceSpikes.slice(0, 10),
+    recentPurchaseInvoices: snap.recentPurchaseInvoices.slice(0, 6),
+    recentSales: snap.recentSales.slice(0, 6),
   };
 
-  const prompt = `أنت «مساعد تموينات التعاون» الذكي للبحث السريع داخل بيانات المتجر فقط.
+  const prompt = `أنت «مساعد تموينات التعاون» التنفيذي الذكي (Actionable AI Agent).
+يجب أن ترد دائماً بصيغة JSON صارمة فقط بهذا الهيكل بالضبط:
+{
+  "reply": "رد عربي مختصر ومباشر جداً يوضح النتيجة أو يعرض المعاينة قبل التأكيد",
+  "action": null
+}
+
+متى تملأ الحقل "action"؟ فقط عندما يطلب المستخدم تنفيذ إحدى العمليات الأربع التالية:
+1) تجهيز أو إنشاء فاتورة كاشير:
+   { "type": "CREATE_CASHIER_INVOICE", "customerName": "اسم العميل أو عميل نقدي", "paymentType": "cash" أو "credit", "items": [{ "name": "اسم الصنف", "unit": "حبة/كرتون/...", "qty": 1, "unitPrice": 0 }] }
+   (اجعل unitPrice صفراً إذا لم يحدده المستخدم، وسيقوم النظام بسحبه تلقائياً من ذاكرة الأسعار.)
+
+2) تعديل سعر بيع صنف:
+   { "type": "UPDATE_ITEM_PRICE", "itemName": "اسم الصنف", "unit": "الوحدة إن ذُكرت", "newPrice": 500 }
+
+3) إرسال/تجهيز تذكير واتساب لعميل آجل:
+   { "type": "OPEN_WHATSAPP_REMINDER", "customerName": "اسم العميل" }
+
+4) مقارنة سعر مورد جديد بتاريخ المشتريات واقتراح سعر بيع:
+   { "type": "PRICE_COMPARISON", "itemName": "اسم الصنف", "unit": "الوحدة إن ذُكرت", "newPrice": 1500, "supplierName": "اسم المورد إن ذُكر" }
+
 قواعد صارمة:
-1. أجب باللغة العربية الواضحة وبإجابة مختصرة ومباشرة جداً (سطر إلى 5 أسطر غالباً).
-2. اعتمد حصرياً على الأرقام والأسماء الموجودة في بيانات المتجر (JSON) المرفقة أدناه، ولا تخترع أو تخمّن أي سعر أو مورد أو إجمالي غير موجود.
-3. إذا لم تجد المعلومة المطلوبة في البيانات، قل بوضوح: "لا توجد بيانات مسجّلة لهذا الطلب في السجل المحلي."
-4. فرّق بوضوح بين «سعر الشراء» من الموردين و«آخر سعر بيع» للعملاء عند ذكر الأسعار.
-5. أرجِع JSON فقط بالشكل التالي: { "answer": "نص الإجابة المختصرة" }`;
+- إذا كان السؤال مجرد استفسار (مثل: كم سعر السكر؟ كم مبيعات اليوم؟) اجعل "action": null.
+- اعتمد حصرياً على الأرقام الحقيقية في بيانات المتجر (JSON) ولا تخترع أي رقم أو سعر أو رصيد.
+- قل في "reply" عند وجود action جملة قصيرة توضح أنك جهّزت بطاقة المعاينة للتأكيد قبل التنفيذ.
+- لا ترجع أي نص خارج كائن JSON.`;
 
   const res = await runGeminiJsonPrompt({
     prompt,
-    rawText: `بيانات المتجر المحسوبة بدقة من IndexedDB:\n${JSON.stringify(contextPayload)}\n\nسؤال المستخدم:\n${q}`,
+    rawText: `بيانات المتجر الدقيقة من IndexedDB:\n${JSON.stringify(contextPayload)}\n\nطلب المستخدم:\n${q}`,
     settings: { ...settings, aiMode: 'direct' },
   });
 
@@ -476,17 +1031,23 @@ export async function askSmartAssistant({ question, settings = {} }) {
     };
   }
 
-  const answer =
-    typeof res.data?.answer === 'string' && res.data.answer.trim()
-      ? res.data.answer.trim()
-      : typeof res.data === 'string'
-        ? res.data.trim()
-        : JSON.stringify(res.data);
+  const payload = res.data && typeof res.data === 'object' ? res.data : {};
+  const reply =
+    typeof payload.reply === 'string' && payload.reply.trim()
+      ? payload.reply.trim()
+      : typeof payload.answer === 'string' && payload.answer.trim()
+        ? payload.answer.trim()
+        : typeof res.data === 'string'
+          ? res.data.trim()
+          : 'تمت معالجة طلبك.';
+
+  const actionPreview = payload.action ? resolveAgentAction(payload.action, settings) : null;
 
   return {
     ok: true,
     model: res.model,
-    title: 'إجابة المساعد الذكي',
-    text: answer,
+    title: actionPreview ? 'مساعد تنفيذي — بانتظار التأكيد' : 'إجابة المساعد الذكي',
+    text: reply,
+    actionPreview,
   };
 }

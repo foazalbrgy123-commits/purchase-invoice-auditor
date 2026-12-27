@@ -6313,4 +6313,252 @@ body.pia-ai-sheet-open .pia-ai-fab {
   cursor: not-allowed;
 }
 
+/* ===== Actionable AI Agent: Action Preview Cards & Disambiguation Chips (v1.4.0) ===== */
+.pia-ai-action-card {
+  width: 100%;
+  max-width: 96%;
+  align-self: stretch;
+  background: var(--surface);
+  border: 1.5px solid rgba(13, 59, 148, 0.28);
+  border-radius: 15px;
+  padding: 11px 12px;
+  box-shadow: 0 3px 12px rgba(13, 59, 148, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pia-ai-action-card.executed {
+  border-color: #16a34a;
+  background: rgba(22, 163, 74, 0.06);
+}
+
+.pia-ai-action-card.cancelled {
+  border-color: var(--border);
+  opacity: 0.72;
+}
+
+.pia-ai-act-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pia-ai-act-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #0d3b94;
+}
+
+:root[data-theme='dark'] .pia-ai-act-title {
+  color: #93c5fd;
+}
+
+.pia-ai-act-title svg {
+  width: 16px;
+  height: 16px;
+}
+
+.pia-ai-act-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  background: #e8eefb;
+  color: #0d3b94;
+}
+
+.pia-ai-act-badge.credit {
+  background: #fff3e3;
+  color: #c2410c;
+}
+
+.pia-ai-act-badge.warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.pia-ai-act-badge.ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.pia-ai-act-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.78rem;
+}
+
+.pia-ai-act-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pia-ai-act-row .lbl {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.pia-ai-act-row .val {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.pia-ai-act-row .val.old {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+  font-weight: 600;
+}
+
+.pia-ai-act-row .val.new {
+  color: #0d3b94;
+}
+
+.pia-ai-act-row .val.up {
+  color: #be123c;
+}
+
+.pia-ai-act-row .val.down {
+  color: #15803d;
+}
+
+.pia-ai-act-items {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.75rem;
+}
+
+.pia-ai-act-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pia-ai-act-item + .pia-ai-act-item {
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.pia-ai-act-msgbox {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 0.75rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  color: var(--ink-secondary);
+}
+
+.pia-ai-act-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.pia-ai-confirm-btn {
+  flex: 1;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 0;
+  background: #e57d00;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pia-ai-confirm-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pia-ai-cancel-btn {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pia-ai-act-status {
+  text-align: center;
+  font-size: 0.76rem;
+  font-weight: 800;
+  padding: 6px 8px;
+  border-radius: 9px;
+}
+
+.pia-ai-act-status.done {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.pia-ai-act-status.cancelled {
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+}
+
+.pia-ai-disambig {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.pia-ai-choice-btn {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(13, 59, 148, 0.28);
+  background: #e8eefb;
+  color: #0d3b94;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: start;
+}
+
+.pia-ai-choice-btn span.hint {
+  font-size: 0.7rem;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+:root[data-theme='dark'] .pia-ai-choice-btn {
+  background: rgba(79, 131, 241, 0.18);
+  color: #b9d1ff;
+}
+
+
 
