@@ -28,9 +28,12 @@ let messagesEl = null;
 let inputEl = null;
 let sendBtn = null;
 let micBtn = null;
+let dictationBannerEl = null;
 let sheetOnlinePill = null;
 let recognition = null;
 let isListening = false;
+let isContinuousDictating = false;
+let dictationRestartTimer = null;
 let isBusy = false;
 let activeAbortController = null;
 let getSettingsFn = () => ({});
@@ -641,23 +644,65 @@ function isNativeSpeechAvailable() {
   }
 }
 
+function clearDictationTimer() {
+  if (dictationRestartTimer) {
+    clearTimeout(dictationRestartTimer);
+    dictationRestartTimer = null;
+  }
+}
+
+function appendTranscriptToInput(chunk) {
+  const clean = String(chunk || '').replace(/\s+/g, ' ').trim();
+  if (!clean || !inputEl) return;
+  const prev = String(inputEl.value || '').trim();
+  inputEl.value = prev ? `${prev} ${clean}` : clean;
+  inputEl.scrollLeft = inputEl.scrollWidth;
+}
+
+function setDictationUi(active) {
+  micBtn?.classList.toggle('listening', active);
+  if (micBtn) {
+    micBtn.setAttribute('aria-label', active ? 'إيقاف التسجيل' : 'إملاء صوتي مستمر');
+    micBtn.title = active ? 'جاري الاستماع... اضغط للإيقاف' : 'اضغط لبدء الإملاء المستمر';
+  }
+  if (dictationBannerEl) {
+    dictationBannerEl.classList.toggle('active', active);
+  }
+}
+
 async function stopVoiceRecognition() {
-  if (isNativeSpeechAvailable() && isListening) {
+  isContinuousDictating = false;
+  clearDictationTimer();
+  const wasListening = isListening;
+  isListening = false;
+  setDictationUi(false);
+
+  if (isNativeSpeechAvailable() && wasListening) {
     try {
       await SpeechRecognition.stop();
     } catch {
       // ignore if already stopped
     }
   }
-  if (recognition && isListening) {
+  if (recognition) {
     try {
+      recognition.onend = null;
       recognition.stop();
     } catch {
       // ignore
     }
+    recognition = null;
   }
-  isListening = false;
-  micBtn?.classList.remove('listening');
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => {
+    clearDictationTimer();
+    dictationRestartTimer = setTimeout(() => {
+      dictationRestartTimer = null;
+      resolve();
+    }, ms);
+  });
 }
 
 async function startNativeSpeechRecognition() {
@@ -687,65 +732,185 @@ async function startNativeSpeechRecognition() {
     return;
   }
 
-  // 3. Start native listening (ar-SA primary, fallback to ar-YE; popup dialog preferred for OEM reliability)
+  // 3. Continuous Dictation Loop: append each spoken phrase and auto-restart until user taps Stop
+  isContinuousDictating = true;
   isListening = true;
-  micBtn?.classList.add('listening');
+  setDictationUi(true);
 
-  const tryStart = async (language, popup) => {
-    const result = await SpeechRecognition.start({
-      language,
-      maxResults: 3,
-      prompt: 'تحدث الآن بالعربية...',
-      popup,
-      partialResults: false,
-    });
-    return result?.matches?.[0]?.trim() || '';
-  };
+  let currentLang = 'ar-SA';
+  let usePopup = false;
+  let consecutiveHardErrors = 0;
 
   try {
-    let transcript = '';
-    const attempts = [
-      { lang: 'ar-SA', popup: true },
-      { lang: 'ar-YE', popup: true },
-      { lang: 'ar-SA', popup: false },
-    ];
-    let lastErr = null;
-    for (const opt of attempts) {
+    while (isContinuousDictating) {
       try {
-        transcript = await tryStart(opt.lang, opt.popup);
-        lastErr = null;
-        break;
+        const result = await SpeechRecognition.start({
+          language: currentLang,
+          maxResults: 1,
+          prompt: usePopup ? 'تحدث بالعربية... (أو اضغط إيقاف)' : undefined,
+          popup: usePopup,
+          partialResults: false,
+        });
+        consecutiveHardErrors = 0;
+        if (!isContinuousDictating) break;
+        const phrase = result?.matches?.[0]?.trim() || '';
+        if (phrase) {
+          appendTranscriptToInput(phrase);
+        }
+        // Brief release delay before restarting listening so Android SpeechRecognizer stays stable
+        if (isContinuousDictating) {
+          await sleepMs(180);
+        }
       } catch (err) {
-        lastErr = err;
+        if (!isContinuousDictating) break;
         const msg = String(err?.message || '').toLowerCase();
-        // User explicitly cancelled the dialog — do not retry or show error toast
-        if (msg.includes('cancel') || msg.includes('didn\'t understand') || msg.includes('no match')) {
+
+        // Normal silence / pause / no-match / busy -> keep listening automatically!
+        if (
+          msg.includes('no match') ||
+          msg.includes("didn't understand") ||
+          msg.includes('no speech') ||
+          msg.includes('timeout') ||
+          msg.includes('busy') ||
+          msg.includes('client')
+        ) {
+          consecutiveHardErrors = 0;
+          await sleepMs(220);
+          continue;
+        }
+
+        // User explicitly cancelled the fallback popup dialog
+        if (usePopup && msg.includes('cancel')) {
           break;
         }
-      }
-    }
 
-    if (transcript && inputEl) {
-      inputEl.value = transcript;
-      inputEl.focus();
-      showToast('تم تحويل الصوت إلى نص بنجاح', 'ok', 1800);
-    } else if (lastErr) {
-      const msg = String(lastErr?.message || '');
-      if (msg.toLowerCase().includes('no match')) {
-        showToast('لم أسمع صوتاً واضحاً — حاول مرة أخرى', 'warn', 2600);
-      } else if (!msg.toLowerCase().includes('cancel')) {
-        showToast(`تعذر التقاط الصوت: ${msg || 'تحقق من إذن المايكروفون'}`, 'warn', 3400);
+        // Fatal permission/hardware error -> stop cleanly and notify user
+        if (
+          msg.includes('permission') ||
+          msg.includes('not granted') ||
+          msg.includes('audio') ||
+          msg.includes('insufficient')
+        ) {
+          showToast('تعذر الوصول للمايكروفون — تحقق من الصلاحية', 'warn', 3200);
+          break;
+        }
+
+        consecutiveHardErrors += 1;
+        if (consecutiveHardErrors === 1 && currentLang === 'ar-SA') {
+          currentLang = 'ar-YE';
+          await sleepMs(200);
+          continue;
+        }
+        if (consecutiveHardErrors === 2 && !usePopup) {
+          usePopup = true;
+          currentLang = 'ar-SA';
+          await sleepMs(200);
+          continue;
+        }
+        if (consecutiveHardErrors >= 4) {
+          showToast(`توقف الإملاء الصوتي: ${err?.message || 'تحقق من خدمة الصوت'}`, 'warn', 3200);
+          break;
+        }
+        await sleepMs(280);
       }
     }
   } finally {
+    isContinuousDictating = false;
     isListening = false;
-    micBtn?.classList.remove('listening');
+    clearDictationTimer();
+    setDictationUi(false);
   }
 }
 
+function startWebContinuousDictation() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    showToast('البحث الصوتي غير مدعوم في هذا المتصفح — استخدم نسخة التطبيق (APK)', 'warn', 3000);
+    return;
+  }
+
+  isContinuousDictating = true;
+  setDictationUi(true);
+
+  const launchRecognizer = () => {
+    if (!isContinuousDictating) return;
+    try {
+      const rec = new SR();
+      recognition = rec;
+      rec.lang = 'ar-SA';
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+
+      rec.onstart = () => {
+        if (!isContinuousDictating) {
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        isListening = true;
+        setDictationUi(true);
+      };
+
+      rec.onresult = (event) => {
+        if (!isContinuousDictating) return;
+        const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
+        for (let i = startIdx; i < event.results.length; i++) {
+          const r = event.results[i];
+          if (r && r.isFinal !== false) {
+            const phrase = r[0]?.transcript?.trim() || '';
+            if (phrase) appendTranscriptToInput(phrase);
+          }
+        }
+      };
+
+      rec.onerror = (ev) => {
+        const errCode = ev?.error || '';
+        // Ignore silence/abort pauses during continuous dictation so onend auto-restarts
+        if (errCode === 'no-speech' || errCode === 'aborted') {
+          return;
+        }
+        if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+          showToast('تم رفض إذن المايكروفون — فعّله من إعدادات المتصفح', 'warn', 3200);
+          stopVoiceRecognition();
+        } else {
+          showToast('تعذر التقاط الصوت — تأكد من إذن المايكروفون', 'warn', 2600);
+          stopVoiceRecognition();
+        }
+      };
+
+      rec.onend = () => {
+        isListening = false;
+        if (!isContinuousDictating) {
+          setDictationUi(false);
+          recognition = null;
+          return;
+        }
+        // Automatically restart listening after a short pause without user intervention
+        clearDictationTimer();
+        dictationRestartTimer = setTimeout(() => {
+          dictationRestartTimer = null;
+          if (isContinuousDictating) launchRecognizer();
+        }, 200);
+      };
+
+      rec.start();
+    } catch {
+      stopVoiceRecognition();
+      showToast('تعذر تشغيل المايكروفون', 'warn');
+    }
+  };
+
+  launchRecognizer();
+}
+
 async function toggleVoiceRecognition() {
-  if (isListening) {
+  if (isContinuousDictating || isListening) {
     await stopVoiceRecognition();
+    if (inputEl) inputEl.focus();
     return;
   }
 
@@ -755,55 +920,8 @@ async function toggleVoiceRecognition() {
     return;
   }
 
-  // Browser fallback (Web Speech API)
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    showToast('البحث الصوتي غير مدعوم في هذا المتصفح — استخدم نسخة التطبيق (APK)', 'warn', 3000);
-    return;
-  }
-
-  try {
-    recognition = new SR();
-    recognition.lang = 'ar-SA';
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-
-    recognition.onstart = () => {
-      isListening = true;
-      micBtn?.classList.add('listening');
-      showToast('تحدث الآن بالعربية...', 'default', 1800);
-    };
-
-    recognition.onresult = (event) => {
-      const transcript = event?.results?.[0]?.[0]?.transcript?.trim() || '';
-      if (transcript && inputEl) {
-        inputEl.value = transcript;
-        inputEl.focus();
-      }
-    };
-
-    recognition.onerror = (ev) => {
-      stopVoiceRecognition();
-      const errCode = ev?.error || '';
-      if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
-        showToast('تم رفض إذن المايكروفون — فعّله من إعدادات المتصفح', 'warn', 3200);
-      } else if (errCode === 'no-speech') {
-        showToast('لم يُرصد صوت واضح — حاول مرة أخرى', 'warn', 2400);
-      } else {
-        showToast('تعذر التقاط الصوت — تأكد من إذن المايكروفون', 'warn', 2600);
-      }
-    };
-
-    recognition.onend = () => {
-      isListening = false;
-      micBtn?.classList.remove('listening');
-    };
-
-    recognition.start();
-  } catch {
-    stopVoiceRecognition();
-    showToast('تعذر تشغيل المايكروفون', 'warn');
-  }
+  // Browser fallback (Web Speech API continuous mode)
+  startWebContinuousDictation();
 }
 
 function openSheet() {
@@ -1017,8 +1135,13 @@ export function initAssistantOverlay({
       </div>
     </div>
 
+    <button type="button" class="pia-ai-dictation-bar" id="pia-ai-dictation-bar" aria-label="إيقاف الإملاء المستمر">
+      <span class="pia-ai-dictation-dot" aria-hidden="true"></span>
+      <span>جاري الاستماع... اضغط للإيقاف</span>
+    </button>
+
     <div class="pia-ai-input-bar">
-      <button type="button" class="pia-ai-mic-btn" id="pia-ai-mic" aria-label="بحث بالصوت" title="تحدث بالعربية">
+      <button type="button" class="pia-ai-mic-btn" id="pia-ai-mic" aria-label="إملاء صوتي مستمر" title="اضغط لبدء الإملاء المستمر">
         ${icon('mic')}
       </button>
       <input
@@ -1043,7 +1166,13 @@ export function initAssistantOverlay({
   inputEl = sheetEl.querySelector('#pia-ai-input');
   sendBtn = sheetEl.querySelector('#pia-ai-send');
   micBtn = sheetEl.querySelector('#pia-ai-mic');
+  dictationBannerEl = sheetEl.querySelector('#pia-ai-dictation-bar');
   sheetOnlinePill = sheetEl.querySelector('#pia-ai-net-pill');
+
+  dictationBannerEl?.addEventListener('click', () => {
+    stopVoiceRecognition();
+    if (inputEl) inputEl.focus();
+  });
 
   sheetEl.querySelector('#pia-ai-close')?.addEventListener('click', closeSheet);
   sheetEl.querySelectorAll('[data-qkey]').forEach((chip) => {

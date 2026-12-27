@@ -5,20 +5,19 @@ export { arabicSimilarity };
 export const GEMINI_MODELS_BASE =
   'https://generativelanguage.googleapis.com/v1beta/models';
 
+export const GEMINI_PRIMARY_MODEL = 'gemini-2.5-flash';
+export const GEMINI_EMERGENCY_FALLBACK = 'gemini-2.0-flash';
+
 export const GEMINI_FALLBACK_MODELS = [
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
   'gemini-2.0-flash',
-  'gemini-2.5-pro',
 ];
 
 export const GEMINI_MODELS_CACHE_KEY = 'pia_gemini_models_cache';
 export const GEMINI_ACTIVE_MODEL_KEY = 'pia_gemini_active_model';
-export const GEMINI_REQUEST_TIMEOUT_MS = 15000; // 15 seconds strict timeout
-const GEMINI_DISCOVERY_TIMEOUT_MS = 5000; // 5 seconds max for /v1beta/models
-const GEMINI_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours in localStorage
+export const GEMINI_REQUEST_TIMEOUT_MS = 20000; // 20 seconds timeout
 const RETRYABLE_HTTP_STATUSES = new Set([404, 429, 503]);
-const MAX_FALLBACK_ATTEMPTS = 2; // Primary model + 1 fallback only
+const MAX_FALLBACK_ATTEMPTS = 2; // Primary model + 1 emergency fallback only
 
 function createDeadlineController(timeoutMs = GEMINI_REQUEST_TIMEOUT_MS, externalSignal = null) {
   const controller = new AbortController();
@@ -277,91 +276,32 @@ export function rankGeminiModels(modelIds, preference = 'auto') {
 }
 
 /**
- * Queries GET /v1beta/models to dynamically discover working generateContent models
- * for the user's API key. Uses a 24-hour localStorage/memory cache per key fingerprint.
+ * Returns the pinned stable Gemini model list directly (no /v1beta/models fetch).
+ * Avoids selecting overloaded preview/latest models (HTTP 503).
  */
-export async function discoverAvailableModels(apiKey, options = {}) {
-  const cleanKey = String(apiKey || '').trim();
-  if (!cleanKey) return [];
-
-  // Backward-compatible signature if a Set was passed as 2nd arg
-  const opts =
-    options instanceof Set
-      ? { exclude: options, preference: 'auto', forceRefresh: false }
-      : options || {};
-  const preference = normalizeModelPreference(opts.preference);
-  const forceRefresh = Boolean(opts.forceRefresh);
-  const exclude = opts.exclude instanceof Set ? opts.exclude : new Set();
-  const externalSignal = opts.signal || null;
-
-  let rawIds = !forceRefresh ? readCachedModelIds(cleanKey) : null;
-
-  if (!rawIds) {
-    const deadline = createDeadlineController(GEMINI_DISCOVERY_TIMEOUT_MS, externalSignal);
-    try {
-      const res = await fetch(`${GEMINI_MODELS_BASE}?pageSize=100`, {
-        method: 'GET',
-        headers: { 'x-goog-api-key': cleanKey },
-        signal: deadline.signal,
-      });
-      if (!res.ok) {
-        // Return stale cached IDs if available on transient failure
-        rawIds = readCachedModelIds(cleanKey) || [];
-      } else {
-        const data = await res.json();
-        const models = Array.isArray(data?.models) ? data.models : [];
-        rawIds = models
-          .filter(
-            (m) =>
-              Array.isArray(m?.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes('generateContent')
-          )
-          .map((m) => String(m.name || '').replace(/^models\//, '').trim())
-          .filter((id) => id && scoreGeminiModel(id, preference) > 0);
-        if (rawIds.length > 0) {
-          writeCachedModelIds(cleanKey, rawIds);
-        }
-      }
-    } catch {
-      rawIds = readCachedModelIds(cleanKey) || [];
-    } finally {
-      deadline.cleanup();
-    }
-  }
-
-  return rankGeminiModels(rawIds, preference).filter((id) => !exclude.has(id));
+export async function discoverAvailableModels(_apiKey, options = {}) {
+  const opts = options instanceof Set ? { preference: 'auto' } : options || {};
+  const pref = normalizeModelPreference(opts.preference);
+  return pref === 'pro'
+    ? ['gemini-2.5-pro', GEMINI_PRIMARY_MODEL]
+    : [GEMINI_PRIMARY_MODEL, GEMINI_EMERGENCY_FALLBACK];
 }
 
 /**
- * Builds the ordered fallback model queue:
- * 1) Cached 24h discovered latest stable models matching user preference (0 ms)
- * 2) When fastChat is true and cache is empty, start immediately with ranked fast static models
- *    while warming the 24h /v1beta/models cache in the background (no blocking round trip!).
- * 3) Otherwise discover via /v1beta/models with a 5s timeout.
+ * Returns the pinned ordered model queue:
+ * - Default/Auto/Flash/Chat: ['gemini-2.5-flash', 'gemini-2.0-flash']
+ * - Explicit Pro (invoice scanning): ['gemini-2.5-pro', 'gemini-2.5-flash']
  */
 export async function buildGeminiModelQueue({
-  apiKey,
   preferredModel = '',
   preference = 'auto',
   fastChat = false,
-  signal = null,
 } = {}) {
-  const pref = normalizeModelPreference(preference);
-  const cachedIds = readCachedModelIds(apiKey);
-  let discovered = [];
-
-  if (cachedIds) {
-    discovered = rankGeminiModels(cachedIds, pref);
-  } else if (fastChat) {
-    // Non-blocking background refresh for subsequent messages
-    if (typeof fetch === 'function') {
-      discoverAvailableModels(apiKey, { preference: pref }).catch(() => {});
-    }
-  } else {
-    discovered = await discoverAvailableModels(apiKey, { preference: pref, signal });
-  }
-
-  const rankedStatic = rankGeminiModels(GEMINI_FALLBACK_MODELS, pref);
+  const pref = fastChat ? 'flash' : normalizeModelPreference(preference);
+  const pinned =
+    pref === 'pro'
+      ? ['gemini-2.5-pro', GEMINI_PRIMARY_MODEL]
+      : [GEMINI_PRIMARY_MODEL, GEMINI_EMERGENCY_FALLBACK];
 
   const queue = [];
   const pushUnique = (id) => {
@@ -369,17 +309,11 @@ export async function buildGeminiModelQueue({
     if (clean && !queue.includes(clean)) queue.push(clean);
   };
 
-  // Multi-part invoice continuity: honor preferredModel first only if valid/discovered (or discovery empty)
-  if (
-    preferredModel &&
-    (discovered.length === 0 || discovered.includes(preferredModel))
-  ) {
+  if (preferredModel && pinned.includes(preferredModel)) {
     pushUnique(preferredModel);
   }
-  for (const m of discovered) pushUnique(m);
-  for (const m of rankedStatic) pushUnique(m);
-
-  return queue;
+  for (const m of pinned) pushUnique(m);
+  return queue.slice(0, MAX_FALLBACK_ATTEMPTS);
 }
 
 function extractGoogleErrorMessage(rawText) {
@@ -845,7 +779,6 @@ async function callDirectGeminiWithFallback({
   const pref = normalizeModelPreference(preference);
   const tried = new Set();
   const attempts = [];
-  let refreshedDiscovery = false;
 
   try {
     const queue = await buildGeminiModelQueue({
@@ -862,7 +795,7 @@ async function callDirectGeminiWithFallback({
         throw err;
       }
       if (deadline.wasTimedOut()) {
-        const err = new Error('انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى.');
+        const err = new Error('انتهت المهلة الزمنية (20 ثانية) — حاول مرة أخرى.');
         err.timedOut = true;
         throw err;
       }
@@ -897,7 +830,7 @@ async function callDirectGeminiWithFallback({
           throw err;
         }
         if (deadline.wasTimedOut()) {
-          const err = new Error('انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.');
+          const err = new Error('انتهت المهلة الزمنية (20 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.');
           err.timedOut = true;
           err.model = model;
           throw err;
@@ -935,24 +868,13 @@ async function callDirectGeminiWithFallback({
       const googleMessage = extractGoogleErrorMessage(rawErr);
       attempts.push({ model, status: res.status, message: googleMessage });
 
-      // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
+      // Silently switch to the single emergency fallback on 404, 429, or 503
       if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
         const err = new Error(`النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`);
         err.model = model;
         err.status = res.status;
         err.googleMessage = googleMessage;
         throw err;
-      }
-
-      if (queue.length === 0 && !refreshedDiscovery && attempts.length < maxAttempts) {
-        refreshedDiscovery = true;
-        const freshModels = await discoverAvailableModels(apiKey, {
-          preference: pref,
-          forceRefresh: true,
-          exclude: tried,
-          signal: deadline.signal,
-        });
-        queue.push(...freshModels);
       }
     }
 
@@ -1253,7 +1175,6 @@ export async function runGeminiJsonPrompt({
   const deadline = createDeadlineController(timeoutMs, signal);
   const tried = new Set();
   const attempts = [];
-  let refreshedDiscovery = false;
 
   try {
     const queue = await buildGeminiModelQueue({
@@ -1272,7 +1193,7 @@ export async function runGeminiJsonPrompt({
         return {
           ok: false,
           timedOut: true,
-          error: 'انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.',
+          error: 'انتهت المهلة الزمنية (20 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.',
         };
       }
 
@@ -1312,7 +1233,7 @@ export async function runGeminiJsonPrompt({
             ok: false,
             timedOut: true,
             model,
-            error: 'انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.',
+            error: 'انتهت المهلة الزمنية (20 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.',
           };
         }
         return {
@@ -1351,7 +1272,7 @@ export async function runGeminiJsonPrompt({
       const googleMessage = extractGoogleErrorMessage(rawErr);
       attempts.push({ model, status: res.status, message: googleMessage });
 
-      // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
+      // Silently switch to the single emergency fallback on 404, 429, or 503
       if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
         return {
           ok: false,
@@ -1359,17 +1280,6 @@ export async function runGeminiJsonPrompt({
           status: res.status,
           error: `النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`,
         };
-      }
-
-      if (queue.length === 0 && !refreshedDiscovery && attempts.length < maxAttempts) {
-        refreshedDiscovery = true;
-        const freshModels = await discoverAvailableModels(apiKey, {
-          preference,
-          forceRefresh: true,
-          exclude: tried,
-          signal: deadline.signal,
-        });
-        queue.push(...freshModels);
       }
     }
 

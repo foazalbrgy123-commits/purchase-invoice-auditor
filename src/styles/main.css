@@ -6321,10 +6321,46 @@ body.pia-ai-sheet-open .pia-ai-fab {
 }
 
 .pia-ai-mic-btn.listening {
-  background: #fee2e2;
-  border-color: #ef4444;
-  color: #dc2626;
-  animation: piaAiRingPulse 1.2s ease-in-out infinite;
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #ffffff;
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.25);
+  animation: piaAiRingPulse 1.1s ease-in-out infinite;
+}
+
+.pia-ai-dictation-bar {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 14px 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pia-ai-dictation-bar.active {
+  display: flex;
+}
+
+.pia-ai-dictation-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #dc2626;
+  animation: piaAiRingPulse 0.9s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .pia-ai-dictation-bar {
+  background: rgba(185, 28, 28, 0.22);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
 }
 
 .pia-ai-send-btn {

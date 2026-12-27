@@ -36,27 +36,39 @@ function numOnly(val, cur = 'YER') {
 
 function extractKeywords(question) {
   const stopWords = new Set([
-    'كم', 'سعر', 'اخر', 'آخر', 'من', 'اي', 'أي', 'مورد', 'اشترينا', 'شراء', 'بيع',
-    'هل', 'ما', 'هو', 'هي', 'في', 'عن', 'على', 'الي', 'إلى', 'الى', 'مع', 'عند',
-    'اليوم', 'امس', 'أمس', 'مره', 'مرة', 'فاتوره', 'فاتورة', 'فواتير', 'مبيعات',
-    'العميل', 'عميل', 'اجمالي', 'إجمالي', 'الاجل', 'الآجل', 'اجل', 'آجل', 'دين', 'ديون',
-    'الصنف', 'صنف', 'المنتج', 'منتج', 'المتجر', 'اعطني', 'أعطني', 'هات', 'قول', 'قلي',
-    'كان', 'بكم', 'وبكم', 'حساب', 'رصيد', 'زياده', 'زيادة', 'زيادات', 'اسعار', 'أسعار',
-    'الاسعار', 'الأسعار', 'ارتفع', 'ارتفاع', 'ارخص', 'أرخص', 'اغلى', 'أغلى', 'المتبقي',
-    'فلان', 'لنا', 'علينا', 'له', 'عليه', 'كل', 'الكل', 'جميع', 'كمية', 'كميه',
-    'جهز', 'سجل', 'اعمل', 'عدل', 'غير', 'خلي', 'خليه', 'ارسل', 'ابعت', 'تذكير', 'واتساب',
-    'قارن', 'مقارنه', 'مقارنة', 'نقدي', 'نقد', 'كاش', 'جديد', 'جديده',
+    'كم', 'سعر', 'اسعار', 'اذكر', 'اذكرلي', 'اعطني', 'اعطيني', 'عطني', 'هات', 'قول', 'قلي', 'قل',
+    'وريني', 'شوف', 'ابحث', 'دور', 'لي', 'لنا', 'لهم', 'له', 'عليه', 'علينا', 'عندي', 'مع', 'عند',
+    'حبه', 'كرتون', 'كرتونه', 'شده', 'كيس', 'علبه', 'دبه', 'تنك', 'درزن', 'باكت', 'شنطه', 'قطعه',
+    'فاتوره', 'فواتير', 'مبيعات', 'مشتريات', 'بكم', 'بكام', 'وبكم', 'كميه', 'الكميه',
+    'اخر', 'من', 'اي', 'مورد', 'اشترينا', 'شراء', 'بيع', 'هل', 'ما', 'هو', 'هي', 'في', 'عن', 'على',
+    'الي', 'اللي', 'هذا', 'هذه', 'تبع', 'حق', 'مال', 'ممكن', 'لو', 'سمحت', 'كيف', 'وش', 'ايش', 'شو',
+    'اليوم', 'امس', 'مره', 'عميل', 'زبون', 'اجمالي', 'اجل', 'دين', 'ديون', 'صنف', 'اصناف', 'منتج',
+    'متجر', 'كان', 'حساب', 'رصيد', 'زياده', 'زيادات', 'ارتفع', 'ارتفاع', 'ارخص', 'اغلى', 'متبقي',
+    'فلان', 'كل', 'جميع', 'جهز', 'سجل', 'اعمل', 'عدل', 'غير', 'خلي', 'خليه', 'ارسل', 'ابعت',
+    'تذكير', 'واتساب', 'قارن', 'مقارنه', 'نقدي', 'نقد', 'كاش', 'جديد', 'جديده', 'واحد', 'اثنين',
   ]);
 
-  const cleaned = normalizeArabic(question || '')
+  const rawTokens = normalizeArabic(question || '')
     .replace(/[؟?!.,،:؛"'()[\]{}\/\\-]/g, ' ')
     .split(/\s+/)
     .map((w) => w.trim())
-    .filter((w) => w.length >= 2 && !stopWords.has(w));
+    .filter((w) => w.length >= 2);
 
-  const expanded = new Set(cleaned);
-  for (const w of cleaned) {
-    if (w.startsWith('ال') && w.length > 3) expanded.add(w.slice(2));
+  const expanded = new Set();
+  for (const w of rawTokens) {
+    const noWaw = w.startsWith('و') && w.length > 3 ? w.slice(1) : w;
+    const bare = w.startsWith('ال') && w.length > 3 ? w.slice(2) : w;
+    const bareNoWaw = noWaw.startsWith('ال') && noWaw.length > 3 ? noWaw.slice(2) : noWaw;
+    if (
+      stopWords.has(w) ||
+      stopWords.has(bare) ||
+      stopWords.has(noWaw) ||
+      stopWords.has(bareNoWaw)
+    ) {
+      continue;
+    }
+    expanded.add(w);
+    if (bare !== w && bare.length >= 2) expanded.add(bare);
   }
   return Array.from(expanded);
 }
@@ -1166,7 +1178,7 @@ export async function askSmartAssistant({ question, history = [], settings = {},
     settings: { ...settings, aiMode: 'direct', aiModelPreference: 'flash' },
     fastChat: true,
     maxAttempts: 2,
-    timeoutMs: 15000,
+    timeoutMs: 20000,
     signal,
   });
 
@@ -1184,7 +1196,7 @@ export async function askSmartAssistant({ question, history = [], settings = {},
       ok: false,
       offline: Boolean(res.offline),
       timedOut: Boolean(res.timedOut),
-      title: res.timedOut ? 'انتهت المهلة الزمنية (15 ثانية)' : 'تعذر الاتصال بالذكاء الاصطناعي',
+      title: res.timedOut ? 'انتهت المهلة الزمنية (20 ثانية)' : 'تعذر الاتصال بالذكاء الاصطناعي',
       text: localHits
         ? `${res.error}\n\nنتائج محلية فورية:\n${localHits}`
         : res.error || 'تعذر الحصول على إجابة الآن.',
