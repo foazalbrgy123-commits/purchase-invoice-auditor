@@ -5,14 +5,121 @@ export { arabicSimilarity };
 export const GEMINI_MODELS_BASE =
   'https://generativelanguage.googleapis.com/v1beta/models';
 
-export const GEMINI_PRIMARY_URL =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
-
 export const GEMINI_FALLBACK_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.8-flash',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-2.5-pro',
 ];
+
+export const GEMINI_MODELS_CACHE_KEY = 'pia_gemini_models_cache';
+export const GEMINI_ACTIVE_MODEL_KEY = 'pia_gemini_active_model';
+const GEMINI_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const RETRYABLE_HTTP_STATUSES = new Set([404, 429, 503]);
+const MAX_FALLBACK_ATTEMPTS = 8;
+
+let memoryModelsCache = null; // { keyHash, ts, ids }
+let memoryActiveModel = '';
+
+function safeStorageGet(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (value === null || value === undefined || value === '') {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, String(value));
+      }
+    }
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+function apiKeyFingerprint(apiKey) {
+  const s = String(apiKey || '').trim();
+  if (!s) return '';
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${s.length}_${(h >>> 0).toString(16)}`;
+}
+
+export function normalizeModelPreference(pref) {
+  const p = String(pref || '').trim().toLowerCase();
+  if (p === 'flash' || p === 'pro') return p;
+  return 'auto';
+}
+
+export function getActiveGeminiModel() {
+  if (memoryActiveModel) return memoryActiveModel;
+  const saved = safeStorageGet(GEMINI_ACTIVE_MODEL_KEY) || '';
+  if (saved) memoryActiveModel = saved;
+  return memoryActiveModel;
+}
+
+export function setActiveGeminiModel(model) {
+  const clean = String(model || '').replace(/^models\//, '').trim();
+  if (!clean) return '';
+  memoryActiveModel = clean;
+  safeStorageSet(GEMINI_ACTIVE_MODEL_KEY, clean);
+  return clean;
+}
+
+export function clearGeminiModelCache() {
+  memoryModelsCache = null;
+  safeStorageSet(GEMINI_MODELS_CACHE_KEY, '');
+}
+
+function readCachedModelIds(apiKey) {
+  const keyHash = apiKeyFingerprint(apiKey);
+  if (!keyHash) return null;
+  const now = Date.now();
+  if (
+    memoryModelsCache &&
+    memoryModelsCache.keyHash === keyHash &&
+    now - memoryModelsCache.ts < GEMINI_CACHE_TTL_MS &&
+    Array.isArray(memoryModelsCache.ids) &&
+    memoryModelsCache.ids.length > 0
+  ) {
+    return memoryModelsCache.ids;
+  }
+  try {
+    const raw = safeStorageGet(GEMINI_MODELS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      parsed.keyHash === keyHash &&
+      now - Number(parsed.ts || 0) < GEMINI_CACHE_TTL_MS &&
+      Array.isArray(parsed.ids) &&
+      parsed.ids.length > 0
+    ) {
+      memoryModelsCache = parsed;
+      return parsed.ids;
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function writeCachedModelIds(apiKey, ids) {
+  const keyHash = apiKeyFingerprint(apiKey);
+  if (!keyHash || !Array.isArray(ids) || ids.length === 0) return;
+  const entry = { keyHash, ts: Date.now(), ids: Array.from(new Set(ids)) };
+  memoryModelsCache = entry;
+  safeStorageSet(GEMINI_MODELS_CACHE_KEY, JSON.stringify(entry));
+}
 
 const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. استخرج البيانات كما هي مطبوعة حرفياً دون تصحيح الأخطاء الحسابية للمورد.
 مهم جداً:
@@ -36,50 +143,172 @@ const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. �
 }`;
 
 function getGeminiUrl(model) {
-  if (model === 'gemini-3.5-flash-lite') {
-    return GEMINI_PRIMARY_URL;
-  }
-  return `${GEMINI_MODELS_BASE}/${model}:generateContent`;
+  const clean = String(model || '').replace(/^models\//, '').trim();
+  return `${GEMINI_MODELS_BASE}/${clean}:generateContent`;
 }
 
-function scoreModelForInvoice(name) {
-  const n = name.toLowerCase();
-  if (/embed|tts|image|imagen|veo|audio|aqa|robotics|live|computer-use|bison|gecko/.test(n)) {
+/**
+ * Scores a Gemini model ID according to stability, version recency, and user preference.
+ * Returns negative score for unsupported/non-multimodal models.
+ */
+export function scoreGeminiModel(name, preference = 'auto') {
+  const n = String(name || '').replace(/^models\//, '').toLowerCase();
+  if (!n || !n.includes('gemini')) return -100;
+  if (
+    /embed|tts|image|imagen|veo|audio|aqa|robotics|live|computer-use|bison|gecko|whisper|learnlm|thinking-exp|native-audio|dialog|transcribe|robotics/.test(
+      n
+    )
+  ) {
     return -100;
   }
-  let score = 0;
-  if (n.includes('gemini')) score += 50;
-  if (n.includes('flash')) score += 30;
-  if (n.includes('flash-lite')) score += 10;
-  if (n.includes('pro')) score += 15;
+
+  const pref = normalizeModelPreference(preference);
+  const isPreview = /\bpreview\b|preview-/.test(n);
+  const isExp = /\bexp\b|experimental|-exp/.test(n);
+  const isLatestAlias = /-latest$/.test(n);
+  const isFlashLite = n.includes('flash-lite');
+  const isFlash = n.includes('flash') && !isFlashLite;
+  const isPro = n.includes('pro');
+
+  let score = 100;
+
+  // Stability bonus: strongly prefer latest stable over preview/exp
+  if (!isPreview && !isExp) {
+    score += isLatestAlias ? 35 : 70;
+  } else if (isPreview) {
+    score += 10;
+  }
+
+  // Version bonus (e.g. 2.5 -> +250, 3.0 -> +300, 2.0 -> +200, 1.5 -> +150)
   const verMatch = n.match(/gemini-(\d+(?:\.\d+)?)/);
-  if (verMatch) score += parseFloat(verMatch[1]) * 10;
-  if (n.includes('preview') || n.includes('exp')) score -= 5;
+  if (verMatch) {
+    score += Math.round(parseFloat(verMatch[1]) * 100);
+  } else if (isLatestAlias) {
+    // Alias like gemini-flash-latest tracks a current release, slightly below explicit stable version
+    score += 210;
+  }
+
+  // Preference weighting
+  if (pref === 'pro') {
+    if (isPro) score += 240;
+    else if (isFlash) score += 160;
+    else if (isFlashLite) score += 100;
+  } else {
+    // 'auto' and 'flash' favor latest stable Flash for fast daily responsiveness
+    if (isFlash) score += 260;
+    else if (isFlashLite) score += 210;
+    else if (isPro) score += 110;
+  }
+
+  // Minor preference against older tiny/8b models
+  if (n.includes('8b')) score -= 25;
+  // Prefer un-pinned clean IDs over dated snapshots like -001 / -002 when version matches
+  if (/-\d{3}$/.test(n)) score -= 5;
+  // Prefer standard over deprecated 1.0
+  if (verMatch && parseFloat(verMatch[1]) < 1.5) score -= 200;
+
   return score;
 }
 
-async function discoverAvailableModels(apiKey, alreadyTried) {
-  try {
-    const res = await fetch(GEMINI_MODELS_BASE, {
-      method: 'GET',
-      headers: { 'x-goog-api-key': apiKey },
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const models = Array.isArray(data?.models) ? data.models : [];
-    return models
-      .filter(
-        (m) =>
-          Array.isArray(m.supportedGenerationMethods) &&
-          m.supportedGenerationMethods.includes('generateContent')
-      )
-      .map((m) => String(m.name || '').replace(/^models\//, ''))
-      .filter((id) => id && !alreadyTried.has(id) && scoreModelForInvoice(id) > 0)
-      .sort((a, b) => scoreModelForInvoice(b) - scoreModelForInvoice(a))
-      .slice(0, 4);
-  } catch {
-    return [];
+/**
+ * Ranks model IDs for a given preference ('auto' | 'flash' | 'pro'),
+ * keeping only valid Gemini generateContent candidates.
+ */
+export function rankGeminiModels(modelIds, preference = 'auto') {
+  const unique = Array.from(
+    new Set(
+      (Array.isArray(modelIds) ? modelIds : [])
+        .map((id) => String(id || '').replace(/^models\//, '').trim())
+        .filter(Boolean)
+    )
+  );
+  return unique
+    .filter((id) => scoreGeminiModel(id, preference) > 0)
+    .sort((a, b) => scoreGeminiModel(b, preference) - scoreGeminiModel(a, preference));
+}
+
+/**
+ * Queries GET /v1beta/models to dynamically discover working generateContent models
+ * for the user's API key. Uses a 6-hour localStorage/memory cache per key fingerprint.
+ */
+export async function discoverAvailableModels(apiKey, options = {}) {
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) return [];
+
+  // Backward-compatible signature if a Set was passed as 2nd arg
+  const opts =
+    options instanceof Set
+      ? { exclude: options, preference: 'auto', forceRefresh: false }
+      : options || {};
+  const preference = normalizeModelPreference(opts.preference);
+  const forceRefresh = Boolean(opts.forceRefresh);
+  const exclude = opts.exclude instanceof Set ? opts.exclude : new Set();
+
+  let rawIds = !forceRefresh ? readCachedModelIds(cleanKey) : null;
+
+  if (!rawIds) {
+    try {
+      const res = await fetch(`${GEMINI_MODELS_BASE}?pageSize=100`, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': cleanKey },
+      });
+      if (!res.ok) {
+        // Return stale cached IDs if available on transient failure
+        rawIds = readCachedModelIds(cleanKey) || [];
+      } else {
+        const data = await res.json();
+        const models = Array.isArray(data?.models) ? data.models : [];
+        rawIds = models
+          .filter(
+            (m) =>
+              Array.isArray(m?.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent')
+          )
+          .map((m) => String(m.name || '').replace(/^models\//, '').trim())
+          .filter((id) => id && scoreGeminiModel(id, preference) > 0);
+        if (rawIds.length > 0) {
+          writeCachedModelIds(cleanKey, rawIds);
+        }
+      }
+    } catch {
+      rawIds = readCachedModelIds(cleanKey) || [];
+    }
   }
+
+  return rankGeminiModels(rawIds, preference).filter((id) => !exclude.has(id));
+}
+
+/**
+ * Builds the ordered fallback model queue:
+ * 1) Dynamically discovered latest stable models matching user preference
+ * 2) Ranked static safety fallback models if discovery is unavailable/empty
+ */
+export async function buildGeminiModelQueue({
+  apiKey,
+  preferredModel = '',
+  preference = 'auto',
+} = {}) {
+  const pref = normalizeModelPreference(preference);
+  const discovered = await discoverAvailableModels(apiKey, { preference: pref });
+  const rankedStatic = rankGeminiModels(GEMINI_FALLBACK_MODELS, pref);
+
+  const queue = [];
+  const pushUnique = (id) => {
+    const clean = String(id || '').replace(/^models\//, '').trim();
+    if (clean && !queue.includes(clean)) queue.push(clean);
+  };
+
+  // Multi-part invoice continuity: honor preferredModel first only if valid/discovered (or discovery empty)
+  if (
+    preferredModel &&
+    (discovered.length === 0 || discovered.includes(preferredModel))
+  ) {
+    pushUnique(preferredModel);
+  }
+  for (const m of discovered) pushUnique(m);
+  for (const m of rankedStatic) pushUnique(m);
+
+  return queue;
 }
 
 function extractGoogleErrorMessage(rawText) {
@@ -515,9 +744,8 @@ export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
 }
 
 /**
- * Direct client-side Gemini API call with automatic HTTP 404 model fallback:
- * 1) ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
- * 2) If all return 404, auto-discovers working generateContent models via ListModels.
+ * Direct client-side Gemini API call with dynamic auto-latest discovery (/v1beta/models)
+ * and silent automatic fallback on HTTP 404, 429, and 503.
  */
 async function callDirectGeminiWithFallback({
   apiKey,
@@ -528,6 +756,7 @@ async function callDirectGeminiWithFallback({
   partIndex = null,
   totalParts = null,
   preferredModel = '',
+  preference = 'auto',
 }) {
   const partHint =
     partIndex && totalParts && totalParts > 1
@@ -538,17 +767,14 @@ async function callDirectGeminiWithFallback({
   if (rawText?.trim()) parts.push({ text: `نص الفاتورة:\n${rawText.trim()}` });
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
 
-  const queue = [];
-  if (preferredModel) queue.push(preferredModel);
-  for (const m of GEMINI_FALLBACK_MODELS) {
-    if (!queue.includes(m)) queue.push(m);
-  }
+  const pref = normalizeModelPreference(preference);
+  const queue = await buildGeminiModelQueue({ apiKey, preferredModel, preference: pref });
 
   const tried = new Set();
   const attempts = [];
-  let discovered = false;
+  let refreshedDiscovery = false;
 
-  while (queue.length > 0) {
+  while (queue.length > 0 && attempts.length < MAX_FALLBACK_ATTEMPTS) {
     const model = queue.shift();
     if (!model || tried.has(model)) continue;
     tried.add(model);
@@ -587,15 +813,25 @@ async function callDirectGeminiWithFallback({
         throw err;
       }
       const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      return { model, raw: JSON.parse(cleaned), attempts };
+      let parsed;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch (parseErr) {
+        const err = new Error(`النموذج (${model}) أرجع صيغة JSON غير مكتملة: ${parseErr.message}`);
+        err.model = model;
+        err.googleMessage = parseErr.message;
+        throw err;
+      }
+      setActiveGeminiModel(model);
+      return { model, raw: parsed, attempts };
     }
 
     const rawErr = await res.text();
     const googleMessage = extractGoogleErrorMessage(rawErr);
     attempts.push({ model, status: res.status, message: googleMessage });
 
-    // Continue automatic fallback ONLY on HTTP 404
-    if (res.status !== 404) {
+    // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
+    if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
       const err = new Error(`النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`);
       err.model = model;
       err.status = res.status;
@@ -603,19 +839,23 @@ async function callDirectGeminiWithFallback({
       throw err;
     }
 
-    // If static fallback list exhausted with 404, query ListModels once to auto-discover working models!
-    if (queue.length === 0 && !discovered) {
-      discovered = true;
-      const autoModels = await discoverAvailableModels(apiKey, tried);
-      queue.push(...autoModels);
+    // If queued models are exhausted with retryable errors, force-refresh ListModels once
+    if (queue.length === 0 && !refreshedDiscovery) {
+      refreshedDiscovery = true;
+      const freshModels = await discoverAvailableModels(apiKey, {
+        preference: pref,
+        forceRefresh: true,
+        exclude: tried,
+      });
+      queue.push(...freshModels);
     }
   }
 
-  // All fallback + discovered models returned 404
-  const details = attempts.map((a) => `• ${a.model} [404]: ${a.message}`).join('\n');
-  const err = new Error(`فشلت جميع نماذج Gemini الاحتياطية (404):\n${details}`);
-  err.model = attempts[attempts.length - 1]?.model || GEMINI_FALLBACK_MODELS[0];
-  err.status = 404;
+  const lastAttempt = attempts[attempts.length - 1];
+  const details = attempts.map((a) => `• ${a.model} [${a.status}]: ${a.message}`).join('\n');
+  const err = new Error(`فشلت جميع نماذج Gemini المتاحة:\n${details}`);
+  err.model = lastAttempt?.model || GEMINI_FALLBACK_MODELS[0];
+  err.status = lastAttempt?.status || 404;
   err.googleMessage = details;
   throw err;
 }
@@ -638,6 +878,7 @@ export async function extractInvoice({
 }) {
   const defaultCurrency = settings.defaultCurrency || 'YER';
   const mode = settings.aiMode || 'auto';
+  const modelPreference = normalizeModelPreference(settings.aiModelPreference);
   const hasKey = Boolean(settings.geminiApiKey && settings.geminiApiKey.trim().length > 10);
 
   // Offline / Local mode
@@ -675,6 +916,7 @@ export async function extractInvoice({
         partIndex,
         totalParts,
         preferredModel,
+        preference: modelPreference,
       });
       return {
         ok: true,
@@ -724,6 +966,7 @@ export async function extractInvoice({
           partIndex,
           totalParts,
           preferredModel,
+          aiModelPreference: modelPreference,
         }),
         signal: controller.signal,
       });
@@ -847,8 +1090,9 @@ export async function extractMultiPartInvoice({ parts, settings = {}, onProgress
 }
 
 /**
- * Reusable Gemini JSON call helper (used by Quick Cashier WhatsApp & order-sheet parsing).
- * Reuses the exact same 404 fallback chain and ListModels auto-discovery as invoice auditing.
+ * Reusable Gemini JSON call helper (used by Actionable Smart Assistant & Quick Cashier parsing).
+ * Uses dynamic /v1beta/models discovery with preference ranking ('auto' | 'flash' | 'pro')
+ * and silent fallback on HTTP 404, 429, and 503.
  */
 export async function runGeminiJsonPrompt({
   prompt,
@@ -861,6 +1105,7 @@ export async function runGeminiJsonPrompt({
 }) {
   const apiKey = String(settings.geminiApiKey || '').trim();
   const mode = settings.aiMode || 'auto';
+  const preference = normalizeModelPreference(settings.aiModelPreference);
   const hasKey = apiKey.length > 10;
 
   if (!navigator.onLine) {
@@ -893,18 +1138,13 @@ export async function runGeminiJsonPrompt({
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
 
   const contents = [...normalizedHistory, { role: 'user', parts }];
-
-  const queue = [];
-  if (preferredModel) queue.push(preferredModel);
-  for (const m of GEMINI_FALLBACK_MODELS) {
-    if (!queue.includes(m)) queue.push(m);
-  }
+  const queue = await buildGeminiModelQueue({ apiKey, preferredModel, preference });
 
   const tried = new Set();
   const attempts = [];
-  let discovered = false;
+  let refreshedDiscovery = false;
 
-  while (queue.length > 0) {
+  while (queue.length > 0 && attempts.length < MAX_FALLBACK_ATTEMPTS) {
     const model = queue.shift();
     if (!model || tried.has(model)) continue;
     tried.add(model);
@@ -950,14 +1190,26 @@ export async function runGeminiJsonPrompt({
         };
       }
       const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      return { ok: true, model, data: JSON.parse(cleaned) };
+      let parsed;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch (parseErr) {
+        return {
+          ok: false,
+          model,
+          error: `النموذج (${model}) أرجع صيغة JSON غير مكتملة: ${parseErr.message}`,
+        };
+      }
+      setActiveGeminiModel(model);
+      return { ok: true, model, data: parsed };
     }
 
     const rawErr = await res.text();
     const googleMessage = extractGoogleErrorMessage(rawErr);
     attempts.push({ model, status: res.status, message: googleMessage });
 
-    if (res.status !== 404) {
+    // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
+    if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
       return {
         ok: false,
         model,
@@ -966,18 +1218,23 @@ export async function runGeminiJsonPrompt({
       };
     }
 
-    if (queue.length === 0 && !discovered) {
-      discovered = true;
-      const autoModels = await discoverAvailableModels(apiKey, tried);
-      queue.push(...autoModels);
+    if (queue.length === 0 && !refreshedDiscovery) {
+      refreshedDiscovery = true;
+      const freshModels = await discoverAvailableModels(apiKey, {
+        preference,
+        forceRefresh: true,
+        exclude: tried,
+      });
+      queue.push(...freshModels);
     }
   }
 
-  const details = attempts.map((a) => `• ${a.model} [404]: ${a.message}`).join('\n');
+  const lastAttempt = attempts[attempts.length - 1];
+  const details = attempts.map((a) => `• ${a.model} [${a.status}]: ${a.message}`).join('\n');
   return {
     ok: false,
-    model: attempts[attempts.length - 1]?.model || GEMINI_FALLBACK_MODELS[0],
-    status: 404,
-    error: `فشلت جميع نماذج Gemini الاحتياطية (404):\n${details}`,
+    model: lastAttempt?.model || GEMINI_FALLBACK_MODELS[0],
+    status: lastAttempt?.status || 404,
+    error: `فشلت جميع نماذج Gemini المتاحة:\n${details}`,
   };
 }

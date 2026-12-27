@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   priceSpikeThreshold: 10,
   theme: 'light', // 'light' | 'dark' | 'auto'
   aiMode: 'auto', // 'auto' | 'netlify' | 'direct' | 'local'
+  aiModelPreference: 'auto', // 'auto' | 'flash' | 'pro'
   geminiApiKey: '',
   autoUpdate: true,
   seeded: false,

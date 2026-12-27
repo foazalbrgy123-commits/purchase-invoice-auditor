@@ -1,5 +1,11 @@
 // Settings View — AI configuration, Audit rules, Thermal Print Settings, Instant PWA updates, Install Android App, & Local Storage Manager
 import {
+  clearGeminiModelCache,
+  discoverAvailableModels,
+  getActiveGeminiModel,
+  setActiveGeminiModel,
+} from '../core/ai.js';
+import {
   copyBackupToClipboard,
   exportBackupToFile,
   parseAndValidateBackup,
@@ -187,7 +193,24 @@ export function renderSettingsView({
             placeholder="AIzaSy..."
             value="${escapeHtml(settings.geminiApiKey || '')}"
           />
-          <span class="text-xs text-muted">يبدأ التطبيق بـ <code dir="ltr" style="white-space:nowrap;">gemini-3.5-flash-lite</code> ثم <code dir="ltr" style="white-space:nowrap;">gemini-3.8-flash</code> ثم <code dir="ltr" style="white-space:nowrap;">gemini-2.5-flash</code> مع اكتشاف تلقائي عبر <code dir="ltr">ListModels</code> عند حدوث 404. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
+          <span class="text-xs text-muted">يكتشف التطبيق تلقائياً أحدث نموذج مستقر عبر <code dir="ltr">/v1beta/models</code> مع تبديل صامت تلقائي عند أخطاء <code dir="ltr">404 / 429 / 503</code>. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
+        </div>
+        <div class="field">
+          <label for="s-ai-model-pref">نموذج الذكاء الاصطناعي</label>
+          <select id="s-ai-model-pref" class="select">
+            <option value="auto" ${(settings.aiModelPreference || 'auto') === 'auto' ? 'selected' : ''}>تلقائي (أحدث نموذج متاح)</option>
+            <option value="flash" ${settings.aiModelPreference === 'flash' ? 'selected' : ''}>سريع (Flash) — الأفضل للكاشير والردود الفورية</option>
+            <option value="pro" ${settings.aiModelPreference === 'pro' ? 'selected' : ''}>احترافي (Pro) — الأفضل لتدقيق الفواتير المعقدة والتحليل</option>
+          </select>
+          <div class="row-between" style="gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap;">
+            <span class="text-xs text-muted">
+              النموذج النشط حالياً:
+              <code id="s-active-model-name" dir="ltr" style="font-weight:700;color:var(--primary);">${escapeHtml(getActiveGeminiModel() || 'لم يُكتشف بعد (سيُحدّد تلقائياً)')}</code>
+            </span>
+            <button type="button" class="btn btn-outlined btn-sm" id="btn-refresh-ai-model" style="padding:2px 8px;min-height:28px;font-size:11px;">
+              ${icon('refresh')} تحديث القائمة
+            </button>
+          </div>
         </div>
         <div class="divider"></div>
         <div class="row-between wrap" style="gap:10px;align-items:center;">
@@ -680,13 +703,70 @@ export function renderSettingsView({
         showToast('تمت استعادة الصورة الافتراضية', 'ok');
       });
 
+      const modelPrefSelect = root.querySelector('#s-ai-model-pref');
+      const geminiKeyInput = root.querySelector('#s-gemini-key');
+      const refreshModelBtn = root.querySelector('#btn-refresh-ai-model');
+
+      const updateActiveModelLabel = (text) => {
+        const labelEl = document.getElementById('s-active-model-name');
+        if (labelEl) labelEl.textContent = text;
+      };
+
+      const probeActiveModel = async ({ forceRefresh = false, showFeedback = false, apiKeyOverride = null, prefOverride = null } = {}) => {
+        const apiKey = String(apiKeyOverride !== null ? apiKeyOverride : geminiKeyInput?.value || '').trim();
+        const preference = prefOverride !== null ? prefOverride : modelPrefSelect?.value || 'auto';
+        if (apiKey.length <= 10) {
+          if (showFeedback) showToast('أدخل مفتاح Gemini API أولاً لاكتشاف النماذج المتاحة', 'warn');
+          return;
+        }
+        if (!navigator.onLine) {
+          if (showFeedback) showToast('لا يوجد اتصال بالإنترنت لفحص النماذج حالياً', 'warn');
+          return;
+        }
+        if (refreshModelBtn) refreshModelBtn.disabled = true;
+        updateActiveModelLabel('جاري الفحص...');
+        try {
+          const models = await discoverAvailableModels(apiKey, { preference, forceRefresh });
+          if (models.length > 0) {
+            setActiveGeminiModel(models[0]);
+            updateActiveModelLabel(models[0]);
+            if (showFeedback) showToast(`تم تحديد أحدث نموذج متاح: ${models[0]}`, 'ok');
+          } else {
+            const fallbackLabel = getActiveGeminiModel() || 'لم يُكتشف بعد (سيُحدّد تلقائياً)';
+            updateActiveModelLabel(fallbackLabel);
+            if (showFeedback) showToast('تعذر جلب قائمة النماذج — تأكد من صلاحية مفتاح API', 'warn');
+          }
+        } finally {
+          const btnNow = document.getElementById('btn-refresh-ai-model');
+          if (btnNow) btnNow.disabled = false;
+        }
+      };
+
+      modelPrefSelect?.addEventListener('change', () => {
+        const apiKey = String(geminiKeyInput?.value || '').trim();
+        if (apiKey.length > 10 && navigator.onLine) {
+          probeActiveModel({ forceRefresh: false, showFeedback: false });
+        }
+      });
+
+      refreshModelBtn?.addEventListener('click', () => {
+        probeActiveModel({ forceRefresh: true, showFeedback: true });
+      });
+
       root.querySelector('#btn-save-settings')?.addEventListener('click', () => {
         if (otaUrlInput) {
           setCustomOtaUrl(otaUrlInput.value);
         }
+        const nextKey = root.querySelector('#s-gemini-key').value.trim();
+        const nextPref = root.querySelector('#s-ai-model-pref')?.value || 'auto';
+        const keyChanged = nextKey !== String(settings.geminiApiKey || '').trim();
+        const prefChanged = nextPref !== String(settings.aiModelPreference || 'auto');
+        if (keyChanged) clearGeminiModelCache();
+
         onSaveSettings({
           aiMode: root.querySelector('#s-ai-mode').value,
-          geminiApiKey: root.querySelector('#s-gemini-key').value.trim(),
+          aiModelPreference: nextPref,
+          geminiApiKey: nextKey,
           storeName: root.querySelector('#s-store').value.trim() || 'متجرنا',
           defaultCurrency: root.querySelector('#s-currency').value,
           defaultTaxRate: Math.max(0, toNumber(root.querySelector('#s-tax').value, 0)),
@@ -695,6 +775,17 @@ export function renderSettingsView({
           theme: root.querySelector('#s-theme').value,
         });
         showToast('تم حفظ الإعدادات بنجاح', 'ok');
+
+        if ((keyChanged || prefChanged) && nextKey.length > 10 && navigator.onLine) {
+          setTimeout(() => {
+            probeActiveModel({
+              forceRefresh: keyChanged,
+              showFeedback: false,
+              apiKeyOverride: nextKey,
+              prefOverride: nextPref,
+            });
+          }, 80);
+        }
       });
 
       root.querySelector('#btn-load-demo')?.addEventListener('click', () => {
