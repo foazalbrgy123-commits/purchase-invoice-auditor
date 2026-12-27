@@ -289,6 +289,8 @@ export function renderCashierView({
   purchaseInvoices = [],
   customUnits = [],
   settings = {},
+  autoOpenWhatsapp = false,
+  onOpenAssistant,
   onAddUnit,
   onChangeSubTab,
   onChangeLogDate,
@@ -317,6 +319,7 @@ export function renderCashierView({
   let aiBusy = false;
   let aiStatusText = '';
   let metaExpanded = false;
+  let pendingAutoWa = Boolean(autoOpenWhatsapp);
 
   function formatShortDate(iso) {
     const clean = String(iso || todayISO()).trim();
@@ -357,27 +360,39 @@ export function renderCashierView({
 
   function renderSubTabsHtml() {
     return `
-      <div class="cashier-subtabs" role="tablist" aria-label="أقسام الكاشير السريع">
+      <div class="cashier-top-bar">
+        <div class="cashier-subtabs" role="tablist" aria-label="أقسام الكاشير السريع">
+          <button
+            type="button"
+            class="cashier-subtab ${subTab === 'new' ? 'active' : ''}"
+            data-cashier-tab="new"
+            role="tab"
+            aria-selected="${subTab === 'new' ? 'true' : 'false'}"
+          >
+            ${icon('receipt')}
+            <span>${saleDraft.isEditing ? `تعديل #${escapeHtml(saleDraft.invoiceNumber)}` : 'فاتورة جديدة'}</span>
+          </button>
+          <button
+            type="button"
+            class="cashier-subtab ${subTab === 'log' ? 'active' : ''}"
+            data-cashier-tab="log"
+            role="tab"
+            aria-selected="${subTab === 'log' ? 'true' : 'false'}"
+          >
+            ${icon('list')}
+            <span>سجل المبيعات</span>
+            ${todayCount > 0 ? `<span class="cashier-count-pill num">${todayCount}</span>` : ''}
+          </button>
+        </div>
         <button
           type="button"
-          class="cashier-subtab ${subTab === 'new' ? 'active' : ''}"
-          data-cashier-tab="new"
-          role="tab"
-          aria-selected="${subTab === 'new' ? 'true' : 'false'}"
+          class="cashier-ai-shortcut"
+          id="btn-cashier-ai-shortcut"
+          title="فتح المساعد الذكي (AI)"
+          aria-label="المساعد الذكي"
         >
-          ${icon('receipt')}
-          <span>${saleDraft.isEditing ? `تعديل #${escapeHtml(saleDraft.invoiceNumber)}` : 'فاتورة مبيعات جديدة'}</span>
-        </button>
-        <button
-          type="button"
-          class="cashier-subtab ${subTab === 'log' ? 'active' : ''}"
-          data-cashier-tab="log"
-          role="tab"
-          aria-selected="${subTab === 'log' ? 'true' : 'false'}"
-        >
-          ${icon('list')}
-          <span>سجل المبيعات اليومي</span>
-          ${todayCount > 0 ? `<span class="cashier-count-pill num">${todayCount}</span>` : ''}
+          ${icon('messageCircle')}
+          <span>AI</span>
         </button>
       </div>
     `;
@@ -1523,6 +1538,18 @@ export function renderCashierView({
         onChangeSubTab?.(btn.dataset.cashierTab);
       });
     });
+
+    // Compact fixed AI Chat shortcut inside Cashier header bar
+    root.querySelector('#btn-cashier-ai-shortcut')?.addEventListener('click', () => {
+      onOpenAssistant?.({ startVoice: false });
+    });
+
+    if (pendingAutoWa && subTab === 'new') {
+      pendingAutoWa = false;
+      setTimeout(() => {
+        openWhatsappOrderModal(root);
+      }, 40);
+    }
 
     // ----- Daily Log View bindings -----
     if (subTab === 'log') {

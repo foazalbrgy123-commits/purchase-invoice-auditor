@@ -1,15 +1,15 @@
 /* ============================================================================
-   مدقق فواتير التعاون — Design System & Mobile-First RTL Stylesheet
-   Brand Identity: Royal Blue #0D3B94 • Warm Orange #E57D00 • Off-White #F8FAFC
+   مدقق فواتير التعاون — Fintech Clean Design System (v1.8.0)
+   Brand Identity: Deep Royal Blue #13367A • Orange #F56407 • Light Canvas #F6F7F9
    ============================================================================ */
 
 :root {
-  /* Core Surfaces — Crisp Cooperation Off-White */
-  --bg: #f8fafc;
+  /* Core Surfaces — Fintech Clean */
+  --bg: #f6f7f9;
   --bg-elevated: #ffffff;
   --surface: #ffffff;
-  --surface-subtle: #f1f5f9;
-  --surface-hover: #e8eef5;
+  --surface-subtle: #eff1f5;
+  --surface-hover: #e6eaf2;
 
   /* Ink & Typography */
   --ink: #0f172a;
@@ -17,19 +17,25 @@
   --ink-muted: #64748b;
   --ink-inverse: #ffffff;
 
-  /* Brand — Cooperation Royal Blue & Warm Orange */
-  --brand: #0d3b94;
-  --brand-hover: #092c70;
-  --brand-soft: #e8eefb;
-  --brand-soft-strong: #cddaf5;
-  --brand-ink: #082866;
+  /* Brand — Deep Royal Blue & Vibrant Orange */
+  --brand: #13367a;
+  --brand-hover: #0e2a61;
+  --brand-soft: #eaeff9;
+  --brand-soft-strong: #d0dcf2;
+  --brand-ink: #0e285c;
 
-  --accent: #e57d00;
-  --accent-hover: #c96c00;
-  --accent-soft: #fff3e0;
-  --accent-border: #fbd38d;
+  --accent: #f56407;
+  --accent-hover: #dd5702;
+  --accent-soft: #fff1e8;
+  --accent-border: #fdba8c;
 
-  /* Semantic Status (kept clear & distinct) */
+  /* Duotone Icon Variables */
+  --fc-icon-primary: #13367a;
+  --fc-icon-primary-soft: rgba(19, 54, 122, 0.1);
+  --fc-icon-accent: #f56407;
+  --fc-icon-accent-soft: rgba(245, 100, 7, 0.14);
+
+  /* Semantic Status */
   --ok: #15803d;
   --ok-soft: #dcfce7;
   --warn: #b45309;
@@ -38,29 +44,29 @@
   --danger: #be123c;
   --danger-soft: #ffe4e6;
   --danger-border: #fda4af;
-  --info: #0d3b94;
-  --info-soft: #e8eefb;
+  --info: #13367a;
+  --info-soft: #eaeff9;
 
   /* Borders & Dividers */
-  --border: rgba(13, 59, 148, 0.1);
-  --border-strong: rgba(13, 59, 148, 0.18);
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(19, 54, 122, 0.18);
 
-  /* Elevation */
-  --shadow-xs: 0 1px 2px rgba(13, 59, 148, 0.05);
-  --shadow-sm: 0 2px 8px rgba(13, 59, 148, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --shadow-md: 0 10px 28px rgba(13, 59, 148, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04);
-  --shadow-lg: 0 20px 50px rgba(13, 59, 148, 0.16);
+  /* Soft Elevation */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 4px 14px rgba(19, 54, 122, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 10px 28px rgba(19, 54, 122, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 20px 48px rgba(19, 54, 122, 0.16);
 
   /* Radii */
   --r-xs: 8px;
   --r-sm: 12px;
   --r-md: 16px;
-  --r-lg: 22px;
+  --r-lg: 20px;
   --r-pill: 999px;
 
   /* Layout Tokens */
-  --font: 'Cairo', 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, Arial, sans-serif;
-  --header-h: 62px;
+  --font: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, Arial, sans-serif;
+  --header-h: 64px;
   --nav-h: 68px;
   --rail-w: 248px;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -73,45 +79,50 @@
 }
 
 :root[data-theme='dark'] {
-  --bg: #0a1222;
-  --bg-elevated: #0f1b33;
-  --surface: #132240;
-  --surface-subtle: #1a2c4f;
-  --surface-hover: #213761;
+  --bg: #0b1120;
+  --bg-elevated: #111b30;
+  --surface: #15213a;
+  --surface-subtle: #1c2b4a;
+  --surface-hover: #24365c;
 
   --ink: #f1f5f9;
   --ink-secondary: #cbd5e1;
   --ink-muted: #94a3b8;
   --ink-inverse: #ffffff;
 
-  --brand: #4f83f1;
-  --brand-hover: #6c98f5;
-  --brand-soft: rgba(79, 131, 241, 0.16);
-  --brand-soft-strong: rgba(79, 131, 241, 0.28);
-  --brand-ink: #b9d1ff;
+  --brand: #5b8def;
+  --brand-hover: #7aa3f4;
+  --brand-soft: rgba(91, 141, 239, 0.16);
+  --brand-soft-strong: rgba(91, 141, 239, 0.28);
+  --brand-ink: #c7d9ff;
 
-  --accent: #ff9d2e;
-  --accent-hover: #ffb157;
-  --accent-soft: rgba(229, 125, 0, 0.18);
-  --accent-border: rgba(255, 157, 46, 0.42);
+  --accent: #ff7c29;
+  --accent-hover: #ff944d;
+  --accent-soft: rgba(245, 100, 7, 0.18);
+  --accent-border: rgba(255, 124, 41, 0.42);
+
+  --fc-icon-primary: #8fb4ff;
+  --fc-icon-primary-soft: rgba(143, 180, 255, 0.14);
+  --fc-icon-accent: #ff8e47;
+  --fc-icon-accent-soft: rgba(255, 142, 71, 0.16);
 
   --ok: #34d399;
-  --ok-soft: rgba(52, 211, 153, 0.14);
+  --ok-soft: rgba(52, 211, 153, 0.15);
   --warn: #fbbf24;
-  --warn-soft: rgba(251, 191, 36, 0.14);
+  --warn-soft: rgba(251, 191, 36, 0.15);
   --warn-border: rgba(251, 191, 36, 0.35);
   --danger: #fb7185;
-  --danger-soft: rgba(251, 113, 133, 0.14);
+  --danger-soft: rgba(251, 113, 133, 0.15);
   --danger-border: rgba(251, 113, 133, 0.35);
-  --info: #60a5fa;
-  --info-soft: rgba(96, 165, 250, 0.16);
+  --info: #7aa3f4;
+  --info-soft: rgba(91, 141, 239, 0.18);
 
   --border: rgba(241, 245, 249, 0.09);
-  --border-strong: rgba(241, 245, 249, 0.18);
+  --border-strong: rgba(143, 180, 255, 0.22);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.34);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.46);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 6px 16px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
   --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.6);
 }
 
@@ -6727,4 +6738,867 @@ body.pia-ai-sheet-open .pia-ai-fab {
 }
 
 
+
+
+/* ============================================================================
+   Fintech Clean Redesign Layer (v1.8.0)
+   Identity: Deep Royal Blue #13367A • Orange #F56407 • Canvas #F6F7F9 • White Cards
+   Typography: IBM Plex Sans Arabic (500, 600, 700) + tabular-nums for all numbers
+   ============================================================================ */
+
+/* Global tabular numerals for financial consistency */
+.num,
+.kpi-value,
+.invoice-amount,
+.fc-hero-metric-val,
+.fc-sup-total,
+.csc-amount,
+.cashier-kpi strong,
+.cashier-sale-amount strong,
+input[inputmode='decimal'],
+input[type='number'] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unified crisp 1.75px linear icon stroke weight */
+svg {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- 1. Minimal Clean Header (#F6F7F9, no logo, 2 soft buttons) ---------- */
+.app-header.fc-header {
+  height: auto;
+  min-height: calc(var(--header-h) + var(--safe-top));
+  padding: calc(var(--safe-top) + 12px) 16px 10px;
+  background: var(--bg);
+  color: var(--ink);
+  border-bottom: 1px solid transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  gap: 12px;
+}
+
+.app-header.fc-header .header-titles h1 {
+  color: var(--ink);
+  font-size: 1.24rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.app-header.fc-header .header-sub {
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+  font-weight: 500;
+  margin-top: 2px;
+  gap: 6px;
+}
+
+.app-header.fc-header .status-dot {
+  width: 8px;
+  height: 8px;
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.16);
+}
+
+.app-header.fc-header .status-dot.offline {
+  background: #94a3b8;
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.22);
+}
+
+.app-header.fc-header .status-dot.updating {
+  background: var(--brand);
+  box-shadow: 0 0 0 3px rgba(19, 54, 122, 0.16);
+}
+
+.app-header.fc-header .header-actions {
+  gap: 8px;
+}
+
+.app-header.fc-header .icon-btn.fc-icon-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--t-fast), border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.app-header.fc-header .icon-btn.fc-icon-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.app-header.fc-header .icon-btn.fc-icon-btn:hover {
+  background: var(--surface);
+  color: var(--brand);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.app-header.fc-header .header-bell-badge {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--surface);
+}
+
+/* Desktop Side Rail Branding Mark (clean, no old logo) */
+.rail-brand-mark {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #13367a;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(19, 54, 122, 0.24);
+}
+
+.rail-brand-mark svg {
+  width: 22px;
+  height: 22px;
+}
+
+.rail-item.active {
+  background: var(--brand-soft);
+  color: #13367a;
+  border-inline-start: 3px solid #f56407;
+}
+
+:root[data-theme='dark'] .rail-item.active {
+  color: #c7d9ff;
+}
+
+/* Home Container Spacing */
+.fc-home {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.app-main {
+  padding-top: 8px;
+}
+
+/* ---------- 2. Docked Smart AI Bar (white card, thin blue border, orange Talk button) ---------- */
+.fc-ai-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 8px;
+  background: var(--surface);
+  border: 1.5px solid rgba(19, 54, 122, 0.22);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+:root[data-theme='dark'] .fc-ai-bar {
+  border-color: rgba(143, 180, 255, 0.34);
+}
+
+.fc-ai-bar-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 2px;
+  text-align: start;
+}
+
+.fc-ai-bar-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--brand-soft);
+  color: #13367a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .fc-ai-bar-icon {
+  color: #8fb4ff;
+}
+
+.fc-ai-bar-icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.fc-ai-bar-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.fc-ai-bar-copy strong {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-ai-bar-copy span {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-ai-talk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: #f56407;
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(245, 100, 7, 0.32);
+  transition: transform var(--t-fast), background var(--t-fast);
+}
+
+.fc-ai-talk-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.fc-ai-talk-btn:hover {
+  background: #dd5702;
+}
+
+.fc-ai-talk-btn:active {
+  transform: scale(0.96);
+}
+
+/* ---------- 3. Split Dual Hero Cards (50% / 50% Royal Blue #13367A + Orange CTA) ---------- */
+.fc-hero-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.fc-hero-card {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 15px 13px 13px;
+  border-radius: 16px;
+  background: linear-gradient(155deg, #163e8c 0%, #13367a 62%, #0e285c 100%);
+  color: #ffffff;
+  box-shadow: 0 10px 24px rgba(19, 54, 122, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  min-width: 0;
+}
+
+.fc-hero-card::after {
+  content: '';
+  position: absolute;
+  inset-block-start: -30px;
+  inset-inline-end: -30px;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+}
+
+:root[data-theme='dark'] .fc-hero-card {
+  background: linear-gradient(155deg, #1c4496 0%, #13367a 68%, #0f295e 100%);
+  border-color: rgba(143, 180, 255, 0.22);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.44);
+}
+
+.fc-hero-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.fc-hero-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.fc-hero-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.fc-hero-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-hero-sub {
+  margin: 5px 0 0;
+  font-size: 0.71rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+  line-height: 1.3;
+}
+
+.fc-hero-metric {
+  margin-top: 12px;
+  margin-bottom: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+
+.fc-hero-metric-lbl {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.fc-hero-metric-val {
+  font-size: 1rem;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  word-break: break-word;
+}
+
+.fc-hero-metric-val small {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.fc-hero-cta {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 11px;
+  background: #f56407;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-shadow: 0 4px 12px rgba(245, 100, 7, 0.3);
+  transition: transform var(--t-fast), background var(--t-fast);
+  position: relative;
+  z-index: 1;
+}
+
+.fc-hero-cta svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.fc-hero-cta:hover {
+  background: #dd5702;
+}
+
+.fc-hero-cta:active {
+  transform: scale(0.97);
+}
+
+/* ---------- 4. Quick Actions (3x2 clean white cards with duotone blue/orange icons) ---------- */
+.fc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fc-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 2px;
+}
+
+.fc-section-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.fc-count-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.fc-section-hint {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.fc-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.fc-quick-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 92px;
+  padding: 13px 8px 11px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  text-align: center;
+  transition: transform var(--t-fast), border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.fc-quick-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.fc-quick-card:active {
+  transform: scale(0.96);
+}
+
+.fc-quick-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--surface-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:root[data-theme='dark'] .fc-quick-icon {
+  background: rgba(91, 141, 239, 0.12);
+}
+
+.fc-quick-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.fc-quick-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.fc-quick-badge {
+  position: absolute;
+  top: 7px;
+  inset-inline-start: 7px;
+  min-width: 20px;
+  height: 20px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+}
+
+.fc-quick-badge.warn {
+  background: #f56407;
+}
+
+.fc-quick-badge.danger {
+  background: #be123c;
+}
+
+/* ---------- 5. Horizontal Supplier Cards ---------- */
+.fc-suppliers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fc-supplier-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  text-align: start;
+  transition: transform var(--t-fast), border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.fc-supplier-row:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.fc-supplier-row:active {
+  transform: scale(0.99);
+}
+
+.fc-sup-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--brand-soft);
+  color: #13367a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .fc-sup-avatar {
+  color: #8fb4ff;
+}
+
+.fc-sup-avatar.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.fc-sup-avatar.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.fc-sup-avatar.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.fc-sup-avatar svg {
+  width: 21px;
+  height: 21px;
+}
+
+.fc-sup-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fc-sup-name {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-sup-meta {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.fc-dot-sep {
+  opacity: 0.6;
+}
+
+.fc-sup-end {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fc-sup-total {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.fc-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fc-status-badge.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.fc-status-badge.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.fc-status-badge.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.fc-status-badge.neutral {
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+}
+
+/* ---------- 6. Clean White Bottom Navigation + Centered Orange Camera Square ---------- */
+.bottom-nav.fc-bottom-nav {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -6px 24px rgba(15, 23, 42, 0.06);
+  grid-template-columns: repeat(5, 1fr);
+}
+
+:root[data-theme='dark'] .bottom-nav.fc-bottom-nav {
+  background: #111b30;
+  border-top-color: rgba(143, 180, 255, 0.14);
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.bottom-nav.fc-bottom-nav .nav-item {
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.active {
+  color: #13367a;
+}
+
+:root[data-theme='dark'] .bottom-nav.fc-bottom-nav .nav-item.active {
+  color: #8fb4ff;
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.active::after {
+  background: #13367a;
+  width: 22px;
+  height: 3px;
+}
+
+:root[data-theme='dark'] .bottom-nav.fc-bottom-nav .nav-item.active::after {
+  background: #ff7c29;
+}
+
+.bottom-nav.fc-bottom-nav .nav-scan-btn {
+  width: 50px;
+  height: 46px;
+  border-radius: 14px;
+  background: #f56407;
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 6px 16px rgba(245, 100, 7, 0.36);
+  transform: translateY(-2px);
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.nav-scan:hover .nav-scan-btn,
+.bottom-nav.fc-bottom-nav .nav-item.nav-scan.active .nav-scan-btn {
+  background: #dd5702;
+  transform: translateY(-3px) scale(1.03);
+}
+
+/* ---------- 7. Cashier Fixed Compact AI Shortcut ---------- */
+.cashier-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cashier-top-bar .cashier-subtabs {
+  flex: 1;
+  min-width: 0;
+}
+
+.cashier-ai-shortcut {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  color: #13367a;
+  border: 1.5px solid rgba(19, 54, 122, 0.28);
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+
+:root[data-theme='dark'] .cashier-ai-shortcut {
+  color: #8fb4ff;
+  border-color: rgba(143, 180, 255, 0.36);
+}
+
+.cashier-ai-shortcut svg {
+  width: 17px;
+  height: 17px;
+  color: #f56407;
+}
+
+.cashier-ai-shortcut:active {
+  transform: scale(0.95);
+  background: var(--brand-soft);
+}
+
+/* Hide legacy floating AI button defensively */
+.pia-ai-fab {
+  display: none !important;
+}
+
+/* Ensure crisp buttons & primary colors match Fintech Clean #13367A / #F56407 */
+.btn-primary {
+  background: #13367a;
+  color: #ffffff;
+  border: 1px solid transparent;
+  box-shadow: 0 4px 12px rgba(19, 54, 122, 0.22);
+}
+
+.btn-primary:hover {
+  background: #0e2a61;
+}
+
+.btn-cta,
+.cashier-save-print-btn {
+  background: #f56407;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(245, 100, 7, 0.28);
+}
+
+.btn-cta:hover,
+.cashier-save-print-btn:hover {
+  background: #dd5702;
+}
+
+/* Small-screen safety (< 370px) */
+@media (max-width: 369px) {
+  .fc-hero-split {
+    gap: 8px;
+  }
+  .fc-hero-card {
+    padding: 12px 10px 11px;
+  }
+  .fc-hero-title {
+    font-size: 0.81rem;
+  }
+  .fc-quick-grid {
+    gap: 8px;
+  }
+  .fc-quick-card {
+    min-height: 84px;
+    padding: 10px 6px;
+  }
+  .fc-ai-talk-btn {
+    padding: 0 11px;
+  }
+}
+
+/* Keep sticky cashier checkout bar cleanly above bottom nav without overlapping raised camera button */
+.cashier-sticky-checkout {
+  bottom: calc(var(--nav-h) + var(--safe-bottom) + 1px);
+  z-index: 34;
+}
+
+/* Dark Mode polish fixes (caught in visual QA) */
+:root[data-theme='dark'] .app-header.fc-header .icon-btn.fc-icon-btn {
+  background: #15213a;
+  color: #e2e8f0;
+  border-color: rgba(143, 180, 255, 0.22);
+}
+
+:root[data-theme='dark'] .app-header.fc-header .icon-btn.fc-icon-btn:hover {
+  background: #1c2b4a;
+  color: #ffffff;
+  border-color: rgba(143, 180, 255, 0.36);
+}
+
+:root[data-theme='dark'] .app-header.fc-header #hdr-theme-btn {
+  color: #fbbf24;
+}
+
+:root[data-theme='dark'] .cashier-subtab {
+  background: #15213a;
+  border-color: rgba(143, 180, 255, 0.16);
+  color: #cbd5e1;
+}
+
+:root[data-theme='dark'] .cashier-subtab.active {
+  background: #13367a;
+  border-color: rgba(143, 180, 255, 0.36);
+  color: #ffffff;
+}
+
+/* Keep hero & supplier totals properly RTL-aligned */
+.fc-hero-metric-val,
+.fc-sup-total {
+  direction: rtl;
+  unicode-bidi: isolate;
+}
 

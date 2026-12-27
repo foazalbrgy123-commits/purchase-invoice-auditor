@@ -12,6 +12,7 @@ import {
   getCustomUnits,
   getInvoiceSync,
   getInvoicesSync,
+  getSalesByDateSync,
   getSalesSync,
   getSettings,
   getStorageStats,
@@ -35,9 +36,9 @@ import {
   initPWAUpdater,
   subscribeUpdater,
 } from './core/updater.js';
-import { normalizeArabic, todayISO, uid } from './core/utils.js';
+import { normalizeArabic, roundMoney, todayISO, toNumber, uid } from './core/utils.js';
 import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
-import { initAssistantOverlay } from './ui/assistantOverlay.js';
+import { initAssistantOverlay, openAssistantSheet } from './ui/assistantOverlay.js';
 import {
   openAddSupplierModal,
   openAlertsModal,
@@ -96,30 +97,44 @@ function createFallbackDraft(settings = {}) {
   };
 }
 
-let currentTab = 'cashier'; // Default instant-startup view: «الكاشير السريع»
+let currentTab = 'home'; // Fintech Clean Home Overview
 let settingsView = 'main'; // 'main' | 'print-design'
 let historyFilter = 'all';
 let scanMode = 'image';
 let activeSupplierKey = '';
 let activeSupplierTab = 'invoices';
-let fabOpen = false;
 let draft = null;
 let saleDraft = null;
 let cashierSubTab = 'new';
 let cashierLogDate = todayISO();
+let cashierAutoOpenWhatsapp = false;
 let activeViewCleanup = null;
 let renderSeq = 0;
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
 const TITLES = {
   home: 'مدقق فواتير التعاون',
-  cashier: 'مدقق فواتير التعاون',
+  cashier: 'الكاشير السريع',
   supplier: 'تفاصيل المورد',
   history: 'سجل الفواتير',
   scan: 'فحص وتدقيق فاتورة',
   reports: 'التقارير والموردين',
   settings: 'الإعدادات والتحديثات',
 };
+
+function getDynamicGreeting() {
+  const hour = new Date().getHours();
+  return hour >= 4 && hour < 12 ? 'صباح الخير، فواز' : 'مساء الخير، فواز';
+}
+
+function getTodaySalesTotal() {
+  const todaySales = getSalesByDateSync(todayISO()) || [];
+  let sum = 0;
+  for (const s of todaySales) {
+    sum = roundMoney(sum + toNumber(s.total, 0), 2);
+  }
+  return sum;
+}
 
 function applyTheme(theme) {
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -142,20 +157,19 @@ function getShellHtml() {
   const navItems = [
     { id: 'home', label: 'الرئيسية', ic: 'home' },
     { id: 'history', label: 'السجل', ic: 'list', badge: unresolvedDiscrepancies },
-    { id: 'scan', label: 'فحص', ic: 'scan', primary: true },
+    { id: 'scan', label: 'فحص', ic: 'camera', primary: true },
     { id: 'reports', label: 'التقارير', ic: 'chart' },
     { id: 'settings', label: 'الإعدادات', ic: 'settings' },
   ];
 
   const isCashier = currentTab === 'cashier';
   const activeNavId = currentTab === 'supplier' ? 'home' : currentTab;
+  const headerHeading = currentTab === 'home' ? getDynamicGreeting() : TITLES[currentTab] || TITLES.home;
 
   return `
     <aside class="side-rail" aria-label="التنقل الرئيسي">
       <div class="rail-brand">
-        <div class="rail-logo-wrap">
-          <img src="/icons/cooperation-logo.png" alt="شعار تموينات التعاون" />
-        </div>
+        <div class="rail-brand-mark" aria-hidden="true">${icon('shield')}</div>
         <div>
           <strong>مدقق فواتير التعاون</strong>
           <span>تموينات التعاون الغذائية</span>
@@ -167,43 +181,35 @@ function getShellHtml() {
         <button type="button" class="rail-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}">
           ${icon(item.ic)}
           <span>${item.label}</span>
-          ${item.badge ? `<span class="badge badge-danger" style="margin-inline-start:auto;">${item.badge}</span>` : ''}
+          ${item.badge ? `<span class="badge badge-danger num" style="margin-inline-start:auto;">${item.badge}</span>` : ''}
         </button>`
         )
         .join('')}
       <div class="divider" style="margin:6px 4px;"></div>
-      <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier" style="${isCashier ? 'background:rgba(229,125,0,0.14);color:#E57D00;' : ''}">
+      <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier">
         ${icon('receipt')}
         <span>الكاشير السريع</span>
       </button>
       <div class="rail-footer">
         <div class="row" style="gap:6px;">
           <span class="status-dot ${updater.online ? '' : 'offline'}"></span>
-          <span>${updater.online ? 'متصل — تحديثات فورية' : 'يعمل دون إنترنت'}</span>
+          <span>${updater.online ? 'متصل — تحديثات فورية' : 'أوفلاين'}</span>
         </div>
         <div>الإصدار <span class="num">v${updater.currentVersion}</span></div>
       </div>
     </aside>
 
     <div class="workspace-col">
-      <header class="app-header">
-        <div class="header-brand">
-          <div class="header-logo-wrap">
-            <img src="/icons/cooperation-logo.png" alt="شعار تموينات التعاون" class="header-logo" />
-          </div>
-          <div class="header-titles">
-            <h1>${TITLES[currentTab] || TITLES.home}</h1>
-            <p class="header-sub">
-              <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
-              <span>${isCashier ? 'الكاشير السريع • أوفلاين' : 'تموينات التعاون • أوفلاين'}</span>
-            </p>
-          </div>
+      <header class="app-header fc-header">
+        <div class="header-titles">
+          <h1>${headerHeading}</h1>
+          <p class="header-sub">
+            <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
+            <span>مدقق فواتير التعاون • ${updater.online ? 'متصل' : 'أوفلاين'}</span>
+          </p>
         </div>
         <div class="header-actions">
-          <button type="button" class="icon-btn icon-btn-search" id="hdr-search-btn" title="البحث السريع عن الأسعار" aria-label="البحث السريع عن الأسعار">
-            ${icon('search')}
-          </button>
-          <button type="button" class="icon-btn" id="hdr-bell-btn" title="التنبيهات غير المعالجة" aria-label="جرس التنبيهات">
+          <button type="button" class="icon-btn fc-icon-btn" id="hdr-bell-btn" title="التنبيهات غير المعالجة" aria-label="التنبيهات">
             ${icon('bell')}
             ${
               unresolvedCount > 0
@@ -211,81 +217,20 @@ function getShellHtml() {
                 : ''
             }
           </button>
-          ${
-            updater.updateReady
-              ? `<button type="button" class="icon-btn" id="hdr-update-btn" title="تحديث فوري متاح" aria-label="تحديث فوري" style="color:var(--brand);border-color:var(--brand);">
-                  ${icon('refresh')}
-                </button>`
-              : ''
-          }
-          <button type="button" class="icon-btn" id="hdr-theme-btn" title="تبديل المظهر" aria-label="تبديل المظهر">
+          <button type="button" class="icon-btn fc-icon-btn" id="hdr-theme-btn" title="تبديل الوضع الليلي" aria-label="تبديل الوضع الليلي">
             ${icon(isDark ? 'sun' : 'moon')}
           </button>
         </div>
       </header>
 
-      <div class="app-mode-bar" role="navigation" aria-label="التبديل بين القسمين الرئيسيين">
-        <button type="button" class="app-mode-btn ${!isCashier ? 'active' : ''}" data-nav="home">
-          ${icon('shield')}
-          <span>مدقق المشتريات</span>
-        </button>
-        <button type="button" class="app-mode-btn cashier ${isCashier ? 'active' : ''}" data-nav="cashier">
-          ${icon('receipt')}
-          <span>الكاشير السريع</span>
-        </button>
-      </div>
-
       <main class="app-main" id="view-root"></main>
     </div>
-
-    <!-- Orange Floating Action Button (+) with 3 Quick Options (Purchase Auditor mode only) -->
-    ${
-      currentTab !== 'scan' && !isCashier && !(currentTab === 'settings' && settingsView === 'print-design')
-        ? `
-      <div class="fab-backdrop ${fabOpen ? 'open' : ''}" id="fab-backdrop"></div>
-      <div class="fab-container ${fabOpen ? 'open' : ''}" id="fab-container">
-        <div class="fab-menu" role="menu" aria-label="إضافة سريعة">
-          <button type="button" class="fab-option" data-fab-action="scan-ai" role="menuitem">
-            <span class="fab-opt-label">فحص فاتورة بـ AI</span>
-            <span class="fab-opt-icon green">${icon('sparkles')}</span>
-          </button>
-          <button type="button" class="fab-option" data-fab-action="manual" role="menuitem">
-            <span class="fab-opt-label">إدخال فاتورة يدوي</span>
-            <span class="fab-opt-icon green">${icon('edit')}</span>
-          </button>
-          <button type="button" class="fab-option" data-fab-action="add-supplier" role="menuitem">
-            <span class="fab-opt-label">إضافة مورد جديد</span>
-            <span class="fab-opt-icon orange">${icon('userPlus')}</span>
-          </button>
-        </div>
-        <button type="button" class="fab-btn" id="fab-add-btn" aria-label="إضافة سريعة" aria-expanded="${fabOpen ? 'true' : 'false'}">
-          ${icon('plus')}
-        </button>
-      </div>`
-        : ''
-    }
 
     ${
       currentTab === 'settings' && settingsView === 'print-design'
         ? ''
-        : isCashier
-          ? `
-      <nav class="bottom-nav cashier-bottom-nav" aria-label="شريط الكاشير السريع">
-        <button type="button" class="nav-item ${cashierSubTab === 'new' ? 'active' : ''}" data-cashier-nav="new">
-          ${icon('receipt')}
-          <span>فاتورة جديدة</span>
-        </button>
-        <button type="button" class="nav-item ${cashierSubTab === 'log' ? 'active' : ''}" data-cashier-nav="log">
-          ${icon('list')}
-          <span>سجل المبيعات</span>
-        </button>
-        <button type="button" class="nav-item" data-nav="home">
-          ${icon('shield')}
-          <span>مدقق المشتريات</span>
-        </button>
-      </nav>`
-          : `
-      <nav class="bottom-nav" aria-label="شريط التنقل">
+        : `
+      <nav class="bottom-nav fc-bottom-nav" aria-label="شريط التنقل">
         ${navItems
           .map((item) =>
             item.primary
@@ -402,7 +347,6 @@ function openInvoiceById(id) {
       };
       currentTab = 'scan';
       scanMode = 'manual';
-      fabOpen = false;
       render();
       window.scrollTo({ top: 0, behavior: 'instant' });
     },
@@ -418,7 +362,6 @@ function openInvoiceById(id) {
       };
       currentTab = 'scan';
       scanMode = 'manual';
-      fabOpen = false;
       render();
       showToast('تم نسخ البنود كفاتورة جديدة', 'ok');
     },
@@ -439,7 +382,6 @@ function navigate(tab, opts = {}) {
   } else if (tab === 'settings') {
     settingsView = opts.view === 'print-design' ? 'print-design' : 'main';
   }
-  fabOpen = false;
   document.body.classList.remove('cashier-kb-open', 'scan-kb-open');
   document.getElementById('cashier-floating-ac')?.remove();
   document.getElementById('cashier-ac-backdrop')?.remove();
@@ -457,7 +399,6 @@ function navigate(tab, opts = {}) {
 function openSupplier(supplierKey) {
   activeSupplierKey = supplierKey;
   activeSupplierTab = 'invoices';
-  fabOpen = false;
   currentTab = 'supplier';
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
@@ -518,9 +459,7 @@ function render() {
       window.scrollTo({ top: 0, behavior: 'instant' });
     });
   });
-  appEl.querySelector('#hdr-search-btn')?.addEventListener('click', triggerQuickSearchModal);
   appEl.querySelector('#hdr-bell-btn')?.addEventListener('click', () => triggerAlertsModal('all'));
-  appEl.querySelector('#hdr-update-btn')?.addEventListener('click', () => applyInstantUpdate());
   appEl.querySelector('#hdr-theme-btn')?.addEventListener('click', async () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next);
@@ -528,38 +467,13 @@ function render() {
     render();
   });
 
-  // Orange FAB (+) speed-dial bindings
-  const toggleFab = (nextState) => {
-    fabOpen = nextState !== undefined ? nextState : !fabOpen;
-    appEl.querySelector('#fab-container')?.classList.toggle('open', fabOpen);
-    appEl.querySelector('#fab-backdrop')?.classList.toggle('open', fabOpen);
-    appEl.querySelector('#fab-add-btn')?.setAttribute('aria-expanded', fabOpen ? 'true' : 'false');
-  };
-  appEl.querySelector('#fab-add-btn')?.addEventListener('click', () => toggleFab());
-  appEl.querySelector('#fab-backdrop')?.addEventListener('click', () => toggleFab(false));
-  appEl.querySelectorAll('[data-fab-action]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const action = btn.dataset.fabAction;
-      toggleFab(false);
-      if (action === 'scan-ai') {
-        draft = createFallbackDraft(settings);
-        scanMode = 'image';
-        navigate('scan');
-      } else if (action === 'manual') {
-        draft = createFallbackDraft(settings);
-        scanMode = 'manual';
-        navigate('scan');
-      } else if (action === 'add-supplier') {
-        triggerAddSupplierModal();
-      }
-    });
-  });
-
   const viewRoot = appEl.querySelector('#view-root');
   if (!viewRoot) return;
 
-  // === Synchronous instant default view: «الكاشير السريع» ===
+  // === Synchronous Cashier view ===
   if (currentTab === 'cashier') {
+    const shouldAutoOpenWa = cashierAutoOpenWhatsapp;
+    cashierAutoOpenWhatsapp = false;
     const view = renderCashierView({
       saleDraft,
       subTab: cashierSubTab,
@@ -567,6 +481,8 @@ function render() {
       purchaseInvoices: invoices, // read-only for autocomplete & screen-only purchase hint
       customUnits: getCustomUnits(),
       settings,
+      autoOpenWhatsapp: shouldAutoOpenWa,
+      onOpenAssistant: (opts) => openAssistantSheet(opts),
       async onAddUnit(unitName) {
         return addCustomUnit(unitName);
       },
@@ -623,6 +539,7 @@ function render() {
         view = renderHomeView({
           invoices: getInvoicesSync(),
           customSuppliers,
+          todaySalesTotal: getTodaySalesTotal(),
           settings,
           updater,
           onOpenSupplier: openSupplier,
@@ -630,6 +547,16 @@ function render() {
           onOpenAlerts: (filter) => triggerAlertsModal(filter),
           onOpenQuickSearch: triggerQuickSearchModal,
           onApplyUpdate: applyInstantUpdate,
+          onOpenAssistant: (opts) => openAssistantSheet(opts),
+          onOpenCashier() {
+            cashierSubTab = 'new';
+            navigate('cashier');
+          },
+          onOpenWhatsappOrder() {
+            cashierSubTab = 'new';
+            cashierAutoOpenWhatsapp = true;
+            navigate('cashier');
+          },
           onQuickCapture(mode) {
             draft = createFallbackDraft(settings);
             scanMode = mode;
@@ -911,11 +838,6 @@ async function bootstrap() {
       document.getElementById('scan-floating-popover')?.remove();
       document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
       document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
-      if (fabOpen) {
-        fabOpen = false;
-        render();
-        return;
-      }
       document.querySelector('.modal-backdrop')?.click();
     }
   });

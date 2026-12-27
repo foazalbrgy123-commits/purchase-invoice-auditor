@@ -1062,6 +1062,17 @@ function openSheet() {
   }
 }
 
+export function openAssistantSheet({ startVoice = false } = {}) {
+  openSheet();
+  if (startVoice && !isContinuousDictating && !isListening) {
+    setTimeout(() => {
+      if (!isContinuousDictating && !isListening) {
+        toggleVoiceRecognition();
+      }
+    }, 180);
+  }
+}
+
 function closeSheet() {
   stopVoiceRecognition();
   if (!backdropEl || !sheetEl) return;
@@ -1184,34 +1195,13 @@ export function initAssistantOverlay({
   if (initialized || typeof document === 'undefined') return;
   initialized = true;
 
-  // 1. Floating circular draggable avatar button (56x56)
-  fabBtn = document.createElement('button');
-  fabBtn.type = 'button';
-  fabBtn.id = 'pia-ai-fab';
-  fabBtn.className = 'pia-ai-fab';
-  fabBtn.setAttribute('aria-label', 'المساعد والبحث الذكي');
-  fabBtn.title = 'المساعد والبحث الذكي (اسحب لتحريكه)';
+  // Floating circular avatar button removed in v1.8.0 (Fintech Clean redesign):
+  // Opened via the docked AI bar on Home and the fixed compact shortcut in Cashier.
+  fabBtn = null;
+  fabImg = null;
+  statusDot = null;
 
-  const imgWrap = document.createElement('span');
-  imgWrap.className = 'pia-ai-fab-ring';
-  fabImg = document.createElement('img');
-  fabImg.src = getAssistantAvatarUrl();
-  fabImg.alt = 'المساعد الذكي';
-  fabImg.draggable = false;
-  imgWrap.appendChild(fabImg);
-
-  statusDot = document.createElement('span');
-  statusDot.className = 'pia-ai-fab-dot';
-  statusDot.setAttribute('aria-hidden', 'true');
-
-  fabBtn.appendChild(imgWrap);
-  fabBtn.appendChild(statusDot);
-  document.body.appendChild(fabBtn);
-
-  applyFabPosition(loadFabPosition(), false);
-  bindDragAndTap();
-
-  // 2. Backdrop + Bottom Sheet Modal
+  // Backdrop + Bottom Sheet Modal
   backdropEl = document.createElement('div');
   backdropEl.id = 'pia-ai-backdrop';
   backdropEl.className = 'pia-ai-backdrop';

@@ -5,7 +5,7 @@ import { getDocFontMeta, getThermalSettings } from './thermalSettings.js';
 const FONT_STYLESHEET_URLS = Object.freeze({
   Cairo: 'https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap',
   'IBM Plex Sans Arabic':
-    'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap',
+    'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap',
   'Readex Pro': 'https://fonts.googleapis.com/css2?family=Readex+Pro:wght@400;600;700&display=swap',
   'Noto Sans Arabic':
     'https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;600;700;800&display=swap',

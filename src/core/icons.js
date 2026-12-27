@@ -47,9 +47,41 @@ const paths = {
   receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/>',
   cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01"/><path d="M18 12h.01"/>',
   mic: '<path d="M12 2a3 3 0 00-3 3v7a3 3 0 006 0V5a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><path d="M12 19v3"/><path d="M8 22h8"/>',
+  messageCircle: '<path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z"/>',
+  arrowLeft: '<path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/>',
+  fileSpreadsheet: '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M12 13v4"/>',
+};
+
+const duotonePaths = {
+  scanAi:
+    '<path d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M12 7l1.2 3.3L16.5 11.5l-3.3 1.2L12 16l-1.2-3.3-3.3-1.2 3.3-1.2L12 7z" stroke="var(--fc-icon-accent)" fill="var(--fc-icon-accent-soft)"/>',
+  whatsappOrder:
+    '<path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M9 10.5h6M9 13.5h4" stroke="var(--fc-icon-accent)"/>',
+  manualEntry:
+    '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M14 2v6h6" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M9.5 16.5l5.5-5.5 2 2-5.5 5.5H9.5v-2z" stroke="var(--fc-icon-accent)" fill="var(--fc-icon-accent-soft)"/>',
+  priceSpikes:
+    '<path d="M3 19h18" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M5 15l5-5 4 4 6-6" stroke="var(--fc-icon-accent)"/>' +
+    '<path d="M15 8h5v5" stroke="var(--fc-icon-accent)"/>',
+  reviewDiffs:
+    '<path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" stroke="var(--fc-icon-primary)" fill="var(--fc-icon-primary-soft)"/>' +
+    '<path d="M12 9v4M12 17h.01" stroke="var(--fc-icon-accent)"/>',
+  exportExcel:
+    '<rect x="3" y="4" width="18" height="16" rx="2.5" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M3 10h18M9 10v10" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M15 13v4M13.2 15.2L15 17l1.8-1.8" stroke="var(--fc-icon-accent)"/>',
 };
 
 export function icon(name, cls = '') {
   const d = paths[name] || paths.fileText;
-  return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${d}</svg>`;
+  return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${d}</svg>`;
+}
+
+export function duotoneIcon(name, cls = '') {
+  const d = duotonePaths[name] || duotonePaths.scanAi;
+  return `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${d}</svg>`;
 }

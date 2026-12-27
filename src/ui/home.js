@@ -1,6 +1,6 @@
-// Home Overview View — Clean Accounting App Style:
-// 2x3 Green/Orange Shortcut Grid + 2-Column Supplier Cards Grid directly beneath
-import { icon } from '../core/icons.js';
+// Fintech Clean Home Overview (v1.8.0)
+// Layout: Docked AI Bar -> Split 50/50 Royal Blue Hero Cards -> 3x2 Quick Actions -> Horizontal Supplier Cards
+import { duotoneIcon, icon } from '../core/icons.js';
 import { buildSupplierGroups } from '../core/suppliers.js';
 import {
   escapeHtml,
@@ -35,19 +35,19 @@ export function renderInvoiceRow(inv) {
         <p class="invoice-sub">
           ${inv.invoiceNumber ? `<span class="num">#${escapeHtml(inv.invoiceNumber)}</span> •` : ''}
           <span>${formatDateArabic(inv.date)}</span>
-          • <span>${(inv.items || []).length} بند</span>
+          • <span class="num">${(inv.items || []).length}</span> بند
         </p>
         <span class="badge badge-${iconCls}">${badgeLabel} • <span class="num">${a.score ?? 100}%</span></span>
       </div>
       <div class="invoice-right">
-        <div class="invoice-amount">${formatMoney(inv.statedTotal, cur)}</div>
+        <div class="invoice-amount num">${formatMoney(inv.statedTotal, cur)}</div>
         ${
           isResolved
             ? `<div class="invoice-diff ok">معالجة</div>`
             : hasDiff
               ? `<div class="invoice-diff danger">فرق ${formatMoney(a.totalDiff, cur, { signed: true })}</div>`
               : st === 'warning'
-                ? `<div class="invoice-diff warn">${a.warnCount} تنبيه</div>`
+                ? `<div class="invoice-diff warn"><span class="num">${a.warnCount}</span> تنبيه</div>`
                 : `<div class="invoice-diff ok">سليمة</div>`
         }
       </div>
@@ -55,60 +55,68 @@ export function renderInvoiceRow(inv) {
   `;
 }
 
-function renderSupplierCard(sup, defaultCurrency) {
-  const statusCls = sup.hasDanger ? 'danger' : sup.hasWarn ? 'warn' : 'ok';
+function renderSupplierHorizontalCard(sup, defaultCurrency) {
+  const statusCls = sup.hasDanger ? 'danger' : sup.hasWarn ? 'warn' : sup.invoiceCount > 0 ? 'ok' : 'neutral';
+  const statusLabel = sup.hasDanger
+    ? 'فرق حسابي'
+    : sup.hasWarn
+      ? 'تنبيه سعر'
+      : sup.invoiceCount > 0
+        ? 'مطابقة'
+        : 'جديد';
   const alertCount = sup.unresolvedAlerts.length;
   const cur = defaultCurrency || sup.currency || 'YER';
 
   return `
-    <button type="button" class="supplier-card ${statusCls}" data-open-supplier="${escapeHtml(sup.key)}">
-      <div class="supplier-card-top">
-        <div class="supplier-avatar ${statusCls}">${icon('store')}</div>
-        ${
-          alertCount > 0
-            ? `<span class="supplier-alert-badge ${statusCls}" title="تنبيهات غير معالجة">
-                ${icon(sup.hasDanger ? 'alertOctagon' : 'trendingUp')}
-                <span class="num">${alertCount}</span>
-              </span>`
-            : sup.invoiceCount > 0
-              ? `<span class="supplier-ok-dot" title="جميع الفواتير سليمة">${icon('check')}</span>`
-              : ''
-        }
+    <button type="button" class="fc-supplier-row" data-open-supplier="${escapeHtml(sup.key)}">
+      <div class="fc-sup-avatar ${statusCls}" aria-hidden="true">${icon('store')}</div>
+      <div class="fc-sup-main">
+        <div class="fc-sup-name">${escapeHtml(sup.name)}</div>
+        <div class="fc-sup-meta">
+          <span>${formatInvoicesCount(sup.invoiceCount)}</span>
+          <span class="fc-dot-sep">•</span>
+          <span class="num">${sup.latestDate ? formatDateArabic(sup.latestDate) : 'بدون تاريخ'}</span>
+        </div>
       </div>
-      <div class="supplier-card-name">${escapeHtml(sup.name)}</div>
-      <div class="supplier-card-total ${statusCls}">
-        ${formatMoney(sup.totalSpend, cur)}
-      </div>
-      <div class="supplier-card-foot">
-        <span>${formatInvoicesCount(sup.invoiceCount)}</span>
-        ${
-          sup.latestDate
-            ? `<span class="supplier-date">${formatDateArabic(sup.latestDate)}</span>`
-            : `<span class="supplier-date">جديد</span>`
-        }
+      <div class="fc-sup-end">
+        <div class="fc-sup-total">${formatMoney(sup.totalSpend, cur)}</div>
+        <span class="fc-status-badge ${statusCls}">
+          ${alertCount > 0 ? `<span class="num">${alertCount}</span> ` : ''}${statusLabel}
+        </span>
       </div>
     </button>
   `;
 }
 
+function auditedInvoicesUnit(n) {
+  if (n === 1) return 'فاتورة';
+  if (n === 2) return 'فاتورتان';
+  if (n >= 3 && n <= 10) return 'فواتير';
+  return 'فاتورة';
+}
+
 export function renderHomeView({
   invoices,
   customSuppliers,
+  todaySalesTotal = 0,
   settings,
   updater,
   onOpenSupplier,
   onOpenAlerts,
-  onOpenQuickSearch,
   onApplyUpdate,
+  onOpenAssistant,
+  onOpenCashier,
+  onOpenWhatsappOrder,
   onQuickCapture,
 }) {
   const defaultCur = settings.defaultCurrency || 'YER';
   const suppliers = buildSupplierGroups(invoices, customSuppliers, defaultCur);
   const unresolvedSpikes = suppliers.reduce((s, g) => s + g.unresolvedPriceSpikes, 0);
   const unresolvedDiscs = suppliers.reduce((s, g) => s + g.unresolvedDiscrepancies + g.unresolvedDuplicates, 0);
+  const auditedCount = invoices.length;
 
   const html = `
-    <div class="stack view-enter">
+    <div class="fc-home view-enter">
       ${
         updater.updateReady
           ? `
@@ -122,64 +130,114 @@ export function renderHomeView({
           : ''
       }
 
-      <!-- Prominent Primary Action Hero Card: AI Invoice Scan -->
-      <section class="home-ai-hero" aria-label="فحص فاتورة بالذكاء الاصطناعي">
-        <button type="button" class="home-ai-hero-btn" id="sc-scan-ai">
-          <div class="home-ai-hero-icon">${icon('sparkles')}</div>
-          <div class="home-ai-hero-text">
-            <strong>فحص فاتورة بالذكاء الاصطناعي</strong>
-            <span>صوّر الفاتورة أو عدة أجزاء للتدقيق ومقارنة الأسعار فوراً</span>
-          </div>
-          <span class="home-ai-hero-cta">
-            ${icon('camera')}
-            <span>ابدأ</span>
+      <!-- 2. Docked Smart AI Bar directly below header -->
+      <section class="fc-ai-bar" id="fc-ai-bar" role="region" aria-label="المساعد الذكي">
+        <button type="button" class="fc-ai-bar-trigger" id="btn-fc-ai-open" aria-label="فتح محادثة المساعد الذكي">
+          <span class="fc-ai-bar-icon" aria-hidden="true">${icon('messageCircle')}</span>
+          <span class="fc-ai-bar-copy">
+            <strong>المساعد الذكي <span class="num">(AI)</span></strong>
+            <span>اسأل بالصوت أو أملِ الفاتورة</span>
           </span>
         </button>
-      </section>
-
-      <!-- Clean 2x2 MD3 Outlined White Action Cards (duplicate Quick Search removed — use AppBar search icon) -->
-      <section class="home-actions-grid" aria-label="إجراءات المشتريات">
-        <button type="button" class="home-action-card" id="sc-manual">
-          <span class="hac-icon blue">${icon('edit')}</span>
-          <span class="hac-label">إدخال يدوي</span>
-        </button>
-
-        <button type="button" class="home-action-card" id="sc-spikes">
-          <span class="hac-icon orange">${icon('trendingUp')}</span>
-          <span class="hac-label">زيادات الأسعار</span>
-          ${unresolvedSpikes > 0 ? `<span class="hac-badge orange num">${unresolvedSpikes}</span>` : ''}
-        </button>
-
-        <button type="button" class="home-action-card" id="sc-diffs">
-          <span class="hac-icon danger">${icon('alertOctagon')}</span>
-          <span class="hac-label">فروقات للمراجعة</span>
-          ${unresolvedDiscs > 0 ? `<span class="hac-badge danger num">${unresolvedDiscs}</span>` : ''}
-        </button>
-
-        <button type="button" class="home-action-card" id="sc-excel">
-          <span class="hac-icon blue">${icon('sheet')}</span>
-          <span class="hac-label">تصدير Excel</span>
+        <button type="button" class="fc-ai-talk-btn" id="btn-fc-ai-talk" aria-label="التحدث صوتياً مع المساعد الذكي">
+          ${icon('mic')}
+          <span>تحدث</span>
         </button>
       </section>
 
-      <!-- 2-Column Supplier Cards Grid (directly below actions) -->
-      <section>
-        <div class="section-head">
-          <h2 class="section-title">${icon('store')} الموردين (<span class="num">${suppliers.length}</span>)</h2>
-          <span class="text-xs text-muted">الأحدث تعاملاً أولاً</span>
+      <!-- 3. Split Dual Hero Card (50% Cashier / 50% Purchase Auditor) -->
+      <section class="fc-hero-split" aria-label="القسمان الرئيسيان">
+        <article class="fc-hero-card">
+          <div class="fc-hero-card-head">
+            <span class="fc-hero-icon" aria-hidden="true">${icon('receipt')}</span>
+            <h2 class="fc-hero-title">الكاشير السريع</h2>
+          </div>
+          <p class="fc-hero-sub">فاتورة مبيعات جديدة</p>
+          <div class="fc-hero-metric">
+            <span class="fc-hero-metric-lbl">مبيعات اليوم</span>
+            <strong class="fc-hero-metric-val">${formatMoney(todaySalesTotal, defaultCur)}</strong>
+          </div>
+          <button type="button" class="fc-hero-cta" id="btn-hero-cashier">
+            <span>افتح الكاشير</span>
+            ${icon('arrowLeft')}
+          </button>
+        </article>
+
+        <article class="fc-hero-card">
+          <div class="fc-hero-card-head">
+            <span class="fc-hero-icon" aria-hidden="true">${icon('shield')}</span>
+            <h2 class="fc-hero-title">مدقق المشتريات</h2>
+          </div>
+          <p class="fc-hero-sub">فحص فواتير الموردين</p>
+          <div class="fc-hero-metric">
+            <span class="fc-hero-metric-lbl">الفواتير المدققة</span>
+            <strong class="fc-hero-metric-val"><span class="num">${auditedCount.toLocaleString('en-US')}</span> <small>${auditedInvoicesUnit(auditedCount)}</small></strong>
+          </div>
+          <button type="button" class="fc-hero-cta" id="btn-hero-audit">
+            <span>ابدأ التدقيق</span>
+            ${icon('arrowLeft')}
+          </button>
+        </article>
+      </section>
+
+      <!-- 4. Quick Actions (3x2 grid of clean white cards with duotone blue/orange icons) -->
+      <section class="fc-section" aria-label="الإجراءات السريعة">
+        <div class="fc-section-head">
+          <h2 class="fc-section-title">الإجراءات السريعة</h2>
+        </div>
+        <div class="fc-quick-grid">
+          <button type="button" class="fc-quick-card" id="sc-scan-ai">
+            <span class="fc-quick-icon">${duotoneIcon('scanAi')}</span>
+            <span class="fc-quick-label">فحص فاتورة AI</span>
+          </button>
+
+          <button type="button" class="fc-quick-card" id="sc-wa-invoice">
+            <span class="fc-quick-icon">${duotoneIcon('whatsappOrder')}</span>
+            <span class="fc-quick-label">فاتورة واتساب</span>
+          </button>
+
+          <button type="button" class="fc-quick-card" id="sc-manual">
+            <span class="fc-quick-icon">${duotoneIcon('manualEntry')}</span>
+            <span class="fc-quick-label">إدخال يدوي</span>
+          </button>
+
+          <button type="button" class="fc-quick-card" id="sc-spikes">
+            <span class="fc-quick-icon">${duotoneIcon('priceSpikes')}</span>
+            <span class="fc-quick-label">زيادات الأسعار</span>
+            ${unresolvedSpikes > 0 ? `<span class="fc-quick-badge warn num">${unresolvedSpikes}</span>` : ''}
+          </button>
+
+          <button type="button" class="fc-quick-card" id="sc-diffs">
+            <span class="fc-quick-icon">${duotoneIcon('reviewDiffs')}</span>
+            <span class="fc-quick-label">فروقات للمراجعة</span>
+            ${unresolvedDiscs > 0 ? `<span class="fc-quick-badge danger num">${unresolvedDiscs}</span>` : ''}
+          </button>
+
+          <button type="button" class="fc-quick-card" id="sc-excel">
+            <span class="fc-quick-icon">${duotoneIcon('exportExcel')}</span>
+            <span class="fc-quick-label">تصدير Excel</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 5. Suppliers & Purchase Invoices (clean horizontal cards) -->
+      <section class="fc-section" aria-label="الموردون وفواتير المشتريات">
+        <div class="fc-section-head">
+          <h2 class="fc-section-title">الموردون وفواتير المشتريات <span class="fc-count-chip num">${suppliers.length}</span></h2>
+          <span class="fc-section-hint">الأحدث أولاً</span>
         </div>
 
         ${
           suppliers.length > 0
-            ? `<div class="suppliers-grid">
-                ${suppliers.map((sup) => renderSupplierCard(sup, defaultCur)).join('')}
+            ? `<div class="fc-suppliers-list">
+                ${suppliers.map((sup) => renderSupplierHorizontalCard(sup, defaultCur)).join('')}
               </div>`
             : `
           <div class="card empty-state">
             ${icon('store')}
             <h3>لا يوجد موردون بعد</h3>
-            <p>اضغط على زر (+) أو ابدأ بفحص أول فاتورة ليتم تجميع كل مورد تلقائياً في بطاقة مستقلة.</p>
-            <button type="button" class="btn btn-primary" id="btn-empty-scan">${icon('scan')} فحص أول فاتورة</button>
+            <p>ابدأ بفحص أول فاتورة بالكاميرا أو الإدخال اليدوي ليتم تجميع كل مورد تلقائياً هنا.</p>
+            <button type="button" class="btn btn-primary" id="btn-empty-scan">${icon('camera')} فحص أول فاتورة</button>
           </div>`
         }
       </section>
@@ -190,7 +248,17 @@ export function renderHomeView({
     html,
     bind(root) {
       root.querySelector('#btn-banner-update')?.addEventListener('click', () => onApplyUpdate?.());
+      root.querySelector('#btn-fc-ai-open')?.addEventListener('click', () => onOpenAssistant?.({ startVoice: false }));
+      root.querySelector('#btn-fc-ai-talk')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onOpenAssistant?.({ startVoice: true });
+      });
+
+      root.querySelector('#btn-hero-cashier')?.addEventListener('click', () => onOpenCashier?.());
+      root.querySelector('#btn-hero-audit')?.addEventListener('click', () => onQuickCapture?.('image'));
+
       root.querySelector('#sc-scan-ai')?.addEventListener('click', () => onQuickCapture?.('image'));
+      root.querySelector('#sc-wa-invoice')?.addEventListener('click', () => onOpenWhatsappOrder?.());
       root.querySelector('#sc-manual')?.addEventListener('click', () => onQuickCapture?.('manual'));
       root.querySelector('#btn-empty-scan')?.addEventListener('click', () => onQuickCapture?.('image'));
       root.querySelector('#sc-spikes')?.addEventListener('click', () => onOpenAlerts?.('price_spike'));
