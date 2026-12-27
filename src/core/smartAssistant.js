@@ -889,43 +889,181 @@ export function runQuickStoreQuery(key, settings = {}) {
   return { title: 'نتيجة البحث', text: 'اختر أحد الأزرار السريعة أو اكتب سؤالك.' };
 }
 
-function findRelevantRecords(question, snap) {
-  const kws = extractKeywords(question);
-  if (kws.length === 0) {
-    return {
-      matchedPurchaseItems: snap.catalog.slice(0, 20),
-      matchedSalePrices: snap.salePrices.slice(0, 20),
-      matchedSuppliers: snap.suppliersSummary.slice(0, 12),
-      matchedCreditCustomers: snap.creditCustomers.slice(0, 15),
-    };
-  }
+const MAX_CONTEXT_RECORDS = 30;
+const MAX_CHAT_HISTORY = 4;
 
-  const hits = (text) => {
-    const norm = normalizeArabic(text || '');
-    return kws.some((kw) => norm.includes(kw));
+function buildPrunedContext(question, snap) {
+  const normQ = normalizeArabic(question || '');
+  const kws = extractKeywords(question);
+  const asksCredit = /اجل|آجل|دين|ديون|رصيد|حساب|ذمه|ذمة|عميل|زبون|تذكير|واتساب/.test(normQ);
+  const asksRecent = /اخر|آخر|احدث|أحدث|اليوم|امس|أمس|جديد|سجل|كل/.test(normQ);
+  const asksSpikes = /زياد|ارتف|ارتفاع|غال|اغلى|أغلى|تنبيه|فرق/.test(normQ);
+  const asksSuppliers = /مورد|تاجر|شركه|شركة|جهه|جهة/.test(normQ);
+
+  const scoreText = (text) => {
+    if (!kws.length || !text) return 0;
+    const norm = normalizeArabic(text);
+    let score = 0;
+    for (const kw of kws) {
+      if (norm === kw) score += 10;
+      else if (norm.includes(kw)) score += 3;
+    }
+    return score;
   };
 
-  const matchedPurchaseItems = snap.catalog
-    .filter((it) => hits(it.name) || hits(it.supplierName))
-    .slice(0, 25);
+  const candidates = [];
 
-  const matchedSalePrices = snap.salePrices
-    .filter((sp) => hits(sp.name))
-    .slice(0, 20);
+  // 1) Unified known items (last sale + last purchase combined to avoid duplicate rows!)
+  for (const it of snap.knownItems) {
+    const score = scoreText(it.name) + scoreText(it.lastSupplierName);
+    if (score > 0) {
+      candidates.push({
+        score: score + 2,
+        bucket: 'item',
+        row: {
+          t: 'item',
+          n: it.name,
+          u: it.unit,
+          sp: it.lastSalePrice,
+          pp: it.lastPurchasePrice,
+          sup: it.lastSupplierName || undefined,
+          d: it.lastPurchaseDate || undefined,
+        },
+      });
+    }
+  }
 
-  const matchedSuppliers = snap.suppliersSummary
-    .filter((s) => hits(s.name))
-    .slice(0, 12);
+  // 2) Credit customers
+  for (const c of snap.creditCustomers) {
+    const score = scoreText(c.customerName) + (asksCredit ? 2 : 0);
+    if (score > 0) {
+      candidates.push({
+        score: score + (asksCredit ? 4 : 0),
+        bucket: 'credit',
+        row: {
+          t: 'credit',
+          c: c.customerName,
+          tot: c.creditSalesTotal,
+          cnt: c.creditInvoicesCount,
+          bal: c.latestBalanceDue || undefined,
+        },
+      });
+    }
+  }
 
-  const matchedCreditCustomers = snap.creditCustomers
-    .filter((c) => hits(c.customerName))
-    .slice(0, 15);
+  // 3) Suppliers
+  for (const s of snap.suppliersSummary) {
+    const score = scoreText(s.name) + (asksSuppliers ? 1 : 0);
+    if (score > 0) {
+      candidates.push({
+        score,
+        bucket: 'supplier',
+        row: {
+          t: 'sup',
+          n: s.name,
+          cnt: s.invoiceCount,
+          tot: s.totalSpend,
+        },
+      });
+    }
+  }
+
+  // 4) Unresolved price spikes (only if relevant or keyword hits)
+  for (const sp of snap.priceSpikes) {
+    const score = scoreText(sp.itemName) + scoreText(sp.supplierName) + (asksSpikes ? 3 : 0);
+    if (score > 0) {
+      candidates.push({
+        score,
+        bucket: 'spike',
+        row: {
+          t: 'spike',
+          n: sp.itemName,
+          old: sp.prevPrice,
+          now: sp.newPrice,
+          sup: sp.supplierName,
+          d: sp.date,
+        },
+      });
+    }
+  }
+
+  // 5) Recent purchase/sales invoices (only if relevant or keyword hits)
+  for (const inv of snap.recentPurchaseInvoices) {
+    const score = scoreText(inv.supplierName) + scoreText(inv.invoiceNumber) + (asksRecent ? 2 : 0);
+    if (score > 0) {
+      candidates.push({
+        score,
+        bucket: 'pinv',
+        row: {
+          t: 'buy_inv',
+          no: inv.invoiceNumber,
+          sup: inv.supplierName,
+          tot: inv.total,
+          d: inv.date,
+          st: inv.status,
+        },
+      });
+    }
+  }
+  for (const s of snap.recentSales) {
+    const score = scoreText(s.customerName) + scoreText(s.invoiceNumber) + (asksRecent ? 2 : 0);
+    if (score > 0) {
+      candidates.push({
+        score,
+        bucket: 'sinv',
+        row: {
+          t: 'sale_inv',
+          no: s.invoiceNumber,
+          c: s.customerName,
+          pay: s.paymentType,
+          tot: s.total,
+          d: s.date,
+        },
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  let records = candidates.slice(0, MAX_CONTEXT_RECORDS).map((c) => c.row);
+
+  // If no keyword matches (broad question), send only a tiny recent overview (<= 15 entries)
+  if (records.length === 0) {
+    records = [
+      ...snap.knownItems.slice(0, 8).map((it) => ({
+        t: 'item',
+        n: it.name,
+        u: it.unit,
+        sp: it.lastSalePrice,
+        pp: it.lastPurchasePrice,
+        sup: it.lastSupplierName || undefined,
+      })),
+      ...snap.creditCustomers.slice(0, 4).map((c) => ({
+        t: 'credit',
+        c: c.customerName,
+        tot: c.creditSalesTotal,
+        bal: c.latestBalanceDue || undefined,
+      })),
+      ...snap.recentPurchaseInvoices.slice(0, 3).map((inv) => ({
+        t: 'buy_inv',
+        no: inv.invoiceNumber,
+        sup: inv.supplierName,
+        tot: inv.total,
+        d: inv.date,
+      })),
+    ].slice(0, MAX_CONTEXT_RECORDS);
+  }
 
   return {
-    matchedPurchaseItems: matchedPurchaseItems.length ? matchedPurchaseItems : snap.catalog.slice(0, 15),
-    matchedSalePrices: matchedSalePrices.length ? matchedSalePrices : snap.salePrices.slice(0, 15),
-    matchedSuppliers: matchedSuppliers.length ? matchedSuppliers : snap.suppliersSummary.slice(0, 10),
-    matchedCreditCustomers: matchedCreditCustomers.length ? matchedCreditCustomers : snap.creditCustomers.slice(0, 12),
+    today: snap.today,
+    cur: snap.currency,
+    totals: {
+      buyCount: snap.purchaseCount,
+      saleCount: snap.salesCount,
+      alerts: snap.unresolvedAlertsCount,
+      todaySales: snap.todaySalesSummary,
+      allSales: snap.allTimeSalesSummary,
+    },
+    records,
   };
 }
 
@@ -968,8 +1106,9 @@ function formatLocalFallbackMatches(question, snap) {
 /**
  * Answers a natural Arabic query OR proposes a structured executable action (STRICT JSON).
  * Never mutates IndexedDB — returns `{ reply, actionPreview }` for user confirmation.
+ * Uses pruned context (<= 30 records + totals), last 4 turns, 15s strict timeout, fast flash default, and 1 fallback.
  */
-export async function askSmartAssistant({ question, history = [], settings = {} }) {
+export async function askSmartAssistant({ question, history = [], settings = {}, signal = null }) {
   const q = String(question || '').trim();
   if (!q) {
     return { ok: false, text: 'اكتب سؤالك أو أمرك أولاً، مثل: «جهز فاتورة كاشير لبقالة الأمل: 2 كرتون ماء».' };
@@ -1002,105 +1141,50 @@ export async function askSmartAssistant({ question, history = [], settings = {} 
     };
   }
 
-  const relevant = findRelevantRecords(q, snap);
-  const contextPayload = {
-    today: snap.today,
-    currency: snap.currency,
-    totals: {
-      purchaseInvoicesCount: snap.purchaseCount,
-      salesInvoicesCount: snap.salesCount,
-      unresolvedAlertsCount: snap.unresolvedAlertsCount,
-      todaySales: snap.todaySalesSummary,
-      allTimeSales: snap.allTimeSalesSummary,
-    },
-    knownItems: snap.knownItems.slice(0, 40).map((it) => ({
-      name: it.name,
-      unit: it.unit,
-      lastSalePrice: it.lastSalePrice,
-      lastPurchasePrice: it.lastPurchasePrice,
-      supplier: it.lastSupplierName,
-    })),
-    matchedPurchaseItems: relevant.matchedPurchaseItems.map((it) => ({
-      name: it.name,
-      unit: it.unit,
-      unitPrice: it.unitPrice,
-      currency: it.currency || snap.currency,
-      supplierName: it.supplierName,
-      invoiceNumber: it.invoiceNumber,
-      date: it.date,
-    })),
-    matchedSalePrices: relevant.matchedSalePrices.map((sp) => ({
-      name: sp.name,
-      unit: sp.unit,
-      lastSalePrice: sp.price,
-    })),
-    suppliers: relevant.matchedSuppliers,
-    creditCustomers: relevant.matchedCreditCustomers.map((c) => ({
-      customerName: c.customerName,
-      creditSalesTotal: c.creditSalesTotal,
-      creditInvoicesCount: c.creditInvoicesCount,
-      latestBalanceDue: c.latestBalanceDue,
-    })),
-    unresolvedPriceSpikes: snap.priceSpikes.slice(0, 10),
-    recentPurchaseInvoices: snap.recentPurchaseInvoices.slice(0, 6),
-    recentSales: snap.recentSales.slice(0, 6),
-  };
+  const contextPayload = buildPrunedContext(q, snap);
+  const prunedHistory = Array.isArray(history) ? history.slice(-MAX_CHAT_HISTORY) : [];
 
-  const prompt = `أنت «مساعد تموينات التعاون» التنفيذي الذكي (Actionable AI Agent) مع ذاكرة محادثة متصلة.
-يجب أن ترد دائماً بصيغة JSON صارمة فقط بهذا الهيكل بالضبط:
-{
-  "reply": "رد عربي مختصر ومباشر جداً",
-  "action": null
-}
+  const prompt = `أنت «مساعد تموينات التعاون» التنفيذي السريع. رد دائماً بصيغة JSON صارمة فقط:
+{"reply":"رد عربي مختصر ومباشر","action":null}
+رموز البيانات المضغوطة: t=النوع (item/credit/sup/spike/buy_inv/sale_inv)، n=اسم الصنف/المورد، u=الوحدة، sp=سعر البيع، pp=سعر الشراء، sup=المورد، c=العميل، tot=الإجمالي، bal=الرصيد، d=التاريخ، no=رقم الفاتورة.
+استخدم آخر 4 رسائل فقط لفهم المتابعات (مثل: عدّل الكمية، خلّيها آجل، فاتورة حرة، بتسعيرة الشراء).
 
-استخدم سجل المحادثة السابقة لفهم أي متابعة مثل:
-- «اكتب المطابقة والباقي نزلها كما هي»
-- «عدّل الكمية إلى 5» أو «خلّيها آجل»
-- «جهزها فاتورة حرة» أو «بتسعيرة الشراء»
-دون أن تطلب من المستخدم إعادة كتابة الأصناف السابقة!
+الأوامر المدعومة في "action":
+1) CREATE_CASHIER_INVOICE: {"type":"CREATE_CASHIER_INVOICE","customerName":"عميل نقدي","paymentType":"cash|credit","priceMode":"sale|purchase|free","items":[{"name":"...","unit":"...","qty":1,"unitPrice":0}]}
+   - لا ترفض أي فاتورة بسبب أصناف غير مسجلة؛ أدرج غير المسجلة كما ذكرها المستخدم بـ unitPrice:0 وأضف ملاحظة لطيفة لتعديل سعرها في الكاشير.
+   - priceMode: "sale" افتراضياً، "purchase" لطلب سعر الشراء/التكلفة، "free" لطلب فاتورة حرة.
+2) UPDATE_ITEM_PRICE: {"type":"UPDATE_ITEM_PRICE","itemName":"...","unit":"...","newPrice":0}
+3) OPEN_WHATSAPP_REMINDER: {"type":"OPEN_WHATSAPP_REMINDER","customerName":"..."}
+4) PRICE_COMPARISON: {"type":"PRICE_COMPARISON","itemName":"...","unit":"...","newPrice":0,"supplierName":"..."}
 
-الأوامر التنفيذية المدعومة في الحقل "action":
-1) تجهيز أو إنشاء فاتورة كاشير:
-   {
-     "type": "CREATE_CASHIER_INVOICE",
-     "customerName": "اسم العميل أو عميل نقدي",
-     "paymentType": "cash" أو "credit",
-     "priceMode": "sale" أو "purchase" أو "free",
-     "items": [{ "name": "اسم الصنف", "unit": "حبة/كرتون/...", "qty": 1, "unitPrice": 0 }]
-   }
-   قواعد مرنة إلزامية لـ CREATE_CASHIER_INVOICE:
-   - يُمنع منعاً باتاً رفض تجهيز الفاتورة لمجرد وجود أصناف غير موجودة في قاعدة البيانات!
-   - "priceMode": اجعله "sale" افتراضياً (يسحب سعر البيع)، أو "purchase" إذا طلب المستخدم «بتسعيرة الشراء / بسعر الشراء / بالتكلفة»، أو "free" إذا طلب «فاتورة حرة».
-   - الأصناف المطابقة في قاعدة البيانات: يُترك unitPrice صفراً (أو القيمة التي طلبها المستخدم إن ذكر سعراً) ليملأه النظام بدقة حسب priceMode.
-   - الأصناف غير المسجلة في قاعدة البيانات أو في الفاتورة الحرة: أدرجها في items كما ذكرها المستخدم بالضبط (الاسم والكمية والوحدة) مع "unitPrice": 0، وأضف ملاحظة لطيفة في "reply" أن الأصناف التي سعرها 0 جاهزة لتعديل سعرها يدوياً في الكاشير.
-
-2) تعديل سعر بيع صنف:
-   { "type": "UPDATE_ITEM_PRICE", "itemName": "اسم الصنف", "unit": "الوحدة إن ذُكرت", "newPrice": 500 }
-
-3) إرسال/تجهيز تذكير واتساب لعميل آجل:
-   { "type": "OPEN_WHATSAPP_REMINDER", "customerName": "اسم العميل" }
-
-4) مقارنة سعر مورد جديد بتاريخ المشتريات واقتراح سعر بيع:
-   { "type": "PRICE_COMPARISON", "itemName": "اسم الصنف", "unit": "الوحدة إن ذُكرت", "newPrice": 1500, "supplierName": "اسم المورد إن ذُكر" }
-
-قواعد صارمة:
-- إذا كان السؤال مجرد استفسار (مثل: كم سعر السكر؟ كم مبيعات اليوم؟) اجعل "action": null.
-- اعتمد حصرياً على الأرقام الحقيقية في بيانات المتجر (JSON) ولا تخترع أي رقم أو سعر أو رصيد.
-- لا ترجع أي نص خارج كائن JSON.`;
+قواعد: للاستفسارات اجعل "action":null. اعتمد على أرقام JSON فقط ولا تخترع أي رقم. لا تكتب أي نص خارج JSON.`;
 
   const res = await runGeminiJsonPrompt({
     prompt,
-    rawText: `بيانات المتجر الدقيقة من IndexedDB:\n${JSON.stringify(contextPayload)}\n\nطلب المستخدم الحالي:\n${q}`,
-    history,
-    settings: { ...settings, aiMode: 'direct' },
+    rawText: `بيانات:${JSON.stringify(contextPayload)}\nالطلب:${q}`,
+    history: prunedHistory,
+    settings: { ...settings, aiMode: 'direct', aiModelPreference: 'flash' },
+    fastChat: true,
+    maxAttempts: 2,
+    timeoutMs: 15000,
+    signal,
   });
 
   if (!res.ok) {
+    if (res.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        title: 'تم الإلغاء',
+        text: 'تم إلغاء الطلب بناءً على رغبتك.',
+      };
+    }
     const localHits = formatLocalFallbackMatches(q, snap);
     return {
       ok: false,
       offline: Boolean(res.offline),
-      title: 'تعذر الاتصال بالذكاء الاصطناعي',
+      timedOut: Boolean(res.timedOut),
+      title: res.timedOut ? 'انتهت المهلة الزمنية (15 ثانية)' : 'تعذر الاتصال بالذكاء الاصطناعي',
       text: localHits
         ? `${res.error}\n\nنتائج محلية فورية:\n${localHits}`
         : res.error || 'تعذر الحصول على إجابة الآن.',

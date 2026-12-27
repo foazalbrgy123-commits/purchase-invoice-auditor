@@ -14,9 +14,58 @@ export const GEMINI_FALLBACK_MODELS = [
 
 export const GEMINI_MODELS_CACHE_KEY = 'pia_gemini_models_cache';
 export const GEMINI_ACTIVE_MODEL_KEY = 'pia_gemini_active_model';
-const GEMINI_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+export const GEMINI_REQUEST_TIMEOUT_MS = 15000; // 15 seconds strict timeout
+const GEMINI_DISCOVERY_TIMEOUT_MS = 5000; // 5 seconds max for /v1beta/models
+const GEMINI_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours in localStorage
 const RETRYABLE_HTTP_STATUSES = new Set([404, 429, 503]);
-const MAX_FALLBACK_ATTEMPTS = 8;
+const MAX_FALLBACK_ATTEMPTS = 2; // Primary model + 1 fallback only
+
+function createDeadlineController(timeoutMs = GEMINI_REQUEST_TIMEOUT_MS, externalSignal = null) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let cancelled = false;
+
+  const onExternalAbort = () => {
+    cancelled = true;
+    try {
+      controller.abort();
+    } catch {
+      // ignore
+    }
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          try {
+            controller.abort();
+          } catch {
+            // ignore
+          }
+        }, timeoutMs)
+      : null;
+
+  return {
+    signal: controller.signal,
+    wasTimedOut: () => timedOut,
+    wasCancelled: () => cancelled,
+    cleanup: () => {
+      if (timer) clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
+  };
+}
 
 let memoryModelsCache = null; // { keyHash, ts, ids }
 let memoryActiveModel = '';
@@ -229,7 +278,7 @@ export function rankGeminiModels(modelIds, preference = 'auto') {
 
 /**
  * Queries GET /v1beta/models to dynamically discover working generateContent models
- * for the user's API key. Uses a 6-hour localStorage/memory cache per key fingerprint.
+ * for the user's API key. Uses a 24-hour localStorage/memory cache per key fingerprint.
  */
 export async function discoverAvailableModels(apiKey, options = {}) {
   const cleanKey = String(apiKey || '').trim();
@@ -243,14 +292,17 @@ export async function discoverAvailableModels(apiKey, options = {}) {
   const preference = normalizeModelPreference(opts.preference);
   const forceRefresh = Boolean(opts.forceRefresh);
   const exclude = opts.exclude instanceof Set ? opts.exclude : new Set();
+  const externalSignal = opts.signal || null;
 
   let rawIds = !forceRefresh ? readCachedModelIds(cleanKey) : null;
 
   if (!rawIds) {
+    const deadline = createDeadlineController(GEMINI_DISCOVERY_TIMEOUT_MS, externalSignal);
     try {
       const res = await fetch(`${GEMINI_MODELS_BASE}?pageSize=100`, {
         method: 'GET',
         headers: { 'x-goog-api-key': cleanKey },
+        signal: deadline.signal,
       });
       if (!res.ok) {
         // Return stale cached IDs if available on transient failure
@@ -272,6 +324,8 @@ export async function discoverAvailableModels(apiKey, options = {}) {
       }
     } catch {
       rawIds = readCachedModelIds(cleanKey) || [];
+    } finally {
+      deadline.cleanup();
     }
   }
 
@@ -280,16 +334,33 @@ export async function discoverAvailableModels(apiKey, options = {}) {
 
 /**
  * Builds the ordered fallback model queue:
- * 1) Dynamically discovered latest stable models matching user preference
- * 2) Ranked static safety fallback models if discovery is unavailable/empty
+ * 1) Cached 24h discovered latest stable models matching user preference (0 ms)
+ * 2) When fastChat is true and cache is empty, start immediately with ranked fast static models
+ *    while warming the 24h /v1beta/models cache in the background (no blocking round trip!).
+ * 3) Otherwise discover via /v1beta/models with a 5s timeout.
  */
 export async function buildGeminiModelQueue({
   apiKey,
   preferredModel = '',
   preference = 'auto',
+  fastChat = false,
+  signal = null,
 } = {}) {
   const pref = normalizeModelPreference(preference);
-  const discovered = await discoverAvailableModels(apiKey, { preference: pref });
+  const cachedIds = readCachedModelIds(apiKey);
+  let discovered = [];
+
+  if (cachedIds) {
+    discovered = rankGeminiModels(cachedIds, pref);
+  } else if (fastChat) {
+    // Non-blocking background refresh for subsequent messages
+    if (typeof fetch === 'function') {
+      discoverAvailableModels(apiKey, { preference: pref }).catch(() => {});
+    }
+  } else {
+    discovered = await discoverAvailableModels(apiKey, { preference: pref, signal });
+  }
+
   const rankedStatic = rankGeminiModels(GEMINI_FALLBACK_MODELS, pref);
 
   const queue = [];
@@ -757,6 +828,9 @@ async function callDirectGeminiWithFallback({
   totalParts = null,
   preferredModel = '',
   preference = 'auto',
+  timeoutMs = GEMINI_REQUEST_TIMEOUT_MS,
+  signal = null,
+  maxAttempts = MAX_FALLBACK_ATTEMPTS,
 }) {
   const partHint =
     partIndex && totalParts && totalParts > 1
@@ -767,97 +841,131 @@ async function callDirectGeminiWithFallback({
   if (rawText?.trim()) parts.push({ text: `نص الفاتورة:\n${rawText.trim()}` });
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
 
+  const deadline = createDeadlineController(timeoutMs, signal);
   const pref = normalizeModelPreference(preference);
-  const queue = await buildGeminiModelQueue({ apiKey, preferredModel, preference: pref });
-
   const tried = new Set();
   const attempts = [];
   let refreshedDiscovery = false;
 
-  while (queue.length > 0 && attempts.length < MAX_FALLBACK_ATTEMPTS) {
-    const model = queue.shift();
-    if (!model || tried.has(model)) continue;
-    tried.add(model);
+  try {
+    const queue = await buildGeminiModelQueue({
+      apiKey,
+      preferredModel,
+      preference: pref,
+      signal: deadline.signal,
+    });
 
-    const url = getGeminiUrl(model);
-    let res;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
-      });
-    } catch (netErr) {
-      const err = new Error(`تعذر الاتصال بالنموذج (${model}): ${netErr.message}`);
-      err.model = model;
-      err.googleMessage = netErr.message;
-      throw err;
-    }
-
-    if (res.ok) {
-      const data = await res.json();
-      const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      if (!txt) {
-        const err = new Error(`النموذج (${model}) لم يُرجع بيانات قابلة للقراءة.`);
-        err.model = model;
-        err.googleMessage = 'Empty candidates response';
+    while (queue.length > 0 && attempts.length < maxAttempts) {
+      if (deadline.wasCancelled()) {
+        const err = new Error('تم إلغاء الطلب.');
+        err.aborted = true;
         throw err;
       }
-      const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      let parsed;
+      if (deadline.wasTimedOut()) {
+        const err = new Error('انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى.');
+        err.timedOut = true;
+        throw err;
+      }
+
+      const model = queue.shift();
+      if (!model || tried.has(model)) continue;
+      tried.add(model);
+
+      const url = getGeminiUrl(model);
+      let res;
       try {
-        parsed = JSON.parse(cleaned);
-      } catch (parseErr) {
-        const err = new Error(`النموذج (${model}) أرجع صيغة JSON غير مكتملة: ${parseErr.message}`);
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts }],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: deadline.signal,
+        });
+      } catch (netErr) {
+        if (deadline.wasCancelled()) {
+          const err = new Error('تم إلغاء الطلب.');
+          err.aborted = true;
+          err.model = model;
+          throw err;
+        }
+        if (deadline.wasTimedOut()) {
+          const err = new Error('انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.');
+          err.timedOut = true;
+          err.model = model;
+          throw err;
+        }
+        const err = new Error(`تعذر الاتصال بالنموذج (${model}): ${netErr.message}`);
         err.model = model;
-        err.googleMessage = parseErr.message;
+        err.googleMessage = netErr.message;
         throw err;
       }
-      setActiveGeminiModel(model);
-      return { model, raw: parsed, attempts };
+
+      if (res.ok) {
+        const data = await res.json();
+        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (!txt) {
+          const err = new Error(`النموذج (${model}) لم يُرجع بيانات قابلة للقراءة.`);
+          err.model = model;
+          err.googleMessage = 'Empty candidates response';
+          throw err;
+        }
+        const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+        let parsed;
+        try {
+          parsed = JSON.parse(cleaned);
+        } catch (parseErr) {
+          const err = new Error(`النموذج (${model}) أرجع صيغة JSON غير مكتملة: ${parseErr.message}`);
+          err.model = model;
+          err.googleMessage = parseErr.message;
+          throw err;
+        }
+        setActiveGeminiModel(model);
+        return { model, raw: parsed, attempts };
+      }
+
+      const rawErr = await res.text();
+      const googleMessage = extractGoogleErrorMessage(rawErr);
+      attempts.push({ model, status: res.status, message: googleMessage });
+
+      // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
+      if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
+        const err = new Error(`النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`);
+        err.model = model;
+        err.status = res.status;
+        err.googleMessage = googleMessage;
+        throw err;
+      }
+
+      if (queue.length === 0 && !refreshedDiscovery && attempts.length < maxAttempts) {
+        refreshedDiscovery = true;
+        const freshModels = await discoverAvailableModels(apiKey, {
+          preference: pref,
+          forceRefresh: true,
+          exclude: tried,
+          signal: deadline.signal,
+        });
+        queue.push(...freshModels);
+      }
     }
 
-    const rawErr = await res.text();
-    const googleMessage = extractGoogleErrorMessage(rawErr);
-    attempts.push({ model, status: res.status, message: googleMessage });
-
-    // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
-    if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
-      const err = new Error(`النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`);
-      err.model = model;
-      err.status = res.status;
-      err.googleMessage = googleMessage;
-      throw err;
-    }
-
-    // If queued models are exhausted with retryable errors, force-refresh ListModels once
-    if (queue.length === 0 && !refreshedDiscovery) {
-      refreshedDiscovery = true;
-      const freshModels = await discoverAvailableModels(apiKey, {
-        preference: pref,
-        forceRefresh: true,
-        exclude: tried,
-      });
-      queue.push(...freshModels);
-    }
+    const lastAttempt = attempts[attempts.length - 1];
+    const details = attempts.map((a) => `• ${a.model} [${a.status}]: ${a.message}`).join('\n');
+    const err = new Error(`فشلت جميع نماذج Gemini المتاحة:\n${details}`);
+    err.model = lastAttempt?.model || GEMINI_FALLBACK_MODELS[0];
+    err.status = lastAttempt?.status || 404;
+    err.googleMessage = details;
+    throw err;
+  } finally {
+    deadline.cleanup();
   }
-
-  const lastAttempt = attempts[attempts.length - 1];
-  const details = attempts.map((a) => `• ${a.model} [${a.status}]: ${a.message}`).join('\n');
-  const err = new Error(`فشلت جميع نماذج Gemini المتاحة:\n${details}`);
-  err.model = lastAttempt?.model || GEMINI_FALLBACK_MODELS[0];
-  err.status = lastAttempt?.status || 404;
-  err.googleMessage = details;
-  throw err;
 }
 
 /**
@@ -1102,6 +1210,10 @@ export async function runGeminiJsonPrompt({
   history = [],
   settings = {},
   preferredModel = '',
+  fastChat = false,
+  timeoutMs = GEMINI_REQUEST_TIMEOUT_MS,
+  signal = null,
+  maxAttempts = MAX_FALLBACK_ATTEMPTS,
 }) {
   const apiKey = String(settings.geminiApiKey || '').trim();
   const mode = settings.aiMode || 'auto';
@@ -1125,10 +1237,10 @@ export async function runGeminiJsonPrompt({
   const normalizedHistory = Array.isArray(history)
     ? history
         .filter((m) => m && typeof m.text === 'string' && m.text.trim())
-        .slice(-10)
+        .slice(-4)
         .map((m) => ({
           role: m.role === 'model' || m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.text.trim().slice(0, 2200) }],
+          parts: [{ text: m.text.trim().slice(0, 900) }],
         }))
     : [];
 
@@ -1138,103 +1250,138 @@ export async function runGeminiJsonPrompt({
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
 
   const contents = [...normalizedHistory, { role: 'user', parts }];
-  const queue = await buildGeminiModelQueue({ apiKey, preferredModel, preference });
-
+  const deadline = createDeadlineController(timeoutMs, signal);
   const tried = new Set();
   const attempts = [];
   let refreshedDiscovery = false;
 
-  while (queue.length > 0 && attempts.length < MAX_FALLBACK_ATTEMPTS) {
-    const model = queue.shift();
-    if (!model || tried.has(model)) continue;
-    tried.add(model);
+  try {
+    const queue = await buildGeminiModelQueue({
+      apiKey,
+      preferredModel,
+      preference,
+      fastChat,
+      signal: deadline.signal,
+    });
 
-    const url = getGeminiUrl(model);
-    const reqBody = {
-      contents,
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-      },
-    };
-    if (useSystemInstruction && prompt) {
-      reqBody.systemInstruction = { parts: [{ text: prompt }] };
-    }
+    while (queue.length > 0 && attempts.length < maxAttempts) {
+      if (deadline.wasCancelled()) {
+        return { ok: false, aborted: true, error: 'تم إلغاء الطلب.' };
+      }
+      if (deadline.wasTimedOut()) {
+        return {
+          ok: false,
+          timedOut: true,
+          error: 'انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.',
+        };
+      }
 
-    let res;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
+      const model = queue.shift();
+      if (!model || tried.has(model)) continue;
+      tried.add(model);
+
+      const url = getGeminiUrl(model);
+      const reqBody = {
+        contents,
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
         },
-        body: JSON.stringify(reqBody),
-      });
-    } catch (netErr) {
-      return {
-        ok: false,
-        model,
-        error: `تعذر الاتصال بالنموذج (${model}): ${netErr.message}`,
       };
-    }
-
-    if (res.ok) {
-      const data = await res.json();
-      const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      if (!txt) {
-        return {
-          ok: false,
-          model,
-          error: `النموذج (${model}) لم يُرجع بيانات قابلة للقراءة.`,
-        };
+      if (useSystemInstruction && prompt) {
+        reqBody.systemInstruction = { parts: [{ text: prompt }] };
       }
-      const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      let parsed;
+
+      let res;
       try {
-        parsed = JSON.parse(cleaned);
-      } catch (parseErr) {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(reqBody),
+          signal: deadline.signal,
+        });
+      } catch (netErr) {
+        if (deadline.wasCancelled()) {
+          return { ok: false, aborted: true, model, error: 'تم إلغاء الطلب.' };
+        }
+        if (deadline.wasTimedOut()) {
+          return {
+            ok: false,
+            timedOut: true,
+            model,
+            error: 'انتهت المهلة الزمنية (15 ثانية) — حاول مرة أخرى أو تحقق من سرعة الإنترنت.',
+          };
+        }
         return {
           ok: false,
           model,
-          error: `النموذج (${model}) أرجع صيغة JSON غير مكتملة: ${parseErr.message}`,
+          error: `تعذر الاتصال بالنموذج (${model}): ${netErr.message}`,
         };
       }
-      setActiveGeminiModel(model);
-      return { ok: true, model, data: parsed };
+
+      if (res.ok) {
+        const data = await res.json();
+        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (!txt) {
+          return {
+            ok: false,
+            model,
+            error: `النموذج (${model}) لم يُرجع بيانات قابلة للقراءة.`,
+          };
+        }
+        const cleaned = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+        let parsed;
+        try {
+          parsed = JSON.parse(cleaned);
+        } catch (parseErr) {
+          return {
+            ok: false,
+            model,
+            error: `النموذج (${model}) أرجع صيغة JSON غير مكتملة: ${parseErr.message}`,
+          };
+        }
+        setActiveGeminiModel(model);
+        return { ok: true, model, data: parsed };
+      }
+
+      const rawErr = await res.text();
+      const googleMessage = extractGoogleErrorMessage(rawErr);
+      attempts.push({ model, status: res.status, message: googleMessage });
+
+      // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
+      if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
+        return {
+          ok: false,
+          model,
+          status: res.status,
+          error: `النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`,
+        };
+      }
+
+      if (queue.length === 0 && !refreshedDiscovery && attempts.length < maxAttempts) {
+        refreshedDiscovery = true;
+        const freshModels = await discoverAvailableModels(apiKey, {
+          preference,
+          forceRefresh: true,
+          exclude: tried,
+          signal: deadline.signal,
+        });
+        queue.push(...freshModels);
+      }
     }
 
-    const rawErr = await res.text();
-    const googleMessage = extractGoogleErrorMessage(rawErr);
-    attempts.push({ model, status: res.status, message: googleMessage });
-
-    // Silently continue fallback chain on 404 (not found), 429 (rate limit/quota), or 503 (overloaded)
-    if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
-      return {
-        ok: false,
-        model,
-        status: res.status,
-        error: `النموذج المستخدم: ${model} (HTTP ${res.status})\n${googleMessage}`,
-      };
-    }
-
-    if (queue.length === 0 && !refreshedDiscovery) {
-      refreshedDiscovery = true;
-      const freshModels = await discoverAvailableModels(apiKey, {
-        preference,
-        forceRefresh: true,
-        exclude: tried,
-      });
-      queue.push(...freshModels);
-    }
+    const lastAttempt = attempts[attempts.length - 1];
+    const details = attempts.map((a) => `• ${a.model} [${a.status}]: ${a.message}`).join('\n');
+    return {
+      ok: false,
+      model: lastAttempt?.model || GEMINI_FALLBACK_MODELS[0],
+      status: lastAttempt?.status || 404,
+      error: `تعذر الحصول على رد من Gemini:\n${details}`,
+    };
+  } finally {
+    deadline.cleanup();
   }
-
-  const lastAttempt = attempts[attempts.length - 1];
-  const details = attempts.map((a) => `• ${a.model} [${a.status}]: ${a.message}`).join('\n');
-  return {
-    ok: false,
-    model: lastAttempt?.model || GEMINI_FALLBACK_MODELS[0],
-    status: lastAttempt?.status || 404,
-    error: `فشلت جميع نماذج Gemini المتاحة:\n${details}`,
-  };
 }

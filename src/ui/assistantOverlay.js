@@ -16,7 +16,7 @@ export const DEFAULT_ASSISTANT_AVATAR = '/icons/cooperation-logo.png';
 const AVATAR_KEY = 'pia_ai_avatar_dataurl';
 const FAB_POS_KEY = 'pia_ai_fab_pos';
 const DRAG_THRESHOLD_PX = 10;
-const MAX_HISTORY_MESSAGES = 10;
+const MAX_HISTORY_MESSAGES = 4;
 
 let initialized = false;
 let fabBtn = null;
@@ -32,6 +32,7 @@ let sheetOnlinePill = null;
 let recognition = null;
 let isListening = false;
 let isBusy = false;
+let activeAbortController = null;
 let getSettingsFn = () => ({});
 let onOpenCashierDraftFn = null;
 let conversationHistory = [];
@@ -259,13 +260,16 @@ function appendMessage({ role, title = '', text = '', canShare = false, isError 
   return card;
 }
 
-function appendLoadingBubble() {
+function appendLoadingBubble(onCancel = null) {
   if (!messagesEl) return null;
   const welcome = messagesEl.querySelector('.pia-ai-welcome');
   if (welcome) welcome.remove();
   const el = document.createElement('div');
   el.className = 'pia-ai-msg assistant loading';
-  el.innerHTML = `<span class="spinner"></span><span>جاري البحث وحساب الأرقام من السجل...</span>`;
+  el.innerHTML = `<span class="spinner"></span><span>جاري البحث السريع...</span><button type="button" class="pia-ai-cancel-btn" data-ai-cancel>إلغاء</button>`;
+  el.querySelector('[data-ai-cancel]')?.addEventListener('click', () => {
+    onCancel?.();
+  });
   messagesEl.appendChild(el);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return el;
@@ -567,46 +571,60 @@ async function handleAsk(rawQuery) {
   if (!q || isBusy) return;
   if (inputEl) inputEl.value = '';
   appendMessage({ role: 'user', text: q });
-  const loader = appendLoadingBubble();
+
+  const abortController = new AbortController();
+  activeAbortController = abortController;
+
+  const loader = appendLoadingBubble(() => {
+    if (activeAbortController === abortController) {
+      abortController.abort();
+    }
+  });
   setBusy(true);
   try {
     const res = await askSmartAssistant({
       question: q,
       history: conversationHistory.slice(-MAX_HISTORY_MESSAGES),
       settings: getSettingsFn(),
+      signal: abortController.signal,
     });
     loader?.remove();
     appendMessage({
       role: 'assistant',
       title: res.title || (res.ok ? 'إجابة المساعد الذكي' : 'تنبيه'),
       text: res.text,
-      canShare: Boolean(res.text) && !res.actionPreview,
-      isError: !res.ok && !res.offline,
+      canShare: Boolean(res.text) && !res.actionPreview && !res.aborted,
+      isError: !res.ok && !res.offline && !res.aborted,
     });
     if (res.actionPreview) {
       appendActionPreview(res.actionPreview);
     }
-    pushHistory('user', q);
-    if (res.ok) {
-      pushHistory(
-        'model',
-        JSON.stringify({
-          reply: res.text,
-          action: serializeActionForHistory(res.actionPreview),
-        })
-      );
-    } else if (res.text) {
-      pushHistory('model', JSON.stringify({ reply: res.text, action: null }));
+    if (!res.aborted) {
+      pushHistory('user', q);
+      if (res.ok) {
+        pushHistory(
+          'model',
+          JSON.stringify({
+            reply: res.text,
+            action: serializeActionForHistory(res.actionPreview),
+          })
+        );
+      } else if (res.text && !res.timedOut) {
+        pushHistory('model', JSON.stringify({ reply: res.text, action: null }));
+      }
     }
   } catch (err) {
     loader?.remove();
     appendMessage({
       role: 'assistant',
-      title: 'حدث خطأ',
-      text: err?.message || 'تعذر تنفيذ السؤال حالياً.',
-      isError: true,
+      title: abortController.signal.aborted ? 'تم الإلغاء' : 'حدث خطأ',
+      text: abortController.signal.aborted ? 'تم إلغاء الطلب.' : err?.message || 'تعذر تنفيذ السؤال حالياً.',
+      isError: !abortController.signal.aborted,
     });
   } finally {
+    if (activeAbortController === abortController) {
+      activeAbortController = null;
+    }
     setBusy(false);
   }
 }
