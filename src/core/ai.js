@@ -5,12 +5,12 @@ export { arabicSimilarity };
 export const GEMINI_MODELS_BASE =
   'https://generativelanguage.googleapis.com/v1beta/models';
 
-export const GEMINI_PRIMARY_MODEL = 'gemini-2.5-flash';
-export const GEMINI_EMERGENCY_FALLBACK = 'gemini-2.0-flash';
+export const GEMINI_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_EMERGENCY_FALLBACK = 'gemini-3.8-flash';
 
 export const GEMINI_FALLBACK_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
 ];
 
 export const GEMINI_MODELS_CACHE_KEY = 'pia_gemini_models_cache';
@@ -289,8 +289,8 @@ export async function discoverAvailableModels(_apiKey, options = {}) {
 
 /**
  * Returns the pinned ordered model queue:
- * - Default/Auto/Flash/Chat: ['gemini-2.5-flash', 'gemini-2.0-flash']
- * - Explicit Pro (invoice scanning): ['gemini-2.5-pro', 'gemini-2.5-flash']
+ * - Default/Auto/Flash/Chat: ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
+ * - Explicit Pro (invoice scanning): ['gemini-2.5-pro', 'gemini-3.5-flash-lite']
  */
 export async function buildGeminiModelQueue({
   preferredModel = '',

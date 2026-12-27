@@ -191,19 +191,19 @@ export function renderSettingsView({
             placeholder="AIzaSy..."
             value="${escapeHtml(settings.geminiApiKey || '')}"
           />
-          <span class="text-xs text-muted">يعمل التطبيق مباشرة على النموذج السريع والمستقر <code dir="ltr">gemini-2.5-flash</code> مع بديل طوارئ واحد فقط <code dir="ltr">gemini-2.0-flash</code> ومهلة 20 ثانية. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
+          <span class="text-xs text-muted">يعمل التطبيق مباشرة على النموذج السريع والمستقر <code dir="ltr">gemini-3.5-flash-lite</code> مع بديل طوارئ واحد فقط <code dir="ltr">gemini-3.8-flash</code> ومهلة 20 ثانية. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
         </div>
         <div class="field">
           <label for="s-ai-model-pref">نموذج الذكاء الاصطناعي</label>
           <select id="s-ai-model-pref" class="select">
-            <option value="auto" ${(settings.aiModelPreference || 'auto') === 'auto' ? 'selected' : ''}>تلقائي — سريع ومستقر (gemini-2.5-flash)</option>
+            <option value="auto" ${(settings.aiModelPreference || 'auto') === 'auto' ? 'selected' : ''}>تلقائي — سريع ومستقر (gemini-3.5-flash-lite)</option>
             <option value="flash" ${settings.aiModelPreference === 'flash' ? 'selected' : ''}>سريع (Flash) — الأفضل للكاشير والشات الفوري</option>
             <option value="pro" ${settings.aiModelPreference === 'pro' ? 'selected' : ''}>احترافي (Pro) — لتدقيق الفواتير المعقدة</option>
           </select>
           <div class="row-between" style="gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap;">
             <span class="text-xs text-muted">
               النموذج النشط حالياً:
-              <code id="s-active-model-name" dir="ltr" style="font-weight:700;color:var(--primary);">${escapeHtml(settings.aiModelPreference === 'pro' ? 'gemini-2.5-pro' : 'gemini-2.5-flash')}</code>
+              <code id="s-active-model-name" dir="ltr" style="font-weight:700;color:var(--primary);">${escapeHtml(settings.aiModelPreference === 'pro' ? 'gemini-2.5-pro' : 'gemini-3.5-flash-lite')}</code>
             </span>
           </div>
         </div>
@@ -702,7 +702,7 @@ export function renderSettingsView({
 
       const updateActiveModelLabel = (pref) => {
         const labelEl = document.getElementById('s-active-model-name');
-        const nextModel = pref === 'pro' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+        const nextModel = pref === 'pro' ? 'gemini-2.5-pro' : 'gemini-3.5-flash-lite';
         setActiveGeminiModel(nextModel);
         if (labelEl) labelEl.textContent = nextModel;
       };
