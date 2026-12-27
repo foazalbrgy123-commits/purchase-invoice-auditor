@@ -23,6 +23,13 @@ import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
 import { CURRENCIES, escapeHtml, formatBytes, toNumber } from '../core/utils.js';
 import {
+  clearAssistantAvatarUrl,
+  compressAssistantAvatarFile,
+  getAssistantAvatarUrl,
+  hasCustomAssistantAvatar,
+  setAssistantAvatarUrl,
+} from './assistantOverlay.js';
+import {
   closeModal,
   openClassicPrinterPickerModal,
   openModal,
@@ -181,6 +188,30 @@ export function renderSettingsView({
             value="${escapeHtml(settings.geminiApiKey || '')}"
           />
           <span class="text-xs text-muted">يبدأ التطبيق بـ <code dir="ltr" style="white-space:nowrap;">gemini-3.5-flash-lite</code> ثم <code dir="ltr" style="white-space:nowrap;">gemini-3.8-flash</code> ثم <code dir="ltr" style="white-space:nowrap;">gemini-2.5-flash</code> مع اكتشاف تلقائي عبر <code dir="ltr">ListModels</code> عند حدوث 404. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
+        </div>
+        <div class="divider"></div>
+        <div class="row-between wrap" style="gap:10px;align-items:center;">
+          <div class="row" style="gap:10px;align-items:center;min-width:0;">
+            <img
+              id="s-ai-avatar-preview"
+              src="${escapeHtml(getAssistantAvatarUrl())}"
+              alt="صورة المساعد"
+              style="width:44px;height:44px;border-radius:999px;object-fit:cover;border:2px solid #0d3b94;box-shadow:0 0 0 2px rgba(229,125,0,0.4);flex-shrink:0;background:#fff;"
+            />
+            <div style="min-width:0;">
+              <div class="text-sm fw-bold">صورة الأيقونة العائمة</div>
+              <div class="text-xs text-muted">غيّر صورة المساعد الذكي من معرض هاتفك</div>
+            </div>
+          </div>
+          <div class="row" style="gap:8px;">
+            <button type="button" class="btn btn-soft btn-sm" id="btn-pick-ai-avatar">
+              ${icon('image')} تغيير الصورة
+            </button>
+            <button type="button" class="btn btn-outlined btn-sm" id="btn-reset-ai-avatar" style="${hasCustomAssistantAvatar() ? '' : 'display:none;'}">
+              افتراضي
+            </button>
+            <input type="file" id="input-ai-avatar-file" accept="image/*" class="sr-only" />
+          </div>
         </div>
       </section>
 
@@ -619,6 +650,34 @@ export function renderSettingsView({
             }
           }, 30);
         });
+      });
+
+      // Floating Smart Assistant avatar picker
+      const aiAvatarInput = root.querySelector('#input-ai-avatar-file');
+      const aiAvatarPreview = root.querySelector('#s-ai-avatar-preview');
+      const aiAvatarResetBtn = root.querySelector('#btn-reset-ai-avatar');
+      root.querySelector('#btn-pick-ai-avatar')?.addEventListener('click', () => {
+        aiAvatarInput?.click();
+      });
+      aiAvatarInput?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        try {
+          const dataUrl = await compressAssistantAvatarFile(file);
+          setAssistantAvatarUrl(dataUrl);
+          if (aiAvatarPreview) aiAvatarPreview.src = dataUrl;
+          if (aiAvatarResetBtn) aiAvatarResetBtn.style.display = '';
+          showToast('تم تحديث صورة المساعد العائم', 'ok');
+        } catch (err) {
+          showToast(err?.message || 'تعذر تحديث الصورة', 'danger');
+        }
+      });
+      aiAvatarResetBtn?.addEventListener('click', () => {
+        clearAssistantAvatarUrl();
+        if (aiAvatarPreview) aiAvatarPreview.src = getAssistantAvatarUrl();
+        aiAvatarResetBtn.style.display = 'none';
+        showToast('تمت استعادة الصورة الافتراضية', 'ok');
       });
 
       root.querySelector('#btn-save-settings')?.addEventListener('click', () => {

@@ -37,6 +37,7 @@ import {
 } from './core/updater.js';
 import { normalizeArabic, todayISO, uid } from './core/utils.js';
 import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
+import { initAssistantOverlay } from './ui/assistantOverlay.js';
 import {
   openAddSupplierModal,
   openAlertsModal,
@@ -921,6 +922,7 @@ async function bootstrap() {
 
   initCashierKeyboardWatcher();
   initKeyboardNavBar();
+  initAssistantOverlay({ getSettings: () => settings });
   subscribe(() => updateHeaderAlertBadges());
 
   // Render Quick Cashier IMMEDIATELY (before background stats / full archive / secondary fonts)
