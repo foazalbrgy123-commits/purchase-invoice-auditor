@@ -18,7 +18,17 @@
     <!-- Network (Live Updates & Gemini AI Vision) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Native Voice Input / Speech Recognition -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"

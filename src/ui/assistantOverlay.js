@@ -1,5 +1,7 @@
 // Pure Overlay: Draggable Floating Smart Assistant Avatar (56x56) + Bottom Sheet Q&A Modal
 // Zero changes to existing screens, AppBar, bottom navigation, Bluetooth engine, or IndexedDB schema.
+import { Capacitor } from '@capacitor/core';
+import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { icon } from '../core/icons.js';
 import {
   askSmartAssistant,
@@ -530,7 +532,26 @@ async function handleAsk(rawQuery) {
   }
 }
 
-function stopVoiceRecognition() {
+function isNativeSpeechAvailable() {
+  try {
+    return (
+      typeof Capacitor !== 'undefined' &&
+      Boolean(Capacitor.isNativePlatform?.()) &&
+      Capacitor.getPlatform?.() === 'android'
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function stopVoiceRecognition() {
+  if (isNativeSpeechAvailable() && isListening) {
+    try {
+      await SpeechRecognition.stop();
+    } catch {
+      // ignore if already stopped
+    }
+  }
   if (recognition && isListening) {
     try {
       recognition.stop();
@@ -542,20 +563,111 @@ function stopVoiceRecognition() {
   micBtn?.classList.remove('listening');
 }
 
-function toggleVoiceRecognition() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    showToast('البحث الصوتي غير مدعوم في هذا المتصفح', 'warn', 2800);
+async function startNativeSpeechRecognition() {
+  // 1. Check hardware/service availability
+  try {
+    const avail = await SpeechRecognition.available();
+    if (!avail?.available) {
+      showToast('خدمة التعرف على الصوت غير متوفرة على هذا الجهاز — فعّل Google Speech', 'warn', 3400);
+      return;
+    }
+  } catch {
+    // continue and let start() report exact error if needed
+  }
+
+  // 2. Request RECORD_AUDIO runtime permission automatically on first tap
+  try {
+    let perms = await SpeechRecognition.checkPermissions();
+    if (perms?.speechRecognition !== 'granted') {
+      perms = await SpeechRecognition.requestPermissions();
+    }
+    if (perms?.speechRecognition !== 'granted') {
+      showToast('يرجى السماح بصلاحية المايكروفون من إعدادات التطبيق للتحدث', 'warn', 3500);
+      return;
+    }
+  } catch {
+    showToast('تعذر التحقق من إذن المايكروفون — فعّله من إعدادات الهاتف', 'warn', 3500);
     return;
   }
+
+  // 3. Start native listening (ar-SA primary, fallback to ar-YE; popup dialog preferred for OEM reliability)
+  isListening = true;
+  micBtn?.classList.add('listening');
+
+  const tryStart = async (language, popup) => {
+    const result = await SpeechRecognition.start({
+      language,
+      maxResults: 3,
+      prompt: 'تحدث الآن بالعربية...',
+      popup,
+      partialResults: false,
+    });
+    return result?.matches?.[0]?.trim() || '';
+  };
+
+  try {
+    let transcript = '';
+    const attempts = [
+      { lang: 'ar-SA', popup: true },
+      { lang: 'ar-YE', popup: true },
+      { lang: 'ar-SA', popup: false },
+    ];
+    let lastErr = null;
+    for (const opt of attempts) {
+      try {
+        transcript = await tryStart(opt.lang, opt.popup);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || '').toLowerCase();
+        // User explicitly cancelled the dialog — do not retry or show error toast
+        if (msg.includes('cancel') || msg.includes('didn\'t understand') || msg.includes('no match')) {
+          break;
+        }
+      }
+    }
+
+    if (transcript && inputEl) {
+      inputEl.value = transcript;
+      inputEl.focus();
+      showToast('تم تحويل الصوت إلى نص بنجاح', 'ok', 1800);
+    } else if (lastErr) {
+      const msg = String(lastErr?.message || '');
+      if (msg.toLowerCase().includes('no match')) {
+        showToast('لم أسمع صوتاً واضحاً — حاول مرة أخرى', 'warn', 2600);
+      } else if (!msg.toLowerCase().includes('cancel')) {
+        showToast(`تعذر التقاط الصوت: ${msg || 'تحقق من إذن المايكروفون'}`, 'warn', 3400);
+      }
+    }
+  } finally {
+    isListening = false;
+    micBtn?.classList.remove('listening');
+  }
+}
+
+async function toggleVoiceRecognition() {
   if (isListening) {
-    stopVoiceRecognition();
+    await stopVoiceRecognition();
+    return;
+  }
+
+  // Prefer native Capacitor plugin on Android APK
+  if (isNativeSpeechAvailable()) {
+    await startNativeSpeechRecognition();
+    return;
+  }
+
+  // Browser fallback (Web Speech API)
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    showToast('البحث الصوتي غير مدعوم في هذا المتصفح — استخدم نسخة التطبيق (APK)', 'warn', 3000);
     return;
   }
 
   try {
     recognition = new SR();
-    recognition.lang = 'ar-YE';
+    recognition.lang = 'ar-SA';
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
 
@@ -573,9 +685,16 @@ function toggleVoiceRecognition() {
       }
     };
 
-    recognition.onerror = () => {
+    recognition.onerror = (ev) => {
       stopVoiceRecognition();
-      showToast('تعذر التقاط الصوت — تأكد من إذن المايكروفون', 'warn', 2600);
+      const errCode = ev?.error || '';
+      if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+        showToast('تم رفض إذن المايكروفون — فعّله من إعدادات المتصفح', 'warn', 3200);
+      } else if (errCode === 'no-speech') {
+        showToast('لم يُرصد صوت واضح — حاول مرة أخرى', 'warn', 2400);
+      } else {
+        showToast('تعذر التقاط الصوت — تأكد من إذن المايكروفون', 'warn', 2600);
+      }
     };
 
     recognition.onend = () => {
