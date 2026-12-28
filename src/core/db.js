@@ -938,7 +938,8 @@ export async function exportAllIndexedDBData() {
   await loadAllInvoicesBackground();
   try {
     const db = await openDatabase();
-    const presentStores = ALL_STORE_NAMES.filter((n) => db.objectStoreNames.contains(n));
+    const dynamicStores = Array.from(db.objectStoreNames || []);
+    const presentStores = Array.from(new Set([...ALL_STORE_NAMES.filter((n) => dynamicStores.includes(n)), ...dynamicStores]));
     const tx = db.transaction(presentStores, 'readonly');
     const entries = await Promise.all(
       presentStores.map(async (name) => [name, (await txRequest(tx.objectStore(name).getAll())) || []])
@@ -977,7 +978,23 @@ export async function replaceAllIndexedDBData(dump = {}) {
     itemPacks: Array.isArray(dump.itemPacks) ? dump.itemPacks.filter((r) => r && r.key) : [],
   };
 
-  // Update in-memory caches first
+  // Preserve any extra dynamic object stores present in dump
+  for (const [k, v] of Object.entries(dump || {})) {
+    if (!ALL_STORE_NAMES.includes(k) && k !== 'customersAndDebts' && k !== 'localStorage' && Array.isArray(v)) {
+      safeDump[k] = v;
+    }
+  }
+
+  // Update in-memory caches first (keep backup snapshot in case transaction fails!)
+  const prevInvoices = new Map(invoiceCache);
+  const prevSales = new Map(salesCache);
+  const prevSalePrices = new Map(salePricesCache);
+  const prevCustomItems = new Map(customItemsCache);
+  const prevItemPacks = new Map(itemPacksCache);
+  const prevSettings = { ...settingsCache };
+  const prevTotalCount = totalInvoicesCount;
+  const prevLoaded = allInvoicesLoaded;
+
   invoiceCache.clear();
   for (const inv of safeDump.invoices) invoiceCache.set(inv.id, inv);
   totalInvoicesCount = invoiceCache.size;
@@ -1000,22 +1017,47 @@ export async function replaceAllIndexedDBData(dump = {}) {
 
   try {
     const db = await openDatabase();
-    const presentStores = ALL_STORE_NAMES.filter((n) => db.objectStoreNames.contains(n));
-    const tx = db.transaction(presentStores, 'readwrite');
-    for (const name of presentStores) {
-      const store = tx.objectStore(name);
-      store.clear();
-      for (const row of safeDump[name]) {
-        store.put(row);
+    const dynamicStores = Array.from(db.objectStoreNames || []);
+    const presentStores = dynamicStores.filter((n) => Array.isArray(safeDump[n]));
+    if (presentStores.length > 0) {
+      const tx = db.transaction(presentStores, 'readwrite');
+      for (const name of presentStores) {
+        const store = tx.objectStore(name);
+        store.clear();
+        for (const row of safeDump[name]) {
+          store.put(row);
+        }
       }
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية الاستعادة في IndexedDB'));
+      });
+    } else {
+      persistFallback();
     }
-    await new Promise((resolve, reject) => {
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية الاستعادة في IndexedDB'));
-    });
-  } catch {
-    persistFallback();
+  } catch (err) {
+    // Only use localStorage fallback when IndexedDB itself is unavailable; roll back on real tx abort/error!
+    if (err?.message && err.message.includes('IndexedDB غير مدعوم')) {
+      persistFallback();
+    } else if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      persistFallback();
+    } else {
+      invoiceCache.clear();
+      for (const [k, v] of prevInvoices) invoiceCache.set(k, v);
+      salesCache.clear();
+      for (const [k, v] of prevSales) salesCache.set(k, v);
+      salePricesCache.clear();
+      for (const [k, v] of prevSalePrices) salePricesCache.set(k, v);
+      customItemsCache.clear();
+      for (const [k, v] of prevCustomItems) customItemsCache.set(k, v);
+      itemPacksCache.clear();
+      for (const [k, v] of prevItemPacks) itemPacksCache.set(k, v);
+      settingsCache = prevSettings;
+      totalInvoicesCount = prevTotalCount;
+      allInvoicesLoaded = prevLoaded;
+      throw err;
+    }
   }
 
   emit();

@@ -1,6 +1,6 @@
 {
   "name": "purchase-invoice-auditor",
-  "version": "1.9.4",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,8 +19,11 @@
     "@capacitor-community/speech-recognition": "^7.0.1",
     "@capacitor/android": "^7.6.11",
     "@capacitor/core": "^7.6.11",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/share": "^7.0.4",
     "@capgo/capacitor-updater": "^7.54.14",
     "html2canvas": "^1.4.1",
-    "jspdf": "^4.2.1"
+    "jspdf": "^4.2.1",
+    "xlsx": "^0.18.5"
   }
 }

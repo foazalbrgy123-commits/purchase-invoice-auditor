@@ -1,0 +1,1176 @@
+// Professional Backup, Safe Restore, Native Documents Storage, Excel Report & Email Sharing Service
+// Works identically across Android APK (Capacitor Filesystem + Share) and Chrome/Web/OTA (with safe dynamic fallback).
+import { Capacitor } from '@capacitor/core';
+import * as XLSX from 'xlsx';
+import { buildItemCatalog } from './auditor.js';
+import { exportAllIndexedDBData, replaceAllIndexedDBData } from './db.js';
+import { downloadFile, normalizeArabic, normalizeUnit, roundMoney, toNumber } from './utils.js';
+
+export const BACKUP_DIR = 'Taawon_Backups';
+export const BACKUP_APP_NAME = 'تموينات التعاون';
+export const BACKUP_APP_ID = 'altaawon-invoice-auditor';
+export const BACKUP_SCHEMA_VERSION = 2;
+
+export const LAST_BACKUP_AT_KEY = 'pia_last_backup_at';
+export const BACKUP_EMAIL_KEY = 'pia_backup_email';
+export const BACKUP_INCLUDE_API_KEY = 'pia_backup_include_api_key';
+
+const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+const PRESERVED_META_LS_KEYS = new Set([LAST_BACKUP_AT_KEY, BACKUP_EMAIL_KEY, BACKUP_INCLUDE_API_KEY]);
+const SECRET_KEY_PATTERN = /(api[_-]?key|secret|access[_-]?token|geminiApiKey)/i;
+
+function getAppVersion() {
+  try {
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.0.0';
+  } catch {
+    return '2.0.0';
+  }
+}
+
+function pad2(n) {
+  return String(Math.max(0, Math.floor(Number(n) || 0))).padStart(2, '0');
+}
+
+export function formatLocalStamp(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const datePart = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const timePart = `${pad2(d.getHours())}-${pad2(d.getMinutes())}`;
+  return { datePart, timePart };
+}
+
+export function getBackupFilename(date = new Date()) {
+  const { datePart, timePart } = formatLocalStamp(date);
+  return `Taawon_Backup_${datePart}_${timePart}.json`;
+}
+
+export function getAutoSafetyFilename(date = new Date()) {
+  const { datePart, timePart } = formatLocalStamp(date);
+  return `Taawon_AutoSafety_${datePart}_${timePart}.json`;
+}
+
+export function getExcelReportFilename(date = new Date()) {
+  const { datePart } = formatLocalStamp(date);
+  return `Taawon_Report_${datePart}.xlsx`;
+}
+
+// ============================================================================
+// Pure FIPS 180-4 SHA-256 fallback (produces identical hex digest to WebCrypto)
+// ============================================================================
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256PureJs(bytes) {
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  const len = bytes.length;
+  const bitLen = len * 8;
+  const paddedLen = Math.ceil((len + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((x) => x.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export async function computeSha256Hex(text, { forceFallback = false } = {}) {
+  const str = String(text ?? '');
+  const bytes = new TextEncoder().encode(str);
+  if (!forceFallback && globalThis.crypto?.subtle?.digest) {
+    try {
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      // fall through to pure JS SHA-256
+    }
+  }
+  return sha256PureJs(bytes);
+}
+
+// ============================================================================
+// Preferences: Last Backup Timestamp, Email, & API Key Inclusion
+// ============================================================================
+export function isValidEmail(email) {
+  const clean = String(email || '').trim();
+  if (!clean) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
+}
+
+export function getLastBackupAt() {
+  try {
+    return localStorage.getItem(LAST_BACKUP_AT_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setLastBackupAt(iso = new Date().toISOString()) {
+  try {
+    localStorage.setItem(LAST_BACKUP_AT_KEY, String(iso));
+  } catch {
+    // ignore
+  }
+}
+
+export function getBackupEmail() {
+  try {
+    return localStorage.getItem(BACKUP_EMAIL_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setBackupEmail(email) {
+  const clean = String(email || '').trim();
+  try {
+    if (clean) localStorage.setItem(BACKUP_EMAIL_KEY, clean);
+    else localStorage.removeItem(BACKUP_EMAIL_KEY);
+  } catch {
+    // ignore
+  }
+  return clean;
+}
+
+export function getIncludeApiKeyPref() {
+  try {
+    return localStorage.getItem(BACKUP_INCLUDE_API_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setIncludeApiKeyPref(include) {
+  try {
+    localStorage.setItem(BACKUP_INCLUDE_API_KEY, include ? '1' : '0');
+  } catch {
+    // ignore
+  }
+  return Boolean(include);
+}
+
+export function getBackupStatusInfo(lastIso = getLastBackupAt(), nowMs = Date.now()) {
+  if (!lastIso) {
+    return {
+      status: 'never',
+      isFresh: false,
+      lastBackupAt: '',
+      display: 'لم يتم إنشاء نسخة احتياطية بعد',
+      badgeText: 'يُنصح بالنسخ الآن',
+      badgeClass: 'warn',
+      ageDays: null,
+    };
+  }
+  const ts = Date.parse(lastIso);
+  if (!Number.isFinite(ts)) {
+    return {
+      status: 'never',
+      isFresh: false,
+      lastBackupAt: '',
+      display: 'لم يتم إنشاء نسخة احتياطية بعد',
+      badgeText: 'يُنصح بالنسخ الآن',
+      badgeClass: 'warn',
+      ageDays: null,
+    };
+  }
+  const ageMs = Math.max(0, nowMs - ts);
+  const ageDays = Math.floor(ageMs / (24 * 60 * 60 * 1000));
+  const isFresh = ageMs <= THREE_DAYS_MS;
+  const d = new Date(ts);
+  const display = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+  return {
+    status: isFresh ? 'fresh' : 'stale',
+    isFresh,
+    lastBackupAt: lastIso,
+    display,
+    badgeText: isFresh ? 'نسخة محدثة ✓' : `قديمة (${ageDays} يوم) — خذ نسخة`,
+    badgeClass: isFresh ? 'ok' : 'warn',
+    ageDays,
+  };
+}
+
+// ============================================================================
+// Native Capacitor Plugin Discovery (Safe on Web, OTA & Older APKs)
+// ============================================================================
+export function isNativeFilesystemAvailable() {
+  try {
+    return (
+      typeof Capacitor !== 'undefined' &&
+      Boolean(Capacitor.isNativePlatform?.()) &&
+      Boolean(Capacitor.isPluginAvailable?.('Filesystem'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeShareAvailable() {
+  try {
+    return (
+      typeof Capacitor !== 'undefined' &&
+      Boolean(Capacitor.isNativePlatform?.()) &&
+      Boolean(Capacitor.isPluginAvailable?.('Share'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function loadFilesystemPlugin() {
+  if (!isNativeFilesystemAvailable()) return null;
+  try {
+    return await import('@capacitor/filesystem');
+  } catch {
+    return null;
+  }
+}
+
+async function loadSharePlugin() {
+  if (!isNativeShareAvailable()) return null;
+  try {
+    return await import('@capacitor/share');
+  } catch {
+    return null;
+  }
+}
+
+function uint8ToBase64(uint8) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < uint8.length; i += chunk) {
+    binary += String.fromCharCode(...uint8.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+// ============================================================================
+// Aggregation & Structured v2 Backup Builder
+// ============================================================================
+function readLocalStorageFiltered({ includeApiKey = false } = {}) {
+  const out = {};
+  if (typeof localStorage === 'undefined') return out;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (!includeApiKey && SECRET_KEY_PATTERN.test(key)) continue;
+      let val = localStorage.getItem(key);
+      if (val === null) continue;
+      // Strip geminiApiKey if embedded inside fallback JSON store
+      if (!includeApiKey && val.includes('geminiApiKey')) {
+        try {
+          const parsed = JSON.parse(val);
+          if (parsed && typeof parsed === 'object' && 'geminiApiKey' in parsed) {
+            val = JSON.stringify({ ...parsed, geminiApiKey: '' });
+          }
+        } catch {
+          // leave non-JSON strings untouched
+        }
+      }
+      out[key] = val;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return out;
+}
+
+function buildCustomersAndDebts(sales = []) {
+  const byCustomer = new Map();
+  for (const s of Array.isArray(sales) ? sales : []) {
+    const t = toNumber(s?.total, 0);
+    const isCredit = s?.paymentType === 'credit' || s?.paymentType === 'آجل';
+    const prevBal = Math.max(0, toNumber(s?.previousBalance, 0));
+    if (!isCredit && prevBal <= 0) continue;
+
+    const customerName = String(s?.customerName || 'عميل نقدي').trim() || 'عميل نقدي';
+    const norm = normalizeArabic(customerName) || customerName;
+    const prev = byCustomer.get(norm) || {
+      key: norm,
+      customerName,
+      creditInvoicesCount: 0,
+      creditSalesTotal: 0,
+      latestPreviousBalance: 0,
+      latestBalanceDue: 0,
+      latestDate: '',
+      latestInvoiceNumber: '',
+      latestTs: 0,
+    };
+    if (isCredit) {
+      prev.creditInvoicesCount += 1;
+      prev.creditSalesTotal = roundMoney(prev.creditSalesTotal + t, 2);
+    }
+    const ts = Number(s?.updatedAt || s?.createdAt || 0);
+    if (ts >= prev.latestTs) {
+      prev.latestTs = ts;
+      prev.latestDate = String(s?.date || prev.latestDate);
+      prev.latestInvoiceNumber = String(s?.invoiceNumber || prev.latestInvoiceNumber);
+      if (prevBal > 0) {
+        prev.latestPreviousBalance = prevBal;
+        prev.latestBalanceDue = roundMoney(isCredit ? prevBal + t : prevBal, 2);
+      }
+    }
+    byCustomer.set(norm, prev);
+  }
+  return Array.from(byCustomer.values()).sort(
+    (a, b) => Math.max(b.creditSalesTotal, b.latestBalanceDue) - Math.max(a.creditSalesTotal, a.latestBalanceDue)
+  );
+}
+
+function computeDatasetStats(data = {}) {
+  const invoices = Array.isArray(data.invoices) ? data.invoices : [];
+  const sales = Array.isArray(data.sales) ? data.sales : [];
+  const salePrices = Array.isArray(data.salePrices) ? data.salePrices : [];
+  const customItems = Array.isArray(data.customItems) ? data.customItems : [];
+  const itemPacks = Array.isArray(data.itemPacks) ? data.itemPacks : [];
+  const debts = Array.isArray(data.customersAndDebts)
+    ? data.customersAndDebts
+    : buildCustomersAndDebts(sales);
+
+  let purchaseItems = 0;
+  let totalPurchases = 0;
+  for (const inv of invoices) {
+    const invItems = Array.isArray(inv?.items) ? inv.items : [];
+    purchaseItems += invItems.length;
+    totalPurchases = roundMoney(totalPurchases + toNumber(inv?.statedTotal ?? inv?.audit?.computedTotal, 0), 2);
+  }
+
+  let totalSales = 0;
+  for (const s of sales) {
+    totalSales = roundMoney(totalSales + toNumber(s?.total, 0), 2);
+  }
+
+  let totalDebts = 0;
+  for (const d of debts) {
+    totalDebts = roundMoney(totalDebts + Math.max(toNumber(d?.creditSalesTotal, 0), toNumber(d?.latestBalanceDue, 0)), 2);
+  }
+
+  return {
+    counts: {
+      purchaseInvoices: invoices.length,
+      purchaseItems,
+      customItems: customItems.length,
+      itemPacks: itemPacks.length,
+      salePrices: salePrices.length,
+      sales: sales.length,
+      debts: debts.length,
+    },
+    totals: {
+      totalPurchases,
+      totalSales,
+      totalDebts,
+    },
+  };
+}
+
+export async function buildBackupPayload({ includeApiKey = false } = {}) {
+  const idbData = await exportAllIndexedDBData();
+  const settingsRows = (Array.isArray(idbData.settings) ? idbData.settings : []).map((row) => {
+    if (!includeApiKey && row?.key === 'geminiApiKey') {
+      return { key: row.key, value: '' };
+    }
+    return row;
+  });
+
+  const invoices = Array.isArray(idbData.invoices) ? idbData.invoices : [];
+  const sales = Array.isArray(idbData.sales) ? idbData.sales : [];
+  const salePrices = Array.isArray(idbData.salePrices) ? idbData.salePrices : [];
+  const customItems = Array.isArray(idbData.customItems) ? idbData.customItems : [];
+  const itemPacks = Array.isArray(idbData.itemPacks) ? idbData.itemPacks : [];
+  const customersAndDebts = buildCustomersAndDebts(sales);
+  const localStorageDump = readLocalStorageFiltered({ includeApiKey });
+
+  // Ordered explicit table object (plus any extra dynamic IDB object stores)
+  const data = {
+    invoices,
+    sales,
+    salePrices,
+    customItems,
+    itemPacks,
+    settings: settingsRows,
+    customersAndDebts,
+    localStorage: localStorageDump,
+  };
+  const knownKeys = new Set(['invoices', 'sales', 'salePrices', 'customItems', 'itemPacks', 'settings']);
+  for (const [storeName, rows] of Object.entries(idbData || {})) {
+    if (!knownKeys.has(storeName) && Array.isArray(rows)) {
+      data[storeName] = rows;
+    }
+  }
+
+  const { counts, totals } = computeDatasetStats(data);
+  const canonicalDataJson = JSON.stringify(data);
+  const sha256 = await computeSha256Hex(canonicalDataJson);
+
+  const createdAtISO = new Date().toISOString();
+  const payload = {
+    meta: {
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      appName: BACKUP_APP_NAME,
+      appId: BACKUP_APP_ID,
+      appVersion: getAppVersion(),
+      createdAtISO,
+      includesApiKey: Boolean(includeApiKey),
+      counts,
+      totals,
+    },
+    data,
+    integrity: {
+      algorithm: 'sha256',
+      sha256,
+    },
+  };
+
+  const json = JSON.stringify(payload, null, 2);
+  const bytes = new Blob([json]).size;
+  return {
+    payload,
+    json,
+    bytes,
+    filename: getBackupFilename(),
+  };
+}
+
+export async function getCurrentStoreSummary() {
+  const { payload } = await buildBackupPayload({ includeApiKey: false });
+  return {
+    createdAtISO: payload.meta.createdAtISO,
+    counts: payload.meta.counts,
+    totals: payload.meta.totals,
+  };
+}
+
+// ============================================================================
+// Save, List, Read, Delete & Share Backup Files
+// ============================================================================
+async function ensureNativeBackupDir(fsMod) {
+  const { Filesystem, Directory } = fsMod;
+  try {
+    await Filesystem.mkdir({
+      path: BACKUP_DIR,
+      directory: Directory.Documents,
+      recursive: true,
+    });
+  } catch (err) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (!msg.includes('exist')) {
+      // Ignore if already exists; other errors will surface on write
+    }
+  }
+}
+
+export async function saveFileToStorageOrDownload({
+  filename,
+  content,
+  binaryBytes = null,
+  mimeType = 'application/json;charset=utf-8',
+}) {
+  const byteSize = binaryBytes ? binaryBytes.byteLength : new Blob([String(content || '')]).size;
+  const fsMod = await loadFilesystemPlugin();
+
+  if (fsMod?.Filesystem && fsMod?.Directory) {
+    try {
+      await ensureNativeBackupDir(fsMod);
+      const relPath = `${BACKUP_DIR}/${filename}`;
+      if (binaryBytes) {
+        const b64 = uint8ToBase64(binaryBytes);
+        await fsMod.Filesystem.writeFile({
+          path: relPath,
+          data: b64,
+          directory: fsMod.Directory.Documents,
+          recursive: true,
+        });
+      } else {
+        await fsMod.Filesystem.writeFile({
+          path: relPath,
+          data: String(content || ''),
+          directory: fsMod.Directory.Documents,
+          encoding: fsMod.Encoding?.UTF8 || 'utf8',
+          recursive: true,
+        });
+      }
+
+      let uri = '';
+      try {
+        const uriRes = await fsMod.Filesystem.getUri({
+          path: relPath,
+          directory: fsMod.Directory.Documents,
+        });
+        uri = uriRes?.uri || '';
+      } catch {
+        uri = '';
+      }
+
+      return {
+        ok: true,
+        mode: 'native',
+        filename,
+        path: `Documents/${relPath}`,
+        uri,
+        bytes: byteSize,
+      };
+    } catch {
+      // Graceful fallback to browser download
+    }
+  }
+
+  // Browser / fallback direct download to Downloads
+  if (binaryBytes) {
+    downloadFile(new Blob([binaryBytes], { type: mimeType }), filename, mimeType);
+  } else {
+    downloadFile(String(content || ''), filename, mimeType);
+  }
+  return {
+    ok: true,
+    mode: 'web',
+    filename,
+    path: `Downloads/${filename}`,
+    uri: '',
+    bytes: byteSize,
+  };
+}
+
+export async function createAndSaveBackup({ includeApiKey = getIncludeApiKeyPref(), recordTimestamp = true } = {}) {
+  const built = await buildBackupPayload({ includeApiKey });
+  const saved = await saveFileToStorageOrDownload({
+    filename: built.filename,
+    content: built.json,
+    mimeType: 'application/json;charset=utf-8',
+  });
+  if (recordTimestamp && saved.ok) {
+    setLastBackupAt(built.payload.meta.createdAtISO);
+  }
+  return {
+    ...saved,
+    payload: built.payload,
+    json: built.json,
+  };
+}
+
+export async function listSavedBackups() {
+  const fsMod = await loadFilesystemPlugin();
+  if (!fsMod?.Filesystem || !fsMod?.Directory) {
+    return { available: false, dirPath: `Documents/${BACKUP_DIR}`, files: [] };
+  }
+  try {
+    await ensureNativeBackupDir(fsMod);
+    const res = await fsMod.Filesystem.readdir({
+      path: BACKUP_DIR,
+      directory: fsMod.Directory.Documents,
+    });
+    const rawFiles = Array.isArray(res?.files) ? res.files : [];
+    const files = rawFiles
+      .map((entry) => {
+        if (typeof entry === 'string') {
+          return { name: entry, size: 0, mtime: 0, type: 'file' };
+        }
+        return {
+          name: String(entry?.name || ''),
+          size: Number(entry?.size || 0),
+          mtime: Number(entry?.mtime || 0),
+          type: entry?.type || 'file',
+          uri: entry?.uri || '',
+        };
+      })
+      .filter((f) => f.name && /\.(json|xlsx)$/i.test(f.name))
+      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || b.name.localeCompare(a.name));
+
+    return {
+      available: true,
+      dirPath: `Documents/${BACKUP_DIR}`,
+      files,
+    };
+  } catch {
+    return { available: true, dirPath: `Documents/${BACKUP_DIR}`, files: [] };
+  }
+}
+
+export async function readSavedBackupJson(filename) {
+  const fsMod = await loadFilesystemPlugin();
+  if (!fsMod?.Filesystem || !fsMod?.Directory) {
+    throw new Error('الوصول للمجلد الداخلي متاح على تطبيق أندرويد فقط.');
+  }
+  const relPath = `${BACKUP_DIR}/${filename}`;
+  const res = await fsMod.Filesystem.readFile({
+    path: relPath,
+    directory: fsMod.Directory.Documents,
+    encoding: fsMod.Encoding?.UTF8 || 'utf8',
+  });
+  return String(res?.data || '');
+}
+
+export async function deleteSavedBackupFile(filename) {
+  const fsMod = await loadFilesystemPlugin();
+  if (!fsMod?.Filesystem || !fsMod?.Directory) {
+    throw new Error('حذف الملفات المحلية متاح على تطبيق أندرويد فقط.');
+  }
+  await fsMod.Filesystem.deleteFile({
+    path: `${BACKUP_DIR}/${filename}`,
+    directory: fsMod.Directory.Documents,
+  });
+  return { ok: true };
+}
+
+export async function shareSavedBackupFile(filename, { email = '' } = {}) {
+  const fsMod = await loadFilesystemPlugin();
+  const shareMod = await loadSharePlugin();
+  if (!fsMod?.Filesystem || !fsMod?.Directory || !shareMod?.Share) {
+    return { ok: false, error: 'مشاركة الملفات المباشرة متاحة داخل تطبيق أندرويد.' };
+  }
+  const relPath = `${BACKUP_DIR}/${filename}`;
+  const uriRes = await fsMod.Filesystem.getUri({
+    path: relPath,
+    directory: fsMod.Directory.Documents,
+  });
+  const { datePart } = formatLocalStamp();
+  const title = `نسخة احتياطية - تموينات التعاون (${datePart})`;
+  const textLines = [`نسخة احتياطية من تطبيق مدقق فواتير تموينات التعاون`, `الملف: ${filename}`];
+  if (email) textLines.push(`البريد المخصّص: ${email}`);
+
+  await shareMod.Share.share({
+    title,
+    text: textLines.join('\n'),
+    files: uriRes?.uri ? [uriRes.uri] : undefined,
+    url: uriRes?.uri || undefined,
+    dialogTitle: 'مشاركة النسخة الاحتياطية',
+  });
+  return { ok: true };
+}
+
+// ============================================================================
+// Administrative Excel Report (.xlsx — 5 Arabic RTL Sheets)
+// ============================================================================
+function setSheetRtlAndCols(ws, colWidths = []) {
+  ws['!views'] = [{ rightToLeft: true }];
+  ws['!cols'] = colWidths.map((wch) => ({ wch }));
+  return ws;
+}
+
+export async function buildExcelReportWorkbook() {
+  const { payload } = await buildBackupPayload({ includeApiKey: false });
+  const { meta, data } = payload;
+  const { datePart } = formatLocalStamp();
+  const invoices = Array.isArray(data.invoices) ? data.invoices : [];
+  const sales = Array.isArray(data.sales) ? data.sales : [];
+  const salePrices = Array.isArray(data.salePrices) ? data.salePrices : [];
+  const customItems = Array.isArray(data.customItems) ? data.customItems : [];
+  const itemPacks = Array.isArray(data.itemPacks) ? data.itemPacks : [];
+  const packMap = new Map(itemPacks.map((p) => [normalizeArabic(p?.name || p?.key || ''), p]));
+  const catalog = buildItemCatalog(invoices);
+
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] };
+
+  // Sheet 1: ملخص_المحل
+  const summaryRows = [
+    ['البيان', 'القيمة'],
+    ['اسم المحل', BACKUP_APP_NAME],
+    ['تاريخ التقرير', datePart],
+    ['إصدار التطبيق', meta.appVersion],
+    ['عدد فواتير المشتريات', meta.counts.purchaseInvoices],
+    ['عدد بنود المشتريات', meta.counts.purchaseItems],
+    ['عدد الأصناف المضافة يدوياً', meta.counts.customItems],
+    ['عدد تعبئات الأصناف (packSize)', meta.counts.itemPacks],
+    ['عدد فواتير المبيعات', meta.counts.sales],
+    ['عدد حسابات الديون والآجل', meta.counts.debts],
+    ['إجمالي المشتريات', meta.totals.totalPurchases],
+    ['إجمالي المبيعات', meta.totals.totalSales],
+    ['إجمالي الديون والآجل', meta.totals.totalDebts],
+  ];
+  const wsSummary = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(summaryRows), [32, 22]);
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'ملخص_المحل');
+
+  // Sheet 2: فواتير_المشتريات
+  const purchaseInvRows = [
+    ['رقم الفاتورة', 'المورد', 'التاريخ', 'عدد البنود', 'الإجمالي'],
+    ...invoices.map((inv) => [
+      String(inv?.invoiceNumber || 'بدون رقم'),
+      String(inv?.supplierName || 'مورد غير محدد'),
+      String(inv?.date || ''),
+      Array.isArray(inv?.items) ? inv.items.length : 0,
+      roundMoney(toNumber(inv?.statedTotal ?? inv?.audit?.computedTotal, 0), 2),
+    ]),
+  ];
+  const wsPurchaseInv = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(purchaseInvRows), [18, 28, 15, 14, 18]);
+  XLSX.utils.book_append_sheet(wb, wsPurchaseInv, 'فواتير_المشتريات');
+
+  // Sheet 3: بنود_المشتريات
+  const purchaseItemRows = [['رقم الفاتورة', 'الصنف', 'الكمية', 'الوحدة', 'السعر', 'الإجمالي']];
+  for (const inv of invoices) {
+    const invNo = String(inv?.invoiceNumber || 'بدون رقم');
+    for (const it of Array.isArray(inv?.items) ? inv.items : []) {
+      const qty = toNumber(it?.qty, 0);
+      const price = toNumber(it?.unitPrice, 0);
+      const lineTotal = roundMoney(
+        it?.lineTotal !== '' && it?.lineTotal !== undefined && it?.lineTotal !== null
+          ? toNumber(it.lineTotal, qty * price)
+          : qty * price,
+        2
+      );
+      purchaseItemRows.push([
+        invNo,
+        String(it?.name || ''),
+        qty,
+        String(it?.unit || 'حبة'),
+        roundMoney(price, 2),
+        lineTotal,
+      ]);
+    }
+  }
+  const wsPurchaseItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(purchaseItemRows), [16, 32, 12, 14, 15, 16]);
+  XLSX.utils.book_append_sheet(wb, wsPurchaseItems, 'بنود_المشتريات');
+
+  // Sheet 4: الأصناف_والأسعار
+  const mergedItems = new Map();
+  const upsertItem = (name, unit, patch = {}) => {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return;
+    const cleanUnit = String(unit || 'حبة').trim() || 'حبة';
+    const key = `${normalizeArabic(cleanName)}__${normalizeUnit(cleanUnit)}`;
+    const prev = mergedItems.get(key) || {
+      name: cleanName,
+      unit: cleanUnit,
+      packText: '',
+      lastBuy: '',
+      salePrice: '',
+    };
+    const pk = packMap.get(normalizeArabic(cleanName));
+    if (pk?.packSize >= 2) {
+      prev.packText = `${pk.packSize} ${pk.subUnit || 'حبة'}`;
+    }
+    if (patch.lastBuy !== undefined && patch.lastBuy !== '') prev.lastBuy = roundMoney(toNumber(patch.lastBuy, 0), 2);
+    if (patch.salePrice !== undefined && patch.salePrice !== '') prev.salePrice = roundMoney(toNumber(patch.salePrice, 0), 2);
+    mergedItems.set(key, prev);
+  };
+
+  for (const cat of catalog) upsertItem(cat.name, cat.unit, { lastBuy: cat.unitPrice });
+  for (const sp of salePrices) upsertItem(sp.name, sp.unit, { salePrice: sp.price });
+  for (const ci of customItems) upsertItem(ci.name, ci.defaultUnit || 'حبة');
+
+  const itemPriceRows = [
+    ['الصنف', 'الوحدة', 'التعبئة', 'آخر سعر شراء', 'سعر البيع'],
+    ...Array.from(mergedItems.values()).map((row) => [
+      row.name,
+      row.unit,
+      row.packText || '—',
+      row.lastBuy === '' ? 0 : row.lastBuy,
+      row.salePrice === '' ? 0 : row.salePrice,
+    ]),
+  ];
+  const wsItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(itemPriceRows), [32, 14, 16, 16, 16]);
+  XLSX.utils.book_append_sheet(wb, wsItems, 'الأصناف_والأسعار');
+
+  // Sheet 5: المبيعات_والديون
+  const salesRows = [
+    ['العميل', 'النوع', 'التاريخ', 'المبلغ', 'المتبقي'],
+    ...sales.map((s) => {
+      const isCredit = s?.paymentType === 'credit' || s?.paymentType === 'آجل';
+      const amt = roundMoney(toNumber(s?.total, 0), 2);
+      const prevBal = Math.max(0, toNumber(s?.previousBalance, 0));
+      const remaining = isCredit ? roundMoney(amt + prevBal, 2) : roundMoney(prevBal, 2);
+      return [
+        String(s?.customerName || 'عميل نقدي'),
+        isCredit ? 'آجل' : 'نقدي',
+        String(s?.date || ''),
+        amt,
+        remaining,
+      ];
+    }),
+  ];
+  const wsSales = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(salesRows), [28, 12, 15, 16, 16]);
+  XLSX.utils.book_append_sheet(wb, wsSales, 'المبيعات_والديون');
+
+  const arrayOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const binaryBytes = new Uint8Array(arrayOut);
+  return {
+    workbook: wb,
+    binaryBytes,
+    filename: getExcelReportFilename(),
+    meta,
+  };
+}
+
+export async function exportExcelReportFile() {
+  const { binaryBytes, filename, meta } = await buildExcelReportWorkbook();
+  const saved = await saveFileToStorageOrDownload({
+    filename,
+    binaryBytes,
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  return { ...saved, meta };
+}
+
+// ============================================================================
+// Email Backup Sharing (JSON or Excel via Share Sheet or mailto fallback)
+// ============================================================================
+export function buildBackupEmailSummary({ meta, filename, email = '' }) {
+  const { datePart } = formatLocalStamp();
+  const subject = `نسخة احتياطية - تموينات التعاون (${datePart})`;
+  const bodyLines = [
+    `السلام عليكم،`,
+    `مرفق نسخة احتياطية من تطبيق مدقق فواتير تموينات التعاون.`,
+    ``,
+    `• الملف: ${filename}`,
+    `• التاريخ: ${datePart}`,
+    `• فواتير المشتريات: ${meta.counts.purchaseInvoices} (إجمالي: ${meta.totals.totalPurchases})`,
+    `• بنود المشتريات: ${meta.counts.purchaseItems}`,
+    `• المبيعات: ${meta.counts.sales} (إجمالي: ${meta.totals.totalSales})`,
+    `• حسابات الآجل والديون: ${meta.counts.debts} (إجمالي: ${meta.totals.totalDebts})`,
+    `• الأصناف المخصصة: ${meta.counts.customItems} | تعبئات الأصناف: ${meta.counts.itemPacks}`,
+  ];
+  if (email) {
+    bodyLines.push(`• البريد المخصّص للنسخ: ${email}`);
+  }
+  return { subject, body: bodyLines.join('\n') };
+}
+
+export async function sendBackupToEmail({
+  format = 'json',
+  email = getBackupEmail(),
+  includeApiKey = getIncludeApiKeyPref(),
+} = {}) {
+  const cleanEmail = String(email || '').trim();
+  if (cleanEmail && !isValidEmail(cleanEmail)) {
+    throw new Error('يرجى إدخال صيغة بريد إلكتروني صحيحة.');
+  }
+
+  let saved;
+  let meta;
+  let mimeType;
+  let binaryBytes = null;
+
+  if (format === 'xlsx') {
+    const built = await buildExcelReportWorkbook();
+    binaryBytes = built.binaryBytes;
+    meta = built.meta;
+    mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    saved = await saveFileToStorageOrDownload({
+      filename: built.filename,
+      binaryBytes,
+      mimeType,
+    });
+  } else {
+    const built = await buildBackupPayload({ includeApiKey });
+    meta = built.payload.meta;
+    mimeType = 'application/json';
+    binaryBytes = new TextEncoder().encode(built.json);
+    saved = await saveFileToStorageOrDownload({
+      filename: built.filename,
+      content: built.json,
+      mimeType: 'application/json;charset=utf-8',
+    });
+    setLastBackupAt(meta.createdAtISO);
+  }
+
+  const { subject, body } = buildBackupEmailSummary({ meta, filename: saved.filename, email: cleanEmail });
+
+  // 1) Native Capacitor Share with file attachment (direct Gmail attachment on Android!)
+  const shareMod = await loadSharePlugin();
+  if (shareMod?.Share && saved.uri) {
+    try {
+      await shareMod.Share.share({
+        title: subject,
+        text: body,
+        files: [saved.uri],
+        dialogTitle: 'إرسال النسخة إلى البريد الإلكتروني',
+      });
+      return { ok: true, mode: 'native-share', filename: saved.filename, path: saved.path };
+    } catch (err) {
+      const m = String(err?.message || '').toLowerCase();
+      if (m.includes('cancel')) {
+        return { ok: true, mode: 'cancelled', filename: saved.filename, path: saved.path };
+      }
+      // continue to web share / mailto fallback
+    }
+  }
+
+  // 2) Web Share API with files support
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File !== 'undefined' && binaryBytes) {
+    try {
+      const fileObj = new File([binaryBytes], saved.filename, { type: mimeType });
+      if (!navigator.canShare || navigator.canShare({ files: [fileObj] })) {
+        await navigator.share({ title: subject, text: body, files: [fileObj] });
+        return { ok: true, mode: 'web-share', filename: saved.filename, path: saved.path };
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        return { ok: true, mode: 'cancelled', filename: saved.filename, path: saved.path };
+      }
+      // fall through to mailto
+    }
+  }
+
+  // 3) Guaranteed fallback: open mailto with prefilled subject & summary + saved file already downloaded
+  const mailtoUrl = `mailto:${encodeURIComponent(cleanEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  try {
+    if (typeof window !== 'undefined') {
+      window.open(mailtoUrl, '_blank', 'noopener,noreferrer') || (window.location.href = mailtoUrl);
+    }
+  } catch {
+    // ignore popup blockers
+  }
+  return {
+    ok: true,
+    mode: 'mailto',
+    filename: saved.filename,
+    path: saved.path,
+    mailtoUrl,
+  };
+}
+
+// ============================================================================
+// Strict Integrity Validation (SHA-256) & Safe Restore (+ Auto Safety Snapshot)
+// ============================================================================
+export async function validateAndParseBackup(rawInput) {
+  const text = String(rawInput || '').trim();
+  if (!text) {
+    return { ok: false, error: 'لم يتم اختيار أو لصق أي بيانات للنسخة الاحتياطية.' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'الملف تالف أو ليس بصيغة JSON صالحة.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'بنية ملف النسخة الاحتياطية غير صالحة.' };
+  }
+
+  const meta = parsed.meta;
+  const data = parsed.data;
+  const integrity = parsed.integrity;
+
+  if (!meta || typeof meta !== 'object' || !data || typeof data !== 'object' || Array.isArray(data)) {
+    return {
+      ok: false,
+      error: 'هذا الملف غير مطابق لبنية النسخة الاحتياطية v2 أو يخص تطبيقاً آخر.',
+    };
+  }
+
+  if (meta.appName !== BACKUP_APP_NAME && meta.appId !== BACKUP_APP_ID) {
+    return {
+      ok: false,
+      error: 'تم رفض الملف: هذه النسخة الاحتياطية صادرة من تطبيق مختلف.',
+    };
+  }
+
+  if (Number(meta.schemaVersion) !== BACKUP_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      error: `إصدار مخطط النسخة غير مدعوم (${meta.schemaVersion ?? 'غير معروف'}).`,
+    };
+  }
+
+  const claimedHash = String(integrity?.sha256 || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(claimedHash)) {
+    return {
+      ok: false,
+      error: 'تم رفض الملف: بصمة السلامة (integrity.sha256) مفقودة أو غير صالحة.',
+    };
+  }
+
+  const computedHash = await computeSha256Hex(JSON.stringify(data));
+  if (computedHash !== claimedHash) {
+    return {
+      ok: false,
+      error: 'تم رفض الملف: فشل التحقق من بصمة السلامة (SHA-256) — الملف تالف أو تم تعديل بياناته.',
+    };
+  }
+
+  const verifiedStats = computeDatasetStats(data);
+  return {
+    ok: true,
+    integrityOk: true,
+    sha256: computedHash,
+    meta: {
+      ...meta,
+      counts: verifiedStats.counts,
+      totals: verifiedStats.totals,
+    },
+    payload: {
+      meta: {
+        ...meta,
+        counts: verifiedStats.counts,
+        totals: verifiedStats.totals,
+      },
+      data,
+      integrity: { algorithm: 'sha256', sha256: computedHash },
+    },
+  };
+}
+
+export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = true } = {}) {
+  const payload = validatedResult?.payload || validatedResult;
+  if (!payload || !payload.data || !payload.integrity?.sha256) {
+    throw new Error('بيانات النسخة الاحتياطية غير صالحة للاستعادة.');
+  }
+
+  // Re-verify SHA-256 right before mutating local data
+  const checkHash = await computeSha256Hex(JSON.stringify(payload.data));
+  if (checkHash !== String(payload.integrity.sha256).toLowerCase()) {
+    throw new Error('تم إلغاء الاستعادة: فشل التحقق من سلامة البيانات (SHA-256).');
+  }
+
+  // 1. Preserve current API key if incoming backup excluded it
+  let currentApiKey = '';
+  try {
+    const curIdb = await exportAllIndexedDBData();
+    const curRow = (curIdb.settings || []).find((r) => r?.key === 'geminiApiKey');
+    currentApiKey = typeof curRow?.value === 'string' ? curRow.value : '';
+  } catch {
+    currentApiKey = '';
+  }
+
+  // 2. Save automatic emergency safety snapshot of CURRENT state before replacing anything!
+  let safetySnapshot = null;
+  if (saveSafetySnapshot) {
+    try {
+      const safetyBuilt = await buildBackupPayload({ includeApiKey: false });
+      safetySnapshot = await saveFileToStorageOrDownload({
+        filename: getAutoSafetyFilename(),
+        content: safetyBuilt.json,
+        mimeType: 'application/json;charset=utf-8',
+      });
+    } catch {
+      safetySnapshot = { ok: false, error: 'تعذر حفظ نسخة الأمان الطارئة' };
+    }
+  }
+
+  // 3. Prepare atomic IndexedDB dump (restoring all tables cleanly)
+  const data = payload.data;
+  const incomingSettings = Array.isArray(data.settings) ? [...data.settings] : [];
+  if (!payload.meta?.includesApiKey && currentApiKey) {
+    const idx = incomingSettings.findIndex((r) => r?.key === 'geminiApiKey');
+    if (idx >= 0) {
+      if (!incomingSettings[idx].value) incomingSettings[idx] = { key: 'geminiApiKey', value: currentApiKey };
+    } else {
+      incomingSettings.push({ key: 'geminiApiKey', value: currentApiKey });
+    }
+  }
+
+  const idbDump = {
+    ...data,
+    invoices: Array.isArray(data.invoices) ? data.invoices : [],
+    sales: Array.isArray(data.sales) ? data.sales : [],
+    salePrices: Array.isArray(data.salePrices) ? data.salePrices : [],
+    customItems: Array.isArray(data.customItems) ? data.customItems : [],
+    itemPacks: Array.isArray(data.itemPacks) ? data.itemPacks : [],
+    settings: incomingSettings,
+  };
+
+  const restoredCounts = await replaceAllIndexedDBData(idbDump);
+
+  // 4. Restore app localStorage keys cleanly while preserving backup metadata keys
+  let restoredLsKeys = 0;
+  const lsDump = data.localStorage && typeof data.localStorage === 'object' && !Array.isArray(data.localStorage)
+    ? data.localStorage
+    : {};
+  if (typeof localStorage !== 'undefined') {
+    const savedMeta = {};
+    for (const k of PRESERVED_META_LS_KEYS) {
+      const v = localStorage.getItem(k);
+      if (v !== null) savedMeta[k] = v;
+    }
+    const entries = Object.entries(lsDump);
+    if (entries.length > 0) {
+      const toRemove = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('pia_') && !PRESERVED_META_LS_KEYS.has(k)) {
+          toRemove.push(k);
+        }
+      }
+      for (const k of toRemove) localStorage.removeItem(k);
+      for (const [k, v] of entries) {
+        if (!k || PRESERVED_META_LS_KEYS.has(k)) continue;
+        localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+        restoredLsKeys += 1;
+      }
+    }
+    for (const [k, v] of Object.entries(savedMeta)) {
+      localStorage.setItem(k, v);
+    }
+  }
+
+  return {
+    ok: true,
+    safetySnapshot,
+    counts: {
+      ...payload.meta.counts,
+      ...restoredCounts,
+      localStorageKeys: restoredLsKeys,
+    },
+  };
+}

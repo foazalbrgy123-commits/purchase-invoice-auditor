@@ -7999,4 +7999,226 @@ svg {
   display: none !important;
 }
 
+/* ===== Professional Backup & Restore Card (Fintech Clean) ===== */
+.bk-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bk-status-badge.ok {
+  background: rgba(21, 128, 61, 0.12);
+  color: #15803d;
+  border: 1px solid rgba(21, 128, 61, 0.25);
+}
+
+.bk-status-badge.warn {
+  background: rgba(245, 100, 7, 0.12);
+  color: #d94f00;
+  border: 1px solid rgba(245, 100, 7, 0.35);
+}
+
+:root[data-theme='dark'] .bk-status-badge.ok {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+:root[data-theme='dark'] .bk-status-badge.warn {
+  background: rgba(245, 100, 7, 0.22);
+  color: #ff9c5c;
+  border-color: rgba(245, 100, 7, 0.45);
+}
+
+.bk-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+}
+
+.bk-email-box {
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bk-email-btn {
+  background: #f56407 !important;
+  border-color: #f56407 !important;
+  color: #ffffff !important;
+}
+
+.bk-email-btn:disabled {
+  opacity: 0.55;
+}
+
+.bk-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bk-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.bk-file-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.bk-file-name {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #13367a;
+  word-break: break-all;
+  direction: ltr;
+  text-align: right;
+}
+
+:root[data-theme='dark'] .bk-file-name {
+  color: #93c5fd;
+}
+
+.bk-file-meta {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bk-file-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.bk-icon-act {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: #13367a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.bk-icon-act svg {
+  width: 15px;
+  height: 15px;
+}
+
+.bk-icon-act.danger {
+  color: #dc2626;
+}
+
+:root[data-theme='dark'] .bk-icon-act {
+  background: #17233b;
+  color: #93c5fd;
+  border-color: rgba(143, 180, 255, 0.22);
+}
+
+:root[data-theme='dark'] .bk-icon-act.danger {
+  color: #fca5a5;
+}
+
+.bk-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bk-compare-table th,
+.bk-compare-table td {
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+
+.bk-compare-table th {
+  color: #13367a;
+  font-weight: 700;
+  background: var(--surface-subtle);
+}
+
+:root[data-theme='dark'] .bk-compare-table th {
+  color: #93c5fd;
+}
+
+.bk-api-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.74rem;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.bk-api-toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: #13367a;
+}
+
+.bk-format-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.bk-format-pill {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border-radius: 10px;
+  padding: 7px 8px;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.bk-format-pill.active {
+  background: #13367a;
+  border-color: #13367a;
+  color: #ffffff;
+}
+
+:root[data-theme='dark'] .bk-format-pill.active {
+  background: #1e4ca3;
+  border-color: #60a5fa;
+}
+
+
 

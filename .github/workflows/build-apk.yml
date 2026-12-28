@@ -32,7 +32,7 @@ jobs:
           cache: 'gradle'
 
       - name: Install npm dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build web app & OTA bundle
         run: npm run build

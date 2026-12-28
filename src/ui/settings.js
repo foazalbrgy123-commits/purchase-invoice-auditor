@@ -4,11 +4,26 @@ import {
   setActiveGeminiModel,
 } from '../core/ai.js';
 import {
-  copyBackupToClipboard,
-  exportBackupToFile,
-  parseAndValidateBackup,
-  restoreFullBackup,
-} from '../core/backup.js';
+  BACKUP_DIR,
+  buildBackupPayload,
+  createAndSaveBackup,
+  deleteSavedBackupFile,
+  exportExcelReportFile,
+  getBackupEmail,
+  getBackupStatusInfo,
+  getCurrentStoreSummary,
+  getIncludeApiKeyPref,
+  isNativeFilesystemAvailable,
+  isValidEmail,
+  listSavedBackups,
+  readSavedBackupJson,
+  safeRestoreBackup,
+  sendBackupToEmail,
+  setBackupEmail,
+  setIncludeApiKeyPref,
+  shareSavedBackupFile,
+  validateAndParseBackup,
+} from '../core/backupService.js';
 import { icon } from '../core/icons.js';
 import {
   checkAndApplyLiveUpdate,
@@ -25,7 +40,7 @@ import {
 } from '../core/nativeBluetoothPrinter.js';
 import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
-import { CURRENCIES, escapeHtml, formatBytes, toNumber } from '../core/utils.js';
+import { CURRENCIES, copyToClipboard, escapeHtml, formatBytes, toNumber } from '../core/utils.js';
 import {
   clearAssistantAvatarUrl,
   compressAssistantAvatarFile,
@@ -72,6 +87,11 @@ export function renderSettingsView({
     storageStats.quotaBytes > 0
       ? Math.min(100, Math.max(1, (storageStats.usageBytes / storageStats.quotaBytes) * 100))
       : 1;
+
+  const bkStatus = getBackupStatusInfo();
+  const bkEmail = getBackupEmail();
+  const bkIncludeApiKey = getIncludeApiKeyPref();
+  const hasNativeBackupFs = isNativeFilesystemAvailable();
 
   const html = `
     <div class="stack view-enter">
@@ -339,51 +359,113 @@ export function renderSettingsView({
         </button>
       </section>
 
-      <!-- Full Backup & Restore (All IndexedDB Stores + localStorage) -->
+      <!-- Professional Backup & Restore (Schema v2 + SHA-256 + Documents/Taawon_Backups + Excel + Email) -->
       <section class="card stack-sm" id="backup-restore-card">
-        <div class="row-between">
-          <h3 class="section-title">${icon('download')} النسخ الاحتياطي واستعادة البيانات</h3>
-          <span class="badge badge-info">JSON شامل</span>
+        <div class="row-between wrap" style="gap:6px;">
+          <h3 class="section-title">${icon('shield')} النسخ الاحتياطي والاستعادة</h3>
+          <span class="bk-status-badge ${bkStatus.badgeClass}" id="bk-status-badge">${escapeHtml(bkStatus.badgeText)}</span>
         </div>
+
+        <div class="bk-meta-strip">
+          <span>آخر نسخة: <strong class="num" id="bk-last-display">${escapeHtml(bkStatus.display)}</strong></span>
+          <span class="text-xs text-muted">SHA-256 • v2</span>
+        </div>
+
         <p class="text-xs text-muted" style="margin:0;">
-          ينقل جميع بيانات التطبيق بالكامل (فواتير المشتريات، الأصناف، سجل الكاشير، أسعار البيع، وإعدادات الطباعة والتطبيق) بين المتصفح ونسخة الـ APK أو أي جهاز آخر.
+          يحفظ جميع جداول <strong>IndexedDB</strong> (فواتير المشتريات، البنود، الأصناف، <code>itemPacks</code>، <code>customItems</code>، المبيعات، العملاء والديون) مع إعدادات التطبيق. يتم استبعاد مفتاح API افتراضياً لحماية خصوصيتك.
         </p>
 
+        <label class="bk-api-toggle">
+          <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
+          <span>تضمين مفتاح Gemini API داخل ملف النسخة (اختياري)</span>
+        </label>
+
         <div class="stack-sm">
-          <div class="text-xs fw-bold" style="color:var(--ink-secondary);">التصدير (حفظ نسخة احتياطية):</div>
           <div class="form-grid-2">
             <button type="button" class="btn btn-primary btn-sm" id="btn-backup-export-file">
-              ${icon('download')} تصدير ملف (.json)
+              ${icon('download')} حفظ نسخة (.json)
             </button>
-            <button type="button" class="btn btn-soft btn-sm" id="btn-backup-copy-text">
+            <button type="button" class="btn btn-soft btn-sm" id="btn-backup-export-excel">
+              ${icon('fileSpreadsheet')} تصدير Excel (.xlsx)
+            </button>
+          </div>
+          <div class="form-grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-backup-import-file">
+              ${icon('upload')} استعادة نسخة (.json)
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-backup-copy-text">
               ${icon('copy')} نسخ كنص (للحافظة)
             </button>
           </div>
+          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
         </div>
 
         <div class="divider" style="margin:4px 0;"></div>
 
-        <div class="stack-sm">
-          <div class="text-xs fw-bold" style="color:var(--ink-secondary);">الاستيراد والاستعادة:</div>
-          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-import-file">
-            ${icon('upload')} استعادة من ملف (.json)
+        <!-- Backup Email Section -->
+        <div class="bk-email-box">
+          <div class="row-between">
+            <span class="text-xs fw-bold" style="color:var(--ink-secondary);display:inline-flex;align-items:center;gap:5px;">
+              ${icon('mail')} إرسال النسخة للبريد الإلكتروني
+            </span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input
+              type="email"
+              id="s-backup-email"
+              class="input flex-1"
+              dir="ltr"
+              placeholder="example@gmail.com"
+              value="${escapeHtml(bkEmail)}"
+              style="min-height:38px;font-size:0.82rem;"
+            />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-save-backup-email" style="flex-shrink:0;min-height:38px;">
+              حفظ
+            </button>
+          </div>
+          <div class="bk-format-seg" role="group" aria-label="صيغة الإرسال للبريد">
+            <button type="button" class="bk-format-pill active" data-bk-mail-fmt="json">ملف استعادة (.json)</button>
+            <button type="button" class="bk-format-pill" data-bk-mail-fmt="xlsx">تقرير Excel (.xlsx)</button>
+          </div>
+          <button type="button" class="btn bk-email-btn btn-block btn-sm" id="btn-backup-send-email">
+            ${icon('mail')} إرسال النسخة للبريد الإلكتروني
           </button>
-          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
+        </div>
 
-          <div class="field" style="margin-top:4px;">
-            <label for="backup-paste-input">أو لصق نص النسخة الاحتياطية</label>
+        <div class="divider" style="margin:4px 0;"></div>
+
+        <!-- Saved Backups Folder (Android Documents/Taawon_Backups) -->
+        <div class="stack-sm">
+          <div class="row-between">
+            <span class="text-xs fw-bold" style="color:var(--ink-secondary);display:inline-flex;align-items:center;gap:5px;">
+              ${icon('folder')} مجلد النسخ المحفوظة (<code dir="ltr" style="font-size:0.7rem;">Documents/${BACKUP_DIR}/</code>)
+            </span>
+            ${hasNativeBackupFs ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-bk-refresh-folder" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('refresh')} تحديث</button>` : ''}
+          </div>
+          <div id="bk-folder-list" class="bk-folder-list">
+            ${
+              hasNativeBackupFs
+                ? `<div class="text-xs text-muted">جاري قراءة النسخ المحفوظة...</div>`
+                : `<div class="text-xs text-muted">على المتصفح تُحفظ الملفات مباشرة في مجلد <strong>Downloads</strong>. تظهر قائمة المجلد الداخلي وإدارتها (مشاركة / استعادة / حذف) تلقائياً داخل تطبيق أندرويد.</div>`
+            }
+          </div>
+        </div>
+
+        <details style="margin-top:2px;">
+          <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص JSON</summary>
+          <div class="stack-sm mt-1">
             <textarea
               id="backup-paste-input"
               class="textarea"
               dir="ltr"
-              placeholder='{"app":"altaawon-invoice-auditor","indexedDB":{...},"localStorage":{...}}'
-              style="min-height:84px;font-size:0.74rem;font-family:monospace;"
+              placeholder='{"meta":{"schemaVersion":2,...},"data":{...},"integrity":{"sha256":"..."}}'
+              style="min-height:76px;font-size:0.74rem;font-family:monospace;"
             ></textarea>
+            <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
+              ${icon('checkCircle')} فحص واستعادة النص
+            </button>
           </div>
-          <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
-            ${icon('checkCircle')} استعادة الآن
-          </button>
-        </div>
+        </details>
       </section>
 
       <!-- Ultra-fast Local Storage Meter -->
@@ -441,50 +523,150 @@ export function renderSettingsView({
         showToast('تم مسح الطابعة الافتراضية', 'default');
       });
 
-      // ===== Full Backup & Restore Handlers (IndexedDB + localStorage) =====
-      const confirmAndRestoreBackup = (rawJsonText, sourceLabel = 'النسخة الاحتياطية') => {
-        const check = parseAndValidateBackup(rawJsonText);
-        if (!check.ok) {
-          showToast(check.error, 'danger', 4200);
+      // ===== Professional Backup & Restore Handlers (Schema v2 + SHA-256 + Excel + Email + Native Folder) =====
+      let selectedMailFormat = 'json';
+
+      const refreshBackupStatusUi = () => {
+        const st = getBackupStatusInfo();
+        const badgeEl = root.querySelector('#bk-status-badge');
+        if (badgeEl) {
+          badgeEl.className = `bk-status-badge ${st.badgeClass}`;
+          badgeEl.textContent = st.badgeText;
+        }
+        const lastEl = root.querySelector('#bk-last-display');
+        if (lastEl) lastEl.textContent = st.display;
+      };
+
+      const renderSavedBackupsFolder = async () => {
+        const listEl = root.querySelector('#bk-folder-list');
+        if (!listEl || !hasNativeBackupFs) return;
+        const { files } = await listSavedBackups();
+        if (!files.length) {
+          listEl.innerHTML = `<div class="text-xs text-muted">لا توجد نسخ محفوظة داخل <code>Documents/${BACKUP_DIR}/</code> بعد. اضغط «حفظ نسخة (.json)» لإنشاء أول نسخة.</div>`;
           return;
         }
-        const { counts, exportedAt, payload } = check;
-        const exportedDisplay = exportedAt
-          ? new Date(exportedAt).toLocaleString('ar-YE', {
-              year: 'numeric',
-              month: 'short',
-              day: 'numeric',
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-          : 'غير محدد';
+        listEl.innerHTML = files
+          .slice(0, 15)
+          .map((f) => {
+            const isJson = /\.json$/i.test(f.name);
+            const dateStr = f.mtime
+              ? new Date(f.mtime).toLocaleString('ar-YE', {
+                  year: 'numeric',
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : 'محفوظ محلياً';
+            const sizeStr = f.size > 0 ? formatBytes(f.size) : '';
+            return `
+              <div class="bk-file-item" data-bk-file="${escapeHtml(f.name)}">
+                <div class="bk-file-info">
+                  <div class="bk-file-name">${escapeHtml(f.name)}</div>
+                  <div class="bk-file-meta">${escapeHtml(dateStr)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</div>
+                </div>
+                <div class="bk-file-actions">
+                  <button type="button" class="bk-icon-act" data-bk-act="share" data-bk-name="${escapeHtml(f.name)}" title="مشاركة" aria-label="مشاركة ${escapeHtml(f.name)}">${icon('share')}</button>
+                  ${isJson ? `<button type="button" class="bk-icon-act" data-bk-act="restore" data-bk-name="${escapeHtml(f.name)}" title="استعادة" aria-label="استعادة ${escapeHtml(f.name)}">${icon('upload')}</button>` : ''}
+                  <button type="button" class="bk-icon-act danger" data-bk-act="delete" data-bk-name="${escapeHtml(f.name)}" title="حذف" aria-label="حذف ${escapeHtml(f.name)}">${icon('trash')}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        listEl.querySelectorAll('[data-bk-act]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const act = btn.dataset.bkAct;
+            const fileName = btn.dataset.bkName;
+            if (!fileName) return;
+            if (act === 'share') {
+              try {
+                const res = await shareSavedBackupFile(fileName, { email: getBackupEmail() });
+                if (!res.ok) showToast(res.error || 'تعذرت المشاركة', 'warn');
+              } catch (err) {
+                const msg = String(err?.message || '').toLowerCase();
+                if (!msg.includes('cancel')) showToast(err?.message || 'تعذرت مشاركة الملف', 'danger');
+              }
+            } else if (act === 'restore') {
+              try {
+                const rawJson = await readSavedBackupJson(fileName);
+                await confirmAndRestoreBackup(rawJson, fileName);
+              } catch (err) {
+                showToast(err?.message || 'تعذرت قراءة ملف النسخة', 'danger');
+              }
+            } else if (act === 'delete') {
+              if (!confirm(`هل تريد حذف الملف "${fileName}" من مجلد النسخ؟`)) return;
+              try {
+                await deleteSavedBackupFile(fileName);
+                showToast('تم حذف النسخة من المجلد', 'ok');
+                await renderSavedBackupsFolder();
+              } catch (err) {
+                showToast(err?.message || 'تعذر حذف الملف', 'danger');
+              }
+            }
+          });
+        });
+      };
+
+      const confirmAndRestoreBackup = async (rawJsonText, sourceLabel = 'النسخة الاحتياطية') => {
+        const check = await validateAndParseBackup(rawJsonText);
+        if (!check.ok) {
+          showToast(check.error, 'danger', 4800);
+          return;
+        }
+        const current = await getCurrentStoreSummary();
+        const incoming = check.meta;
+        const fmtDt = (iso) =>
+          iso
+            ? new Date(iso).toLocaleString('ar-YE', {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : 'غير محدد';
+        const fmtNum = (v) => (Number(v) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 
         openModal({
-          title: 'تأكيد استعادة النسخة الاحتياطية',
+          title: 'معاينة وتأكيد الاستعادة الآمنة',
           bodyHtml: `
             <div class="stack-sm">
               <div class="alert-item warn">
-                ${icon('alertTriangle')}
+                ${icon('shield')}
                 <div>
-                  <div class="alert-title">تنبيه: سيتم استبدال البيانات الحالية</div>
-                  <div class="alert-desc">عند التأكيد سيتم مسح البيانات المحلية الحالية على هذا الجهاز واستبدالها بمحتوى <strong>${escapeHtml(sourceLabel)}</strong>، ثم إعادة تحميل التطبيق تلقائياً.</div>
+                  <div class="alert-title">تم التحقق من بصمة السلامة (SHA-256) بنجاح ✓</div>
+                  <div class="alert-desc">قبل استبدال بياناتك بـ <strong>${escapeHtml(sourceLabel)}</strong>، سيقوم التطبيق تلقائياً بحفظ نسخة أمان طارئة من وضعك الحالي باسم <code dir="ltr">Taawon_AutoSafety_*.json</code>.</div>
                 </div>
               </div>
-              <div class="card-subtle stack-sm text-xs">
-                <div class="row-between"><span>تاريخ النسخة</span><strong>${escapeHtml(exportedDisplay)}</strong></div>
-                <div class="row-between"><span>فواتير المشتريات</span><strong class="num">${counts.invoices}</strong></div>
-                <div class="row-between"><span>مبيعات الكاشير</span><strong class="num">${counts.sales}</strong></div>
-                <div class="row-between"><span>أسعار البيع المحفوظة</span><strong class="num">${counts.salePrices}</strong></div>
-                <div class="row-between"><span>الأصناف المضافة يدوياً</span><strong class="num">${counts.customItems}</strong></div>
-                <div class="row-between"><span>إعدادات قاعدة البيانات</span><strong class="num">${counts.settings}</strong></div>
-                <div class="row-between"><span>مفاتيح localStorage (الطباعة والمظهر)</span><strong class="num">${counts.localStorageKeys}</strong></div>
-              </div>
+              <table class="bk-compare-table">
+                <thead>
+                  <tr>
+                    <th>البيان</th>
+                    <th>بياناتك الحالية</th>
+                    <th>النسخة المختارة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>التاريخ</td><td>الآن</td><td>${escapeHtml(fmtDt(incoming.createdAtISO))}</td></tr>
+                  <tr><td>فواتير المشتريات</td><td class="num">${current.counts.purchaseInvoices}</td><td class="num fw-bold">${incoming.counts.purchaseInvoices}</td></tr>
+                  <tr><td>بنود المشتريات</td><td class="num">${current.counts.purchaseItems}</td><td class="num fw-bold">${incoming.counts.purchaseItems}</td></tr>
+                  <tr><td>الأصناف المضافة يدوياً</td><td class="num">${current.counts.customItems}</td><td class="num fw-bold">${incoming.counts.customItems}</td></tr>
+                  <tr><td>تعبئات الأصناف</td><td class="num">${current.counts.itemPacks}</td><td class="num fw-bold">${incoming.counts.itemPacks}</td></tr>
+                  <tr><td>فواتير المبيعات</td><td class="num">${current.counts.sales}</td><td class="num fw-bold">${incoming.counts.sales}</td></tr>
+                  <tr><td>حسابات الديون والآجل</td><td class="num">${current.counts.debts}</td><td class="num fw-bold">${incoming.counts.debts}</td></tr>
+                  <tr><td>إجمالي المشتريات</td><td class="num">${fmtNum(current.totals.totalPurchases)}</td><td class="num fw-bold">${fmtNum(incoming.totals.totalPurchases)}</td></tr>
+                  <tr><td>إجمالي المبيعات</td><td class="num">${fmtNum(current.totals.totalSales)}</td><td class="num fw-bold">${fmtNum(incoming.totals.totalSales)}</td></tr>
+                  <tr><td>إجمالي الديون</td><td class="num">${fmtNum(current.totals.totalDebts)}</td><td class="num fw-bold">${fmtNum(incoming.totals.totalDebts)}</td></tr>
+                </tbody>
+              </table>
             </div>
           `,
           footerHtml: `
             <div style="display:flex;gap:8px;width:100%;">
               <button type="button" class="btn btn-primary flex-1" id="btn-confirm-restore-go">
-                ${icon('checkCircle')} تأكيد الاستعادة الآن
+                ${icon('checkCircle')} تأكيد الاستعادة الآمنة
               </button>
               <button type="button" class="btn btn-secondary" data-modal-close>إلغاء</button>
             </div>
@@ -493,32 +675,58 @@ export function renderSettingsView({
             modalRoot.querySelector('#btn-confirm-restore-go')?.addEventListener('click', async (ev) => {
               const btn = ev.currentTarget;
               btn.disabled = true;
-              btn.innerHTML = '<span class="spinner"></span> جاري الاستعادة...';
+              btn.innerHTML = '<span class="spinner"></span> جاري حفظ نسخة الأمان والاستعادة...';
               try {
-                await restoreFullBackup(payload);
+                const res = await safeRestoreBackup(check, { saveSafetySnapshot: true });
                 closeModal();
-                showToast('تمت استعادة جميع البيانات بنجاح — جاري إعادة التحميل...', 'ok', 2500);
+                const safetyMsg = res.safetySnapshot?.filename
+                  ? ` (تم حفظ نسخة أمان: ${res.safetySnapshot.filename})`
+                  : '';
+                showToast(`تمت الاستعادة بنجاح${safetyMsg} — جاري التحديث...`, 'ok', 3000);
                 setTimeout(() => {
                   window.location.reload();
-                }, 550);
+                }, 650);
               } catch (err) {
                 btn.disabled = false;
-                btn.innerHTML = `${icon('checkCircle')} تأكيد الاستعادة الآن`;
-                showToast(err?.message || 'حدث خطأ أثناء الاستعادة', 'danger', 4000);
+                btn.innerHTML = `${icon('checkCircle')} تأكيد الاستعادة الآمنة`;
+                showToast(err?.message || 'حدث خطأ أثناء الاستعادة', 'danger', 4500);
               }
             });
           },
         });
       };
 
+      root.querySelector('#bk-include-api-key')?.addEventListener('change', (e) => {
+        setIncludeApiKeyPref(Boolean(e.target.checked));
+      });
+
       root.querySelector('#btn-backup-export-file')?.addEventListener('click', async (ev) => {
         const btn = ev.currentTarget;
         btn.disabled = true;
         try {
-          const { filename, bytes } = await exportBackupToFile();
-          showToast(`تم تنزيل ${filename} (${formatBytes(bytes)})`, 'ok', 3500);
+          const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
+          const res = await createAndSaveBackup({ includeApiKey, recordTimestamp: true });
+          refreshBackupStatusUi();
+          await renderSavedBackupsFolder();
+          const where = res.mode === 'native' ? res.path : `مجلد Downloads (${res.filename})`;
+          showToast(`تم حفظ النسخة الاحتياطية في ${where} (${formatBytes(res.bytes)})`, 'ok', 4200);
         } catch (err) {
-          showToast(err?.message || 'تعذر تصدير النسخة الاحتياطية', 'danger');
+          showToast(err?.message || 'تعذر حفظ النسخة الاحتياطية', 'danger');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      root.querySelector('#btn-backup-export-excel')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        try {
+          const res = await exportExcelReportFile();
+          await renderSavedBackupsFolder();
+          const where = res.mode === 'native' ? res.path : `مجلد Downloads (${res.filename})`;
+          showToast(`تم تصدير تقرير Excel (5 تبويبات) إلى ${where}`, 'ok', 4200);
+        } catch (err) {
+          showToast(err?.message || 'تعذر تصدير تقرير Excel', 'danger');
         } finally {
           btn.disabled = false;
         }
@@ -528,17 +736,75 @@ export function renderSettingsView({
         const btn = ev.currentTarget;
         btn.disabled = true;
         try {
-          const res = await copyBackupToClipboard();
-          if (res.ok) {
-            showToast(`تم نسخ النسخة الاحتياطية كاملة إلى الحافظة (${formatBytes(res.bytes)})`, 'ok', 3500);
+          const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
+          const built = await buildBackupPayload({ includeApiKey });
+          const copied = await copyToClipboard(built.json);
+          if (copied) {
+            showToast(`تم نسخ النسخة (v2 + SHA-256) للحافظة (${formatBytes(built.bytes)})`, 'ok', 3500);
           } else {
-            showToast('تعذر النسخ التلقائي للحافظة — استخدم تصدير ملف (.json)', 'warn', 3800);
+            showToast('تعذر النسخ التلقائي للحافظة — استخدم حفظ نسخة (.json)', 'warn', 3800);
           }
         } catch (err) {
           showToast(err?.message || 'تعذر نسخ النسخة الاحتياطية', 'danger');
         } finally {
           btn.disabled = false;
         }
+      });
+
+      root.querySelector('#btn-save-backup-email')?.addEventListener('click', () => {
+        const raw = String(root.querySelector('#s-backup-email')?.value || '').trim();
+        if (raw && !isValidEmail(raw)) {
+          showToast('يرجى إدخال صيغة بريد إلكتروني صحيحة (مثل name@gmail.com)', 'warn', 3400);
+          root.querySelector('#s-backup-email')?.focus();
+          return;
+        }
+        setBackupEmail(raw);
+        showToast(raw ? `تم حفظ بريد النسخ: ${raw}` : 'تم مسح بريد النسخ المحفوظ', 'ok');
+      });
+
+      root.querySelectorAll('[data-bk-mail-fmt]').forEach((pill) => {
+        pill.addEventListener('click', () => {
+          selectedMailFormat = pill.dataset.bkMailFmt === 'xlsx' ? 'xlsx' : 'json';
+          root.querySelectorAll('[data-bk-mail-fmt]').forEach((p) => {
+            p.classList.toggle('active', p.dataset.bkMailFmt === selectedMailFormat);
+          });
+        });
+      });
+
+      root.querySelector('#btn-backup-send-email')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        const rawEmail = String(root.querySelector('#s-backup-email')?.value || '').trim();
+        if (rawEmail && !isValidEmail(rawEmail)) {
+          showToast('يرجى إدخال صيغة بريد إلكتروني صحيحة قبل الإرسال', 'warn', 3400);
+          root.querySelector('#s-backup-email')?.focus();
+          return;
+        }
+        if (rawEmail) setBackupEmail(rawEmail);
+
+        btn.disabled = true;
+        try {
+          const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
+          const res = await sendBackupToEmail({
+            format: selectedMailFormat,
+            email: rawEmail,
+            includeApiKey,
+          });
+          refreshBackupStatusUi();
+          await renderSavedBackupsFolder();
+          if (res.mode === 'mailto') {
+            showToast(`تم تنزيل ${res.filename} — أرفقه في رسالة البريد المفتوحة`, 'ok', 4800);
+          } else if (res.mode === 'native-share' || res.mode === 'web-share') {
+            showToast(`تم تجهيز الملف (${res.filename}) للمشاركة عبر البريد`, 'ok', 3600);
+          }
+        } catch (err) {
+          showToast(err?.message || 'تعذر تجهيز النسخة للبريد الإلكتروني', 'danger');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      root.querySelector('#btn-bk-refresh-folder')?.addEventListener('click', () => {
+        renderSavedBackupsFolder();
       });
 
       const backupFileInput = root.querySelector('#backup-file-input');
@@ -550,7 +816,7 @@ export function renderSettingsView({
         if (!file) return;
         try {
           const text = await file.text();
-          confirmAndRestoreBackup(text, file.name || 'ملف النسخة الاحتياطية');
+          await confirmAndRestoreBackup(text, file.name || 'ملف النسخة الاحتياطية');
         } catch {
           showToast('تعذر قراءة الملف المختار', 'danger');
         } finally {
@@ -558,10 +824,14 @@ export function renderSettingsView({
         }
       });
 
-      root.querySelector('#btn-backup-restore-text')?.addEventListener('click', () => {
+      root.querySelector('#btn-backup-restore-text')?.addEventListener('click', async () => {
         const text = root.querySelector('#backup-paste-input')?.value || '';
-        confirmAndRestoreBackup(text, 'النص الملصوق');
+        await confirmAndRestoreBackup(text, 'النص الملصوق');
       });
+
+      if (hasNativeBackupFs) {
+        renderSavedBackupsFolder();
+      }
 
       root.querySelector('#s-auto-update')?.addEventListener('change', (e) => {
         onSaveSettings({ autoUpdate: e.target.checked });
