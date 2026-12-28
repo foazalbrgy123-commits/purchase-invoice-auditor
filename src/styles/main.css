@@ -6285,6 +6285,29 @@ body.pia-ai-sheet-open .pia-ai-fab {
   color: #ffffff;
   border-bottom-right-radius: 4px;
   font-weight: 600;
+  white-space: pre-wrap;
+  word-break: break-word;
+  unicode-bidi: plaintext;
+}
+
+.pia-ai-msg-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.pia-ai-msg-thumbs:last-child {
+  margin-bottom: 0;
+}
+
+.pia-ai-msg-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  display: block;
 }
 
 .pia-ai-msg.assistant {
@@ -6389,9 +6412,63 @@ body.pia-ai-sheet-open .pia-ai-fab {
   height: 14px;
 }
 
-.pia-ai-input-bar {
-  display: flex;
+.pia-ai-attach-preview {
+  display: none;
   align-items: center;
+  gap: 8px;
+  padding: 8px 12px 2px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.pia-ai-attach-preview.has-items {
+  display: flex;
+}
+
+.pia-ai-preview-item {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  overflow: visible;
+}
+
+.pia-ai-preview-thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  display: block;
+}
+
+.pia-ai-preview-remove {
+  position: absolute;
+  top: -6px;
+  inset-inline-start: -6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1.5px solid var(--surface);
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.pia-ai-input-bar {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
   gap: 8px;
   padding: 10px 12px;
   border-top: 1px solid var(--border);
@@ -6399,17 +6476,29 @@ body.pia-ai-sheet-open .pia-ai-fab {
   flex-shrink: 0;
 }
 
+.pia-ai-input-bar.has-preview {
+  border-top-color: transparent;
+  padding-top: 6px;
+}
+
 .pia-ai-input {
   flex: 1;
   min-width: 0;
+  min-height: 44px;
+  max-height: 120px;
   height: 44px;
-  padding: 0 12px;
+  padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--border-strong);
   background: var(--surface-subtle);
   color: var(--ink);
   font-family: inherit;
   font-size: 0.85rem;
+  line-height: 1.45;
+  resize: none;
+  overflow-y: hidden;
+  box-sizing: border-box;
+  unicode-bidi: plaintext;
 }
 
 .pia-ai-input:focus {
@@ -6418,6 +6507,12 @@ body.pia-ai-sheet-open .pia-ai-fab {
   box-shadow: 0 0 0 3px rgba(13, 59, 148, 0.14);
 }
 
+.pia-ai-attach-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.pia-ai-attach-btn,
 .pia-ai-mic-btn,
 .pia-ai-send-btn {
   width: 44px;
@@ -6431,9 +6526,75 @@ body.pia-ai-sheet-open .pia-ai-fab {
   flex-shrink: 0;
 }
 
+.pia-ai-attach-btn,
 .pia-ai-mic-btn {
   background: var(--surface-subtle);
   color: #0d3b94;
+}
+
+.pia-ai-attach-btn:disabled,
+.pia-ai-mic-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+:root[data-theme='dark'] .pia-ai-attach-btn,
+:root[data-theme='dark'] .pia-ai-mic-btn {
+  color: #93c5fd;
+}
+
+.pia-ai-attach-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  inset-inline-start: 0;
+  min-width: 176px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 40;
+}
+
+.pia-ai-attach-menu.open {
+  display: flex;
+}
+
+.pia-ai-attach-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: start;
+}
+
+.pia-ai-attach-option:active,
+.pia-ai-attach-option:hover {
+  background: var(--surface-subtle);
+}
+
+.pia-ai-attach-option svg {
+  width: 18px;
+  height: 18px;
+  color: #0d3b94;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .pia-ai-attach-option svg {
+  color: #93c5fd;
 }
 
 .pia-ai-mic-btn.listening {
@@ -6486,8 +6647,16 @@ body.pia-ai-sheet-open .pia-ai-fab {
 }
 
 .pia-ai-send-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: not-allowed;
+}
+
+.pia-ai-send-spinner {
+  width: 18px;
+  height: 18px;
+  border-width: 2.5px;
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
 }
 
 /* ===== Actionable AI Agent: Action Preview Cards & Disambiguation Chips (v1.4.0) ===== */

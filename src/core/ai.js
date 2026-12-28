@@ -1340,6 +1340,7 @@ export async function runGeminiAgentWithTools({
   systemInstruction = '',
   history = [],
   userMessage = '',
+  images = [],
   tools = [],
   executeTool = async () => ({ ok: false, error: 'أداة غير معرفة' }),
   settings = {},
@@ -1357,7 +1358,7 @@ export async function runGeminiAgentWithTools({
   const hasKey = apiKey.length > 10;
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { ok: false, offline: true, error: 'أنت غير متصل بالإنترنت حالياً.' };
+    return { ok: false, offline: true, networkError: true, error: 'أنت غير متصل بالإنترنت حالياً.' };
   }
   if (mode === 'local') {
     return { ok: false, localMode: true, error: 'تم ضبط التطبيق على الوضع المحلي.' };
@@ -1372,21 +1373,36 @@ export async function runGeminiAgentWithTools({
 
   const baseHistory = normalizeAgentHistory(history, 15);
   const msgText = String(userMessage || '').trim();
-  if (!msgText) {
+  const imageParts = Array.isArray(images)
+    ? images
+        .filter((img) => img && typeof img.data === 'string' && img.data.trim().length > 0)
+        .slice(0, 4)
+        .map((img) => ({
+          inlineData: {
+            mimeType: typeof img.mimeType === 'string' && img.mimeType.trim() ? img.mimeType.trim() : 'image/jpeg',
+            data: img.data.trim(),
+          },
+        }))
+    : [];
+
+  if (!msgText && imageParts.length === 0) {
     return { ok: false, error: 'اكتب سؤالك أو طلبك أولاً.' };
   }
 
-  // Merge user message cleanly if the trailing history turn was also 'user'
+  // Build active user turn parts (keeps inlineData for the full active Function Calling loop only)
   const contents = [...baseHistory];
   if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+    const prevText = contents[contents.length - 1].parts?.[0]?.text || '';
+    const mergedText = prevText && msgText ? `${prevText}\n${msgText}` : (prevText || msgText);
+    const mergedParts = [...imageParts, ...(mergedText ? [{ text: mergedText }] : [])];
     contents[contents.length - 1] = {
       role: 'user',
-      parts: [{ text: `${contents[contents.length - 1].parts[0].text}\n${msgText}` }],
+      parts: mergedParts,
     };
   } else {
     contents.push({
       role: 'user',
-      parts: [{ text: msgText }],
+      parts: [...imageParts, ...(msgText ? [{ text: msgText }] : [])],
     });
   }
 
@@ -1478,12 +1494,14 @@ export async function runGeminiAgentWithTools({
             return {
               ok: false,
               timedOut: true,
+              networkError: true,
               model: activeModel,
               error: 'انتهت المهلة الزمنية — حاول مرة أخرى.',
             };
           }
           return {
             ok: false,
+            networkError: true,
             model: activeModel,
             error: `تعذر الاتصال بالنموذج (${activeModel}): ${netErr.message}`,
           };

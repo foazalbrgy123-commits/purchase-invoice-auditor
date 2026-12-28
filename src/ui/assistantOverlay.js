@@ -4,7 +4,9 @@ import { Capacitor } from '@capacitor/core';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { icon } from '../core/icons.js';
 import {
+  DEFAULT_IMAGE_ANALYSIS_PROMPT,
   MAX_CHAT_HISTORY,
+  OFFLINE_IMAGE_ANALYSIS_MESSAGE,
   askSmartAssistant,
   clearActiveContext,
   executeConfirmedAction,
@@ -22,6 +24,10 @@ const CHAT_STORAGE_KEY = 'pia_ai_chat_history';
 const DRAG_THRESHOLD_PX = 10;
 const MAX_HISTORY_MESSAGES = MAX_CHAT_HISTORY; // 15 text-only messages
 const MAX_UI_MESSAGES = 40;
+const MAX_ATTACHMENTS = 4;
+const MAX_IMG_WIDTH = 1600;
+const MAX_IMG_HEIGHT = 3200;
+const IMG_JPEG_QUALITY = 0.82;
 
 const WELCOME_HTML = `
   <div class="pia-ai-welcome">
@@ -40,7 +46,14 @@ let statusDot = null;
 let backdropEl = null;
 let sheetEl = null;
 let messagesEl = null;
+let inputBarEl = null;
+let previewStripEl = null;
 let inputEl = null;
+let attachWrapEl = null;
+let attachBtn = null;
+let attachMenuEl = null;
+let cameraInputEl = null;
+let galleryInputEl = null;
 let sendBtn = null;
 let micBtn = null;
 let dictationBannerEl = null;
@@ -50,21 +63,41 @@ let isListening = false;
 let isContinuousDictating = false;
 let dictationRestartTimer = null;
 let isBusy = false;
+let isCompressingImages = false;
 let activeAbortController = null;
 let usingLocalFallback = false;
 let getSettingsFn = () => ({});
 let onOpenCashierDraftFn = null;
 let conversationHistory = [];
 let persistedUiMessages = [];
+let pendingAttachments = [];
+
+function stripBinaryFromText(raw) {
+  return String(raw || '')
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+/g, '[تم إرفاق صورة]')
+    .trim();
+}
 
 function saveChatState() {
   try {
     if (typeof localStorage === 'undefined') return;
+    const safeHistory = conversationHistory.slice(-MAX_HISTORY_MESSAGES).map((m) => ({
+      role: m.role === 'model' || m.role === 'assistant' ? 'model' : 'user',
+      text: stripBinaryFromText(m.text).slice(0, 1200),
+    }));
+    const safeMessages = persistedUiMessages.slice(-MAX_UI_MESSAGES).map((m) => ({
+      role: m.role === 'user' ? 'user' : 'assistant',
+      title: String(m.title || '').slice(0, 120),
+      text: stripBinaryFromText(m.text).slice(0, 2200),
+      canShare: Boolean(m.canShare),
+      isError: Boolean(m.isError),
+      modeBadge: String(m.modeBadge || '').slice(0, 60),
+    }));
     localStorage.setItem(
       CHAT_STORAGE_KEY,
       JSON.stringify({
-        history: conversationHistory.slice(-MAX_HISTORY_MESSAGES),
-        messages: persistedUiMessages.slice(-MAX_UI_MESSAGES),
+        history: safeHistory,
+        messages: safeMessages,
       })
     );
   } catch {
@@ -83,13 +116,17 @@ function loadChatState() {
           .slice(-MAX_HISTORY_MESSAGES)
           .map((m) => ({
             role: m.role === 'model' || m.role === 'assistant' ? 'model' : 'user',
-            text: m.text.trim().slice(0, 1200),
+            text: stripBinaryFromText(m.text).slice(0, 1200),
           }));
       }
       if (Array.isArray(raw.messages)) {
         persistedUiMessages = raw.messages
           .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
-          .slice(-MAX_UI_MESSAGES);
+          .slice(-MAX_UI_MESSAGES)
+          .map((m) => ({
+            ...m,
+            text: stripBinaryFromText(m.text).slice(0, 2200),
+          }));
       }
     }
   } catch {
@@ -102,6 +139,12 @@ function clearChatHistoryAndContext() {
   persistedUiMessages = [];
   usingLocalFallback = false;
   clearActiveContext();
+  clearPendingAttachments({ revoke: true });
+  closeAttachMenu();
+  if (inputEl) {
+    inputEl.value = '';
+    resizeAssistantInput();
+  }
   try {
     localStorage.removeItem(CHAT_STORAGE_KEY);
   } catch {
@@ -116,7 +159,7 @@ function clearChatHistoryAndContext() {
 }
 
 function pushHistory(role, text) {
-  const clean = String(text || '').trim();
+  const clean = stripBinaryFromText(text);
   if (!clean) return;
   conversationHistory.push({
     role: role === 'model' || role === 'assistant' ? 'model' : 'user',
@@ -306,14 +349,252 @@ function shareOnWhatsApp(text) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+function resizeAssistantInput() {
+  if (!inputEl) return;
+  inputEl.style.height = 'auto';
+  const scrollH = Number(inputEl.scrollHeight) || 0;
+  const targetH = Math.min(Math.max(scrollH, 44), 120);
+  inputEl.style.height = `${targetH}px`;
+  inputEl.style.overflowY = scrollH > 120 ? 'auto' : 'hidden';
+}
+
+function formatImageAttachmentMarker(count) {
+  const n = Math.max(0, Number(count) || 0);
+  if (n === 1) return '[تم إرفاق 1 صورة]';
+  if (n === 2) return '[تم إرفاق 2 صور]';
+  return `[تم إرفاق ${n} صور]`;
+}
+
+function revokeObjectUrlSafe(url) {
+  if (!url || typeof url !== 'string') return;
+  try {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function' && url.startsWith('blob:')) {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function base64ToObjectUrl(base64Data, mimeType = 'image/jpeg') {
+  try {
+    if (typeof atob !== 'function' || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return '';
+    }
+    const binary = atob(base64Data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+  } catch {
+    return '';
+  }
+}
+
+function revokePendingObjectUrls() {
+  for (const att of pendingAttachments) {
+    if (att?.objectUrl) {
+      revokeObjectUrlSafe(att.objectUrl);
+      att.objectUrl = '';
+    }
+  }
+}
+
+function ensurePendingObjectUrls() {
+  for (const att of pendingAttachments) {
+    if (att && !att.objectUrl && att.base64Data) {
+      att.objectUrl = base64ToObjectUrl(att.base64Data, att.mimeType || 'image/jpeg');
+    }
+  }
+}
+
+function syncSendButtonState() {
+  const disabled = isBusy || isCompressingImages;
+  if (sendBtn) {
+    sendBtn.disabled = disabled;
+    sendBtn.classList.toggle('compressing', isCompressingImages);
+    sendBtn.innerHTML = isCompressingImages
+      ? `<span class="spinner pia-ai-send-spinner"></span>`
+      : icon('share');
+  }
+  if (attachBtn) {
+    attachBtn.disabled = disabled;
+  }
+}
+
+function closeAttachMenu() {
+  if (attachMenuEl) {
+    attachMenuEl.classList.remove('open');
+    attachMenuEl.setAttribute('aria-hidden', 'true');
+  }
+  if (attachBtn) {
+    attachBtn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function toggleAttachMenu() {
+  if (!attachMenuEl || !attachBtn || isBusy || isCompressingImages) return;
+  const willOpen = !attachMenuEl.classList.contains('open');
+  attachMenuEl.classList.toggle('open', willOpen);
+  attachMenuEl.setAttribute('aria-hidden', willOpen ? 'false' : 'true');
+  attachBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+}
+
+function renderAttachmentPreview() {
+  if (!previewStripEl) return;
+  const hasItems = pendingAttachments.length > 0;
+  previewStripEl.classList.toggle('has-items', hasItems);
+  inputBarEl?.classList.toggle('has-preview', hasItems);
+
+  if (!hasItems) {
+    previewStripEl.innerHTML = '';
+    return;
+  }
+
+  ensurePendingObjectUrls();
+  previewStripEl.innerHTML = pendingAttachments
+    .map((att) => {
+      const src = att.objectUrl || `data:${att.mimeType || 'image/jpeg'};base64,${att.base64Data}`;
+      return `
+        <div class="pia-ai-preview-item" data-att-id="${escapeHtml(att.id)}">
+          <img class="pia-ai-preview-thumb" src="${escapeHtml(src)}" alt="صورة مرفقة" />
+          <button type="button" class="pia-ai-preview-remove" data-att-remove="${escapeHtml(att.id)}" aria-label="حذف الصورة">×</button>
+        </div>`;
+    })
+    .join('');
+
+  previewStripEl.querySelectorAll('[data-att-remove]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removePendingAttachment(btn.dataset.attRemove);
+    });
+  });
+}
+
+function removePendingAttachment(id) {
+  const idx = pendingAttachments.findIndex((a) => a.id === id);
+  if (idx < 0) return;
+  const [removed] = pendingAttachments.splice(idx, 1);
+  if (removed?.objectUrl) revokeObjectUrlSafe(removed.objectUrl);
+  renderAttachmentPreview();
+}
+
+function clearPendingAttachments({ revoke = true } = {}) {
+  if (revoke) revokePendingObjectUrls();
+  pendingAttachments = [];
+  renderAttachmentPreview();
+}
+
+async function compressImageFile(file) {
+  let tempUrl = '';
+  try {
+    if (!file || (file.type && !file.type.startsWith('image/'))) {
+      throw new Error('نوع الملف غير مدعوم');
+    }
+    tempUrl = URL.createObjectURL(file);
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('تعذرت قراءة الصورة'));
+      image.src = tempUrl;
+    });
+
+    const srcW = Number(img.naturalWidth || img.width || 0);
+    const srcH = Number(img.naturalHeight || img.height || 0);
+    if (!srcW || !srcH) {
+      throw new Error('أبعاد الصورة غير صالحة');
+    }
+
+    const scale = Math.min(1, MAX_IMG_WIDTH / srcW, MAX_IMG_HEIGHT / srcH);
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    let dataUrl = '';
+    let blob = null;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('تعذر تجهيز مساحة ضغط الصورة');
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, dstW, dstH);
+      ctx.drawImage(img, 0, 0, dstW, dstH);
+      dataUrl = canvas.toDataURL('image/jpeg', IMG_JPEG_QUALITY);
+      if (typeof canvas.toBlob === 'function') {
+        blob = await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', IMG_JPEG_QUALITY));
+      }
+    } finally {
+      // Zero canvas dimensions immediately to avoid OOM leaks on mobile WebView
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+
+    const commaIdx = dataUrl.indexOf(',');
+    const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+    if (!base64Data) {
+      throw new Error('تعذر ضغط الصورة إلى JPEG');
+    }
+
+    const previewUrl = blob ? URL.createObjectURL(blob) : '';
+    return {
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      objectUrl: previewUrl,
+      mimeType: 'image/jpeg',
+      base64Data,
+      width: dstW,
+      height: dstH,
+    };
+  } finally {
+    if (tempUrl) revokeObjectUrlSafe(tempUrl);
+  }
+}
+
+async function handlePickedImageFiles(fileList) {
+  const incoming = Array.from(fileList || []).filter(Boolean);
+  if (!incoming.length) return;
+
+  const remaining = MAX_ATTACHMENTS - pendingAttachments.length;
+  if (incoming.length > remaining) {
+    showToast('الحد الأقصى 4 صور لكل رسالة', 'warn', 2800);
+  }
+  const toProcess = incoming.slice(0, Math.max(0, remaining));
+  if (!toProcess.length) return;
+
+  isCompressingImages = true;
+  syncSendButtonState();
+  try {
+    // Strictly sequential compression (one file at a time) for mobile memory safety
+    for (const file of toProcess) {
+      try {
+        const compressed = await compressImageFile(file);
+        pendingAttachments.push(compressed);
+        renderAttachmentPreview();
+      } catch (err) {
+        const nameHint = file?.name ? ` «${file.name}»` : '';
+        showToast(`تعذرت قراءة الصورة${nameHint}: ${err?.message || 'ملف غير مدعوم'}`, 'warn', 3200);
+      }
+    }
+  } finally {
+    isCompressingImages = false;
+    syncSendButtonState();
+    renderAttachmentPreview();
+  }
+}
+
 function appendMessage({
   role,
   title = '',
   text = '',
+  sessionImages = [],
   canShare = false,
   isError = false,
   modeBadge = '',
   persist = true,
+  persistText = null,
 }) {
   if (!messagesEl) return null;
   const welcome = messagesEl.querySelector('.pia-ai-welcome');
@@ -323,7 +604,28 @@ function appendMessage({
   card.className = `pia-ai-msg ${role}${isError ? ' error' : ''}`;
 
   if (role === 'user') {
-    card.textContent = text;
+    const validSessionImgs = Array.isArray(sessionImages)
+      ? sessionImages.filter((img) => img && img.base64Data)
+      : [];
+    if (validSessionImgs.length > 0) {
+      const thumbs = document.createElement('div');
+      thumbs.className = 'pia-ai-msg-thumbs';
+      for (const img of validSessionImgs) {
+        const elImg = document.createElement('img');
+        elImg.className = 'pia-ai-msg-thumb';
+        elImg.src = `data:${img.mimeType || 'image/jpeg'};base64,${img.base64Data}`;
+        elImg.alt = 'صورة مرفقة';
+        thumbs.appendChild(elImg);
+      }
+      card.appendChild(thumbs);
+      if (text) {
+        const textSpan = document.createElement('div');
+        textSpan.textContent = text;
+        card.appendChild(textSpan);
+      }
+    } else {
+      card.textContent = text;
+    }
   } else {
     const badgeHtml = modeBadge
       ? `<span class="pia-ai-mode-badge">${escapeHtml(modeBadge)}</span>`
@@ -355,10 +657,11 @@ function appendMessage({
   messagesEl.scrollTop = messagesEl.scrollHeight;
 
   if (persist) {
+    const savedText = persistText !== null ? persistText : text;
     persistedUiMessages.push({
       role: role === 'user' ? 'user' : 'assistant',
       title: String(title || '').slice(0, 120),
-      text: String(text || '').slice(0, 2200),
+      text: stripBinaryFromText(savedText).slice(0, 2200),
       canShare: Boolean(canShare),
       isError: Boolean(isError),
       modeBadge: String(modeBadge || '').slice(0, 60),
@@ -401,8 +704,8 @@ function appendLoadingBubble(onCancel = null) {
 
 function setBusy(val) {
   isBusy = val;
-  if (sendBtn) sendBtn.disabled = val;
   if (inputEl) inputEl.disabled = val;
+  syncSendButtonState();
 }
 
 async function handleQuickAction(key, label) {
@@ -696,9 +999,36 @@ function serializeActionForHistory(preview) {
 
 async function handleAsk(rawQuery) {
   const q = String(rawQuery ?? inputEl?.value ?? '').trim();
-  if (!q || isBusy) return;
-  if (inputEl) inputEl.value = '';
-  appendMessage({ role: 'user', text: q });
+  const hasImages = pendingAttachments.length > 0;
+  if ((!q && !hasImages) || isBusy || isCompressingImages) return;
+
+  closeAttachMenu();
+  const outgoingAttachments = hasImages ? pendingAttachments.map((a) => ({ ...a })) : [];
+  const marker = hasImages ? formatImageAttachmentMarker(outgoingAttachments.length) : '';
+  const historyUserText = hasImages ? (q ? `${marker}\n${q}` : marker) : q;
+  const effectiveQuestion = q || (hasImages ? DEFAULT_IMAGE_ANALYSIS_PROMPT : '');
+
+  // Offline image protection: show alert and keep text + images intact in input bar
+  if (hasImages && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    showToast(OFFLINE_IMAGE_ANALYSIS_MESSAGE, 'warn', 3600);
+    appendMessage({
+      role: 'assistant',
+      title: 'مطلوب إنترنت لتحليل الصور',
+      text: OFFLINE_IMAGE_ANALYSIS_MESSAGE,
+      isError: true,
+      persist: false,
+    });
+    return;
+  }
+
+  // For text-only messages, clear input & show user bubble immediately; for images, hold draft until success
+  if (!hasImages) {
+    if (inputEl) {
+      inputEl.value = '';
+      resizeAssistantInput();
+    }
+    appendMessage({ role: 'user', text: q });
+  }
 
   const abortController = new AbortController();
   activeAbortController = abortController;
@@ -712,8 +1042,12 @@ async function handleAsk(rawQuery) {
   try {
     const settings = typeof getSettingsFn === 'function' ? getSettingsFn() : {};
     const res = await askSmartAssistant({
-      question: q,
+      question: effectiveQuestion,
       history: conversationHistory.slice(-MAX_HISTORY_MESSAGES),
+      images: outgoingAttachments.map((a) => ({
+        mimeType: a.mimeType || 'image/jpeg',
+        data: a.base64Data,
+      })),
       settings,
       signal: abortController.signal,
       onStatus: (msg) => {
@@ -723,6 +1057,36 @@ async function handleAsk(rawQuery) {
       },
     });
     if (typeof loader?.remove === 'function') loader.remove();
+
+    // If image request failed (offline / network error / timeout / abort), keep draft intact!
+    if (hasImages && (!res.ok || res.imageOffline || res.aborted)) {
+      if (res.imageOffline || res.networkError || res.offline) {
+        showToast(OFFLINE_IMAGE_ANALYSIS_MESSAGE, 'warn', 3600);
+      }
+      appendMessage({
+        role: 'assistant',
+        title: res.aborted ? 'تم الإلغاء' : (res.title || 'تعذر تحليل الصورة'),
+        text: res.aborted ? 'تم إلغاء الطلب.' : (res.text || OFFLINE_IMAGE_ANALYSIS_MESSAGE),
+        isError: !res.aborted,
+        persist: false,
+      });
+      return;
+    }
+
+    if (hasImages) {
+      appendMessage({
+        role: 'user',
+        text: q,
+        sessionImages: outgoingAttachments,
+        persist: true,
+        persistText: historyUserText,
+      });
+      if (inputEl) {
+        inputEl.value = '';
+        resizeAssistantInput();
+      }
+      clearPendingAttachments({ revoke: true });
+    }
 
     if (!res.aborted) {
       if (res.offline || (res.localEngine && !navigator.onLine)) {
@@ -745,7 +1109,7 @@ async function handleAsk(rawQuery) {
       appendActionPreview(res.actionPreview);
     }
     if (!res.aborted) {
-      pushHistory('user', q);
+      pushHistory('user', historyUserText);
       if (res.ok) {
         const serializedAct = serializeActionForHistory(res.actionPreview);
         const histText = serializedAct
@@ -758,11 +1122,21 @@ async function handleAsk(rawQuery) {
     }
   } catch (err) {
     if (typeof loader?.remove === 'function') loader.remove();
+    const msg =
+      abortController.signal.aborted
+        ? 'تم إلغاء الطلب.'
+        : hasImages
+          ? OFFLINE_IMAGE_ANALYSIS_MESSAGE
+          : err?.message || 'تعذر تنفيذ السؤال حالياً.';
+    if (hasImages && !abortController.signal.aborted) {
+      showToast(OFFLINE_IMAGE_ANALYSIS_MESSAGE, 'warn', 3600);
+    }
     appendMessage({
       role: 'assistant',
-      title: abortController.signal.aborted ? 'تم الإلغاء' : 'حدث خطأ',
-      text: abortController.signal.aborted ? 'تم إلغاء الطلب.' : err?.message || 'تعذر تنفيذ السؤال حالياً.',
+      title: abortController.signal.aborted ? 'تم الإلغاء' : (hasImages ? 'تعذر تحليل الصورة' : 'حدث خطأ'),
+      text: msg,
       isError: !abortController.signal.aborted,
+      persist: !hasImages,
     });
   } finally {
     if (activeAbortController === abortController) {
@@ -794,9 +1168,16 @@ function clearDictationTimer() {
 function appendTranscriptToInput(chunk) {
   const clean = String(chunk || '').replace(/\s+/g, ' ').trim();
   if (!clean || !inputEl) return;
-  const prev = String(inputEl.value || '').trim();
-  inputEl.value = prev ? `${prev} ${clean}` : clean;
-  inputEl.scrollLeft = inputEl.scrollWidth;
+  const rawPrev = String(inputEl.value || '');
+  if (!rawPrev.trim()) {
+    inputEl.value = clean;
+  } else if (rawPrev.endsWith('\n')) {
+    inputEl.value = `${rawPrev}${clean}`;
+  } else {
+    inputEl.value = `${rawPrev.trimEnd()} ${clean}`;
+  }
+  resizeAssistantInput();
+  inputEl.scrollTop = inputEl.scrollHeight;
 }
 
 function setDictationUi(active) {
@@ -1068,6 +1449,10 @@ function openSheet() {
   if (!backdropEl || !sheetEl) return;
   syncOnlineState();
   refreshAssistantAvatarDom();
+  resizeAssistantInput();
+  if (pendingAttachments.length > 0) {
+    renderAttachmentPreview();
+  }
   backdropEl.classList.add('open');
   sheetEl.classList.add('open');
   backdropEl.setAttribute('aria-hidden', 'false');
@@ -1093,6 +1478,8 @@ export function openAssistantSheet({ startVoice = false } = {}) {
 
 function closeSheet() {
   stopVoiceRecognition();
+  closeAttachMenu();
+  revokePendingObjectUrls();
   if (!backdropEl || !sheetEl) return;
   backdropEl.classList.remove('open');
   sheetEl.classList.remove('open');
@@ -1275,19 +1662,38 @@ export function initAssistantOverlay({
       <span>جاري الاستماع... اضغط للإيقاف</span>
     </button>
 
-    <div class="pia-ai-input-bar">
+    <div class="pia-ai-attach-preview" id="pia-ai-attach-preview" aria-label="معاينة الصور المرفقة"></div>
+
+    <div class="pia-ai-input-bar" id="pia-ai-input-bar">
       <button type="button" class="pia-ai-mic-btn" id="pia-ai-mic" aria-label="إملاء صوتي مستمر" title="اضغط لبدء الإملاء المستمر">
         ${icon('mic')}
       </button>
-      <input
-        type="text"
+      <div class="pia-ai-attach-wrap" id="pia-ai-attach-wrap">
+        <button type="button" class="pia-ai-attach-btn" id="pia-ai-attach" aria-label="إرفاق صورة فاتورة" aria-haspopup="menu" aria-expanded="false" title="تصوير أو رفع صورة">
+          ${icon('camera')}
+        </button>
+        <div class="pia-ai-attach-menu" id="pia-ai-attach-menu" role="menu" aria-hidden="true">
+          <button type="button" class="pia-ai-attach-option" id="pia-ai-pick-camera" role="menuitem">
+            ${icon('camera')}
+            <span>تصوير بالكاميرا</span>
+          </button>
+          <button type="button" class="pia-ai-attach-option" id="pia-ai-pick-gallery" role="menuitem">
+            ${icon('image')}
+            <span>اختيار من المعرض</span>
+          </button>
+        </div>
+      </div>
+      <input type="file" id="pia-ai-camera-input" accept="image/*" capture="environment" hidden />
+      <input type="file" id="pia-ai-gallery-input" accept="image/*" multiple hidden />
+      <textarea
         id="pia-ai-input"
         class="pia-ai-input"
+        rows="1"
         dir="rtl"
         placeholder="اسأل أو اطلب: جهز فاتورة / عدّل سعر..."
-        enterkeyhint="send"
+        enterkeyhint="enter"
         autocomplete="off"
-      />
+      ></textarea>
       <button type="button" class="pia-ai-send-btn" id="pia-ai-send" aria-label="إرسال السؤال">
         ${icon('share')}
       </button>
@@ -1298,7 +1704,14 @@ export function initAssistantOverlay({
   document.body.appendChild(sheetEl);
 
   messagesEl = sheetEl.querySelector('#pia-ai-messages');
+  inputBarEl = sheetEl.querySelector('#pia-ai-input-bar');
+  previewStripEl = sheetEl.querySelector('#pia-ai-attach-preview');
   inputEl = sheetEl.querySelector('#pia-ai-input');
+  attachWrapEl = sheetEl.querySelector('#pia-ai-attach-wrap');
+  attachBtn = sheetEl.querySelector('#pia-ai-attach');
+  attachMenuEl = sheetEl.querySelector('#pia-ai-attach-menu');
+  cameraInputEl = sheetEl.querySelector('#pia-ai-camera-input');
+  galleryInputEl = sheetEl.querySelector('#pia-ai-gallery-input');
   sendBtn = sheetEl.querySelector('#pia-ai-send');
   micBtn = sheetEl.querySelector('#pia-ai-mic');
   dictationBannerEl = sheetEl.querySelector('#pia-ai-dictation-bar');
@@ -1325,14 +1738,55 @@ export function initAssistantOverlay({
       handleQuickAction(chip.dataset.qkey, chip.dataset.qlabel);
     });
   });
+
+  attachBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAttachMenu();
+  });
+  sheetEl.querySelector('#pia-ai-pick-camera')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeAttachMenu();
+    cameraInputEl?.click();
+  });
+  sheetEl.querySelector('#pia-ai-pick-gallery')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeAttachMenu();
+    galleryInputEl?.click();
+  });
+
+  const onFileInputChange = async (e) => {
+    const input = e?.target;
+    const files = Array.from(input?.files || []);
+    if (input) input.value = '';
+    if (files.length > 0) {
+      await handlePickedImageFiles(files);
+    }
+  };
+  cameraInputEl?.addEventListener('change', onFileInputChange);
+  galleryInputEl?.addEventListener('change', onFileInputChange);
+
+  document.addEventListener('click', (e) => {
+    if (attachMenuEl?.classList.contains('open') && (!attachWrapEl || !attachWrapEl.contains(e.target))) {
+      closeAttachMenu();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && attachMenuEl?.classList.contains('open')) {
+      closeAttachMenu();
+    }
+  });
+
   sendBtn?.addEventListener('click', () => handleAsk());
+  inputEl?.addEventListener('input', resizeAssistantInput);
   inputEl?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.keyCode === 13) {
+    // Plain Enter inserts a newline naturally; Ctrl+Enter / Cmd+Enter sends on desktop only
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       handleAsk();
     }
   });
   micBtn?.addEventListener('click', toggleVoiceRecognition);
+  resizeAssistantInput();
 
   syncOnlineState();
   window.addEventListener('online', () => {

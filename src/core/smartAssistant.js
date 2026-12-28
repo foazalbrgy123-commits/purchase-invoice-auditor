@@ -3247,7 +3247,13 @@ async function executeAssistantTool(name, args = {}, settings = {}, turnState = 
   return { ok: false, error: `أداة غير معروفة: ${name}` };
 }
 
-function buildAssistantSystemInstruction(snap) {
+export const DEFAULT_IMAGE_ANALYSIS_PROMPT =
+  'اقرأ هذه الصورة، لخّص محتواها باختصار، واسألني إن كنت أريد تدقيقها/مقارنة أسعارها أو تجهيز فاتورة بها';
+
+export const OFFLINE_IMAGE_ANALYSIS_MESSAGE =
+  'تحليل الصور يتطلب اتصالاً بالإنترنت — يمكنك فحص الفاتورة لاحقاً أو الإدخال يدوياً';
+
+function buildAssistantSystemInstruction(snap, { hasImages = false } = {}) {
   const ctx = getActiveContext();
   const ctxLines = [];
   if (ctx.lastItem?.name) {
@@ -3269,6 +3275,17 @@ function buildAssistantSystemInstruction(snap) {
     ctxLines.push(`سؤال معلّق عن عدد الوحدات داخل عبوة: «${ctx.pendingPackQuestion.itemName}» (${ctx.pendingPackQuestion.subUnit || 'حبة'})`);
   }
 
+  const imageRules = hasImages
+    ? [
+        ``,
+        `قواعد خاصة بقراءة الصور المرفقة:`,
+        `- اقرأ البيانات بدقة من الصورة: الأصناف، الكميات، الوحدات، الأسعار، الإجمالي، واسم المورد أو العميل.`,
+        `- قاعدة صارمة لمنع الهلوسة: أي رقم أو صنف أو حرف غير مقروء بوضوح يُكتب بجانبه [غير واضح] ويُطلب من المستخدم تأكيده — يُمنع التخمين تماماً.`,
+        `- إذا كانت الصورة فاتورة مشتريات أو فاتورة مورد واضحة: اعرض ملخصاً سريعاً ونفّذ مقارنة تلقائية عبر أدوات IndexedDB (search_items_and_prices أو get_purchase_invoices) لكشف فروق الأسعار أو الأصناف الجديدة.`,
+        `- إذا كانت الصورة طلب عميل أو قائمة أغراض: جهّز معاينة فاتورة كاشير (propose_action بنوع CREATE_CASHIER_INVOICE) للتأكيد قبل الحفظ.`,
+      ]
+    : [];
+
   return [
     `أنت المساعد الذكي العملي لـ «${snap.storeName}» (متجر مواد غذائية وبهارات في اليمن).`,
     `تاريخ اليوم: ${snap.today} | العملة الافتراضية: ${snap.currency}.`,
@@ -3285,6 +3302,7 @@ function buildAssistantSystemInstruction(snap) {
     `   - سعر/تكلفة الحبة/العلبة/الوحدة الصغيرة أو حفظ/تعديل عدد وحدات العبوة -> calculate_unit_price (إذا أرجعت needsPackSize اعرض سعر العبوة واسأل المستخدم كم وحدة فيها لحسابها وحفظها للمستقبل)`,
     `   - إنشاء فاتورة كاشير أو تعديل سعر صنف أو تذكير واتساب أو مقارنة سعر مورد -> propose_action (يعرض بطاقة تأكيد للمستخدم؛ لا ترفض أي فاتورة بسبب أصناف غير مسجلة وأدرجها بـ unitPrice:0)`,
     `4) أسلوب الرد: عربي واضح ومختصر وعملي ومباشر، بدون حشو أو مقدمات طويلة أو رموز برمجية.`,
+    ...imageRules,
     ...(ctxLines.length ? [``, `السياق النشط حالياً:`, ...ctxLines.map((l) => `- ${l}`)] : []),
   ].join('\n');
 }
@@ -3307,23 +3325,36 @@ async function runLocalFallbackFlow(q, snap, settings, { forceOfflineBadge = fal
 }
 
 /**
- * Online-First Smart Assistant powered by Gemini Function Calling (v1.9.0).
+ * Online-First Smart Assistant powered by Gemini Function Calling (v1.9.3).
+ * - Supports text + up to 4 inlineData JPEG images across all Function Calling rounds.
  * - When online with API key: sends directly to Gemini + last 15 messages + 6 IndexedDB tools (NO local Regex interception!).
- * - Falls back seamlessly to the local offline engine ONLY when offline, aiMode='local', missing API key, or Gemini fails.
+ * - Falls back seamlessly to the local offline engine for text-only queries when offline/local/no-key/error.
  */
 export async function askSmartAssistant(options = {}) {
   const safeOpts = options && typeof options === 'object' ? options : {};
   const {
     question,
     history = [],
+    images = [],
     settings = {},
     signal = null,
     onStatus = null,
     setStatus = null,
   } = safeOpts;
   const safeSettings = settings && typeof settings === 'object' ? settings : {};
-  const q = String(question || '').trim();
-  if (!q) {
+  const safeImages = Array.isArray(images)
+    ? images
+        .filter((img) => img && typeof img.data === 'string' && img.data.trim().length > 0)
+        .slice(0, 4)
+        .map((img) => ({
+          mimeType: typeof img.mimeType === 'string' && img.mimeType.trim() ? img.mimeType.trim() : 'image/jpeg',
+          data: img.data.trim(),
+        }))
+    : [];
+  const hasImages = safeImages.length > 0;
+  const rawQ = String(question || '').trim();
+  const q = rawQ || (hasImages ? DEFAULT_IMAGE_ANALYSIS_PROMPT : '');
+  if (!q && !hasImages) {
     return { ok: false, text: 'اكتب سؤالك أو أمرك أولاً، مثل: «فاتورة بقالة الأمل: 2 كرتون ماء».' };
   }
 
@@ -3343,25 +3374,38 @@ export async function askSmartAssistant(options = {}) {
   };
 
   const snap = buildStoreSnapshot(safeSettings);
-  const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+  const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
   const apiKey = String(safeSettings.geminiApiKey || '').trim();
   const isLocalMode = safeSettings.aiMode === 'local';
 
-  // Offline / local mode / missing key -> local fallback engine directly
+  // Images ALWAYS require online Gemini connection (preserve user draft on failure!)
+  if (hasImages && (isOfflineNow || isLocalMode || apiKey.length <= 10)) {
+    return {
+      ok: false,
+      offline: isOfflineNow,
+      imageOffline: true,
+      networkError: isOfflineNow,
+      title: 'مطلوب إنترنت لتحليل الصور',
+      text: OFFLINE_IMAGE_ANALYSIS_MESSAGE,
+    };
+  }
+
+  // Offline / local mode / missing key (text-only) -> local fallback engine directly
   if (isOfflineNow || isLocalMode || apiKey.length <= 10) {
     return runLocalFallbackFlow(q, snap, safeSettings, {
       forceOfflineBadge: isOfflineNow,
     });
   }
 
-  // Online-First: go STRAIGHT to Gemini with 15-message history & Function Calling tools
+  // Online-First: go STRAIGHT to Gemini with 15-message history, optional images, & Function Calling tools
   const prunedHistory = Array.isArray(history) ? history.slice(-MAX_CHAT_HISTORY) : [];
   const turnState = { actionPreview: null };
 
   const res = await runGeminiAgentWithTools({
-    systemInstruction: buildAssistantSystemInstruction(snap),
+    systemInstruction: buildAssistantSystemInstruction(snap, { hasImages }),
     history: prunedHistory,
     userMessage: q,
+    images: safeImages,
     tools: GEMINI_TOOL_DECLARATIONS,
     executeTool: async (toolName, toolArgs) => {
       try {
@@ -3375,7 +3419,7 @@ export async function askSmartAssistant(options = {}) {
     },
     settings: { ...safeSettings, aiMode: 'direct', aiModelPreference: 'flash' },
     fastChat: true,
-    timeoutMs: 25000,
+    timeoutMs: hasImages ? 35000 : 25000,
     maxAttempts: 2,
     maxToolSteps: 2,
     onStatus: notifyStatus,
@@ -3391,7 +3435,17 @@ export async function askSmartAssistant(options = {}) {
         text: 'تم إلغاء الطلب بناءً على رغبتك.',
       };
     }
-    // Seamless fallback to local offline engine when Gemini is unreachable / times out / errors
+    if (hasImages) {
+      return {
+        ok: false,
+        offline: Boolean(res.offline),
+        imageOffline: true,
+        networkError: Boolean(res.networkError || res.timedOut || res.offline),
+        title: 'تعذر تحليل الصورة',
+        text: OFFLINE_IMAGE_ANALYSIS_MESSAGE,
+      };
+    }
+    // Seamless fallback to local offline engine when Gemini is unreachable / times out / errors (text-only)
     return runLocalFallbackFlow(q, snap, safeSettings, {
       forceOfflineBadge: true,
       fallbackReason: res.error || 'تعذر الاتصال',
