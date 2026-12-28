@@ -2,6 +2,11 @@
 import { searchLatestPrices } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
 import {
+  bindInvoiceSearch,
+  renderInvoiceSearchBarHtml,
+  renderInvoiceSearchToggleHtml,
+} from '../core/invoiceSearch.js';
+import {
   BLE_CHUNK_DELAY_MS,
   BLE_CHUNK_SIZE,
   connectBluetoothPrinter,
@@ -212,7 +217,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
       const isIncrease = hasDiffPrice && res.unitPriceDiff > 0;
       const prevSup = res.prevSupplier ? ` (${escapeHtml(res.prevSupplier)})` : '';
       return `
-        <tr class="${rowCls}">
+        <tr class="${rowCls}" data-detail-row-idx="${idx}">
           <td>
             <div class="fw-semi">${escapeHtml(item.name || `بند #${idx + 1}`)}</div>
             ${
@@ -296,8 +301,18 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
       ${(invoice.items || []).length ? `
         <div>
           <div class="section-head">
-            <h3 class="section-title">${icon('list')} تفاصيل البنود (${invoice.items.length})</h3>
+            <div class="inv-search-head-group">
+              <h3 class="section-title">${icon('list')} تفاصيل البنود (<span class="num">${invoice.items.length}</span>)</h3>
+              ${renderInvoiceSearchToggleHtml({
+                id: 'detail-inv-search-toggle',
+                open: false,
+                hasQuery: false,
+                visible: invoice.items.length >= 1,
+                label: 'بحث داخل بنود الفاتورة',
+              })}
+            </div>
           </div>
+          ${renderInvoiceSearchBarHtml({ idPrefix: 'detail-inv-search', open: false, query: '' })}
           <div class="audit-table-wrap">
             <table class="audit-table">
               <thead>
@@ -309,7 +324,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
                   <th>المسجل</th>
                 </tr>
               </thead>
-              <tbody>${linesHtml}</tbody>
+              <tbody id="detail-inv-lines-body">${linesHtml}</tbody>
             </table>
           </div>
           <div class="card-subtle mt-2 stack-sm text-sm">
@@ -350,6 +365,22 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
     bodyHtml,
     footerHtml,
     onMount(root) {
+      let detailSearchState = { open: false, query: '' };
+      const detailBodyEl = root.querySelector('#detail-inv-lines-body');
+      if (detailBodyEl) {
+        bindInvoiceSearch({
+          root,
+          idPrefix: 'detail-inv-search',
+          getItems: () => invoice.items || [],
+          getRowElements: (idx) => [detailBodyEl.querySelector(`[data-detail-row-idx="${idx}"]`)],
+          tbodyEl: detailBodyEl,
+          colSpan: 5,
+          getState: () => detailSearchState,
+          setState: (next) => {
+            detailSearchState = { ...detailSearchState, ...next };
+          },
+        });
+      }
       root.querySelectorAll('[data-view-part]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const i = Number(btn.dataset.viewPart);

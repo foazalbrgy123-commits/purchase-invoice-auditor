@@ -5,6 +5,11 @@ import { extractInvoice, extractMultiPartInvoice } from '../core/ai.js';
 import { auditInvoice, buildItemCatalog, findSimilarItem } from '../core/auditor.js';
 import { icon } from '../core/icons.js';
 import {
+  bindInvoiceSearch,
+  renderInvoiceSearchBarHtml,
+  renderInvoiceSearchToggleHtml,
+} from '../core/invoiceSearch.js';
+import {
   COMMON_UNITS,
   CURRENCIES,
   compressInvoiceImage,
@@ -117,6 +122,7 @@ export function renderScanView({
   let aiNotice = '';
   let rawText = '';
   let enhanceContrast = false;
+  let itemSearchState = { open: false, query: '' };
 
   if (!Array.isArray(draft.imageParts)) {
     draft.imageParts = [];
@@ -613,7 +619,16 @@ export function renderScanView({
         <!-- Compact Horizontal Line Items Table (matching Quick Cashier, no <form> wrapper) -->
         <section class="card cashier-table-card scan-table-card ${freeMode ? 'free-entry-active' : ''}">
           <div class="row-between wrap scan-table-toolbar">
-            <h3 class="section-title">${icon('list')} بنود الفاتورة (<span class="num" id="items-count">${draft.items.length}</span>)</h3>
+            <div class="inv-search-head-group">
+              <h3 class="section-title">${icon('list')} بنود الفاتورة (<span class="num" id="items-count">${draft.items.length}</span>)</h3>
+              ${renderInvoiceSearchToggleHtml({
+                id: 'scan-inv-search-toggle',
+                open: itemSearchState.open,
+                hasQuery: Boolean(itemSearchState.query.trim()),
+                visible: draft.items.length >= 1,
+                label: 'بحث داخل بنود الفاتورة',
+              })}
+            </div>
             <div class="row" style="gap:6px;flex-wrap:wrap;">
               <button
                 type="button"
@@ -626,6 +641,11 @@ export function renderScanView({
               <button type="button" class="btn btn-soft btn-sm" id="btn-add-line">${icon('plus')} إضافة بند</button>
             </div>
           </div>
+          ${renderInvoiceSearchBarHtml({
+            idPrefix: 'scan-inv-search',
+            open: itemSearchState.open,
+            query: itemSearchState.query,
+          })}
           ${
             freeMode
               ? `<div class="cashier-hint-note cashier-free-note">
@@ -1619,7 +1639,26 @@ export function renderScanView({
       }
     });
 
+    if (linesContainer) {
+      bindInvoiceSearch({
+        root,
+        idPrefix: 'scan-inv-search',
+        getItems: () => draft.items || [],
+        getRowElements: (idx) => [
+          linesContainer.querySelector(`[data-line-idx="${idx}"]`),
+          linesContainer.querySelector(`[data-subrow-idx="${idx}"]`),
+        ],
+        tbodyEl: linesContainer,
+        colSpan: 6,
+        getState: () => itemSearchState,
+        setState: (next) => {
+          itemSearchState = { ...itemSearchState, ...next };
+        },
+      });
+    }
+
     root.querySelector('#btn-add-line')?.addEventListener('click', () => {
+      itemSearchState = { open: false, query: '' };
       draft.items.push({ name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' });
       rerender(root.querySelector('#scan-root'));
       focusNameRowWithScroll(root, draft.items.length - 1);

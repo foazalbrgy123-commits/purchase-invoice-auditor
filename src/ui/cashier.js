@@ -20,6 +20,11 @@ import {
   resolveItemPackInfo,
 } from '../core/packUtils.js';
 import { icon } from '../core/icons.js';
+import {
+  bindInvoiceSearch,
+  renderInvoiceSearchBarHtml,
+  renderInvoiceSearchToggleHtml,
+} from '../core/invoiceSearch.js';
 import { buildSalesReceiptHtml } from '../core/printer.js';
 import { tafqeetYemeni } from '../core/tafqeet.js';
 import {
@@ -320,6 +325,7 @@ export function renderCashierView({
   let aiStatusText = '';
   let metaExpanded = false;
   let pendingAutoWa = Boolean(autoOpenWhatsapp);
+  let itemSearchState = { open: false, query: '' };
 
   function formatShortDate(iso) {
     const clean = String(iso || todayISO()).trim();
@@ -663,6 +669,23 @@ export function renderCashierView({
 
         <!-- Expansive 5-Column Sales Table -->
         <div class="card cashier-table-card ${freeMode ? 'free-entry-active' : ''}">
+          <div class="cashier-table-header">
+            <div class="inv-search-head-group">
+              <h3 class="cashier-table-title">${icon('list')} <span>أصناف الفاتورة (<span class="num" id="cashier-items-count">${items.length}</span>)</span></h3>
+              ${renderInvoiceSearchToggleHtml({
+                id: 'cashier-inv-search-toggle',
+                open: itemSearchState.open,
+                hasQuery: Boolean(itemSearchState.query.trim()),
+                visible: items.length >= 1,
+                label: 'بحث داخل أصناف الفاتورة',
+              })}
+            </div>
+          </div>
+          ${renderInvoiceSearchBarHtml({
+            idPrefix: 'cashier-inv-search',
+            open: itemSearchState.open,
+            query: itemSearchState.query,
+          })}
           <div class="cashier-table-wrap">
             <table class="cashier-table" aria-label="أصناف فاتورة المبيعات">
               <colgroup>
@@ -1761,8 +1784,25 @@ export function renderCashierView({
       );
     });
 
+    const cashierItemsBody = root.querySelector('#cashier-items-body');
+    if (cashierItemsBody) {
+      bindInvoiceSearch({
+        root,
+        idPrefix: 'cashier-inv-search',
+        getItems: () => saleDraft.items || [],
+        getRowElements: (idx) => [cashierItemsBody.querySelector(`[data-row-idx="${idx}"]`)],
+        tbodyEl: cashierItemsBody,
+        colSpan: 5,
+        getState: () => itemSearchState,
+        setState: (next) => {
+          itemSearchState = { ...itemSearchState, ...next };
+        },
+      });
+    }
+
     // Entry Method D: Quick Manual Row Add
     root.querySelector('#btn-cashier-add-row')?.addEventListener('click', () => {
+      itemSearchState = { open: false, query: '' };
       const freeModeNow = Boolean(saleDraft.freeEntryMode);
       saleDraft.items.push({
         name: '',
