@@ -17,26 +17,110 @@ export function escapeHtml(str) {
 }
 
 export function roundMoney(val, decimals = 2) {
-  const n = Number(val);
+  const n = typeof val === 'string' ? toNumber(val, NaN) : Number(val);
   if (!Number.isFinite(n)) return 0;
   const f = 10 ** decimals;
-  return Math.round((n + Number.EPSILON) * f) / f;
+  // Symmetric for negatives: round the magnitude, then re-apply the sign,
+  // so roundMoney(-1.005) === -roundMoney(1.005). The tiny relative nudge
+  // only repairs binary floating-point representation error (1.005*100).
+  const magnitude = Math.round(Math.abs(n) * f * (1 + 1e-12)) / f;
+  return n < 0 ? -magnitude : magnitude;
 }
 
+/** Converts Arabic-Indic (٠-٩) and Persian/Extended Arabic-Indic (۰-۹) digits to ASCII. */
+export function normalizeDigits(val) {
+  return String(val ?? '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+}
+
+/**
+ * Strict-but-tolerant numeric parsing.
+ * - '12,50' -> 12.5 (comma decimal), '1,234.56' -> 1234.56 (comma thousands),
+ *   '1.234,56' -> 1234.56 (European), '1e3' -> 1000.
+ * - A single comma followed by exactly 3 digits is a thousands separator
+ *   ('1,610' -> 1610, the Yemeni thermal-receipt convention), while a single
+ *   dot is always decimal here ('12.280' -> 12.28). Money-context thousands
+ *   dots are handled by parseMoneyForCurrency in ai.js, not here.
+ * - Arabic-Indic/Persian digits and the Arabic decimal separator (٫) work.
+ * - Non-numeric input returns `fallback` (pass null to detect invalid input).
+ */
 export function toNumber(val, fallback = 0) {
   if (typeof val === 'number') return Number.isFinite(val) ? val : fallback;
-  const normalized = String(val ?? '')
-    // Convert Arabic-Indic digits ٠-٩ to 0-9
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/[٫,]/g, (ch) => (ch === '٫' ? '.' : ''))
-    .replace(/[^0-9.\-]/g, '');
-  const n = parseFloat(normalized);
+  if (val === null || val === undefined || typeof val === 'boolean') return fallback;
+  const cleaned = normalizeDigits(val)
+    .replace(/٫/g, '.')
+    .replace(/٬/g, ',')
+    .replace(/[\s_]/g, '')
+    .trim();
+  if (!cleaned) return fallback;
+  const tokenMatch = cleaned.match(/[+-]?(?:\d[\d.,]*|\.\d+)(?:[eE][+-]?\d+)?/);
+  if (!tokenMatch) return fallback;
+  let token = tokenMatch[0];
+  // Reject strings that are mostly not a number (e.g. 'abc', '12a34' is kept
+  // lenient for pasted amounts with a currency suffix, but a leading letter
+  // before any digit means it is not a numeric field).
+  if (!/^[+-]?[\d.]/.test(cleaned) && !/^[$€£]/.test(cleaned)) return fallback;
+
+  let sign = 1;
+  if (token.startsWith('-')) sign = -1;
+  token = token.replace(/^[+-]/, '');
+
+  let exponent = 0;
+  const expMatch = token.match(/^([\d.,]+)[eE]([+-]?\d+)$/);
+  if (expMatch) {
+    token = expMatch[1];
+    exponent = parseInt(expMatch[2], 10);
+  }
+
+  const hasDot = token.includes('.');
+  const hasComma = token.includes(',');
+  let normalized;
+  if (hasDot && hasComma) {
+    // Last separator is the decimal one; the other is thousands.
+    const decimalSep = token.lastIndexOf('.') > token.lastIndexOf(',') ? '.' : ',';
+    const thousandsSep = decimalSep === '.' ? ',' : '.';
+    normalized = token.split(thousandsSep).join('').replace(decimalSep, '.');
+    // Any remaining separators of the decimal kind are thousands too.
+    const parts = normalized.split('.');
+    normalized = parts.length > 2 ? parts.slice(0, -1).join('') + '.' + parts[parts.length - 1] : normalized;
+  } else if (hasComma) {
+    const parts = token.split(',');
+    if (parts.length > 2) {
+      // '1,234,567' thousands; '1,234,56' European thousands + decimal.
+      normalized =
+        parts[parts.length - 1].length === 3
+          ? parts.join('')
+          : parts.slice(0, -1).join('') + '.' + parts[parts.length - 1];
+    } else if (parts[1].length === 3 && parts[0] !== '0' && parts[0].length <= 3) {
+      normalized = parts.join(''); // thousands: 1,610 -> 1610
+    } else {
+      normalized = parts.join('.'); // decimal: 12,50 -> 12.5
+    }
+  } else if (hasDot) {
+    const parts = token.split('.');
+    if (parts.length > 2) {
+      normalized =
+        parts.slice(1).every((g) => g.length === 3)
+          ? parts.join('')
+          : parts.slice(0, -1).join('') + '.' + parts[parts.length - 1];
+    } else {
+      normalized = token; // pure decimal: 12.280 -> 12.28
+    }
+  } else {
+    normalized = token;
+  }
+
+  const n = sign * parseFloat(normalized) * 10 ** exponent;
   return Number.isFinite(n) ? n : fallback;
 }
 
 export function formatMoney(val, currencyCode = 'YER', { showSymbol = true, signed = false } = {}) {
   const cur = CURRENCIES[currencyCode] || CURRENCIES.YER;
-  const num = Number(val) || 0;
+  // Unknown amounts (null/''/NaN/Infinity/non-numeric) render as '—',
+  // never as a fabricated 0. Numeric strings are parsed via toNumber.
+  const num = toNumber(val, NaN);
+  if (!Number.isFinite(num)) return '—';
   const absFormatted = Math.abs(num).toLocaleString('en-US', {
     minimumFractionDigits: Math.abs(num % 1) > 0.004 ? Math.min(2, Math.max(cur.decimals, 2)) : 0,
     maximumFractionDigits: Math.max(cur.decimals, 2),
@@ -66,7 +150,8 @@ export function formatErrorsCount(n) {
 
 export function formatMoneyPlain(val, currencyCode = 'YER') {
   const cur = CURRENCIES[currencyCode] || CURRENCIES.YER;
-  const num = Number(val) || 0;
+  const num = toNumber(val, NaN);
+  if (!Number.isFinite(num)) return '—';
   const formatted = num.toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: Math.max(cur.decimals, 2),
@@ -111,6 +196,7 @@ export function normalizeArabic(text) {
     .replace(/ؤ/g, 'و')
     .replace(/ئ/g, 'ي')
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
     .replace(/\s+/g, ' ')
     .trim();
 }

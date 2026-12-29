@@ -4,10 +4,57 @@ import {
   arabicSimilarity,
   formatMoneyPlain,
   normalizeArabic,
+  normalizeDigits,
   normalizeUnit,
   roundMoney,
   toNumber,
 } from './utils.js';
+
+/**
+ * Parses an optional stated (printed) amount.
+ * Empty/null/undefined -> { value: null } meaning "unknown" (never zero,
+ * never a fabricated match). Non-numeric text -> { value: null, invalid: true }.
+ */
+export function parseStatedAmount(raw) {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return { value: null, invalid: false };
+  }
+  const n = toNumber(raw, null);
+  if (n === null || !Number.isFinite(n)) return { value: null, invalid: true };
+  return { value: n, invalid: false };
+}
+
+/**
+ * Normalizes an invoice number for duplicate detection: Arabic-Indic/Persian
+ * digits become ASCII, separators/spaces are stripped, letters upper-cased,
+ * and leading zeros in each numeric run are removed
+ * ('INV-00123' -> 'INV123', '٠٠١٢٣' -> '123', '0' -> '0').
+ */
+export function normalizeInvoiceNumber(raw) {
+  const cleaned = normalizeDigits(raw ?? '')
+    .toUpperCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+  if (!cleaned) return '';
+  const stripped = cleaned.replace(/(^|\D)0+(?=\d)/g, '$1');
+  return stripped === '' ? '0' : stripped;
+}
+
+function parseInvoiceDate(raw) {
+  const m = String(raw || '').slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isFinite(t) ? t : null;
+}
+
+/** Duplicate window: same supplier + normalized number + same currency + dates within ±370 days. */
+export const DUPLICATE_DATE_WINDOW_DAYS = 370;
+
+function withinDuplicateWindow(dateA, dateB) {
+  const a = parseInvoiceDate(dateA);
+  const b = parseInvoiceDate(dateB);
+  if (a === null || b === null) return false;
+  return Math.abs(a - b) <= DUPLICATE_DATE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+}
 
 function itemUnitKey(name, unit, currency) {
   const nName = normalizeArabic(name);
@@ -218,9 +265,17 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
   const currency = invoice.currency || settings.defaultCurrency || 'YER';
   const curMeta = CURRENCIES[currency] || CURRENCIES.YER;
   const decimals = Math.max(curMeta.decimals, 2);
-  const tolerance = Math.max(0, toNumber(settings.roundingTolerance, 5));
-  const spikeThreshold = Math.max(1, toNumber(settings.priceSpikeThreshold, 10));
-  const criticalSpikeThreshold = Math.max(spikeThreshold * 2, 20);
+  const baseTolerance = Math.max(0, toNumber(settings.roundingTolerance, 5));
+  // Rounding tolerance scaled by currency magnitude: the configured value is
+  // in YER-scale units, so for 2-decimal currencies it is capped at 0.05
+  // (5 SAR/USD would hide real errors), and multi-line totals get a small
+  // per-line rounding allowance. A user-set smaller value is always honored.
+  const currencyUnit = curMeta.decimals === 0 ? 1 : 0.01;
+  const lineTolerance = curMeta.decimals === 0 ? baseTolerance : Math.min(baseTolerance, 0.05);
+  const toleranceFor = (lineCount = 1) =>
+    Math.max(lineTolerance, Math.min(lineCount, 50) * currencyUnit * 0.5);
+  const tolerance = toleranceFor(Math.max(1, (invoice.items || []).length));
+  const spikeThreshold = Math.max(0.1, toNumber(settings.priceSpikeThreshold, 10));
 
   const items = Array.isArray(invoice.items) ? invoice.items : [];
   const priceHistory = buildPriceHistory(existingInvoices, invoice.id, invoice);
@@ -234,12 +289,15 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
     const unit = String(raw.unit || 'وحدة').trim() || 'وحدة';
     const qty = toNumber(raw.qty, 0);
     const unitPrice = toNumber(raw.unitPrice, 0);
-    const lineDiscount = Math.max(0, toNumber(raw.discount, 0));
-    const hasStatedLine = raw.lineTotal !== '' && raw.lineTotal !== null && raw.lineTotal !== undefined;
-    const statedLine = hasStatedLine ? toNumber(raw.lineTotal, 0) : null;
+    const rawLineDiscount = toNumber(raw.discount, 0);
+    const lineDiscount = Math.max(0, rawLineDiscount);
+    const statedLineParsed = parseStatedAmount(raw.lineTotal);
+    const statedLine = statedLineParsed.value;
 
     const gross = roundMoney(qty * unitPrice, decimals);
-    const expectedLine = roundMoney(gross - lineDiscount, decimals);
+    // Expected line is clamped at >= 0: a discount larger than the line
+    // value is a danger issue below, never a negative expected total.
+    const expectedLine = Math.max(0, roundMoney(gross - lineDiscount, decimals));
     computedSubtotal = roundMoney(computedSubtotal + expectedLine, decimals);
 
     const lineIssues = [];
@@ -297,7 +355,30 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       lineIssues.push(issue);
     }
 
-    if (gross > 0 && lineDiscount / gross > 0.3) {
+    if (rawLineDiscount < 0) {
+      const issue = {
+        id: `disc_neg_${idx}`,
+        severity: 'danger',
+        type: 'invalid_discount',
+        lineIndex: idx,
+        title: `خصم سالب على (${name})`,
+        detail: `الخصم المسجل (${rawLineDiscount}) لا يمكن أن يكون سالباً؛ تم تجاهله في الحساب.`,
+      };
+      issues.push(issue);
+      lineIssues.push(issue);
+    } else if (lineDiscount > gross && gross >= 0 && lineDiscount > 0) {
+      const issue = {
+        id: `disc_over_${idx}`,
+        severity: 'danger',
+        type: 'discount_exceeds_value',
+        lineIndex: idx,
+        amount: roundMoney(lineDiscount - gross, decimals),
+        title: `خصم أكبر من قيمة البند (${name})`,
+        detail: `الخصم ${formatMoneyPlain(lineDiscount, currency)} يتجاوز قيمة البند ${formatMoneyPlain(gross, currency)}؛ تم احتساب إجمالي البند صفراً كحد أدنى.`,
+      };
+      issues.push(issue);
+      lineIssues.push(issue);
+    } else if (gross > 0 && lineDiscount / gross > 0.3) {
       const pct = roundMoney((lineDiscount / gross) * 100, 1);
       const issue = {
         id: `disc_${idx}`,
@@ -311,10 +392,23 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       lineIssues.push(issue);
     }
 
-    let lineDiff = 0;
+    if (statedLineParsed.invalid) {
+      const issue = {
+        id: `line_total_invalid_${idx}`,
+        severity: 'warn',
+        type: 'invalid_line_total',
+        lineIndex: idx,
+        title: `إجمالي بند غير رقمي (${name})`,
+        detail: 'قيمة «المسجل» لهذا البند ليست رقماً؛ تم تجاهلها في المطابقة.',
+      };
+      issues.push(issue);
+      lineIssues.push(issue);
+    }
+
+    let lineDiff = null; // null = stated line total unknown
     if (statedLine !== null) {
       lineDiff = roundMoney(statedLine - expectedLine, decimals);
-      if (Math.abs(lineDiff) > tolerance) {
+      if (Math.abs(lineDiff) > lineTolerance) {
         const direction = lineDiff > 0 ? 'زيادة' : 'نقص';
         const issue = {
           id: `line_math_${idx}`,
@@ -330,10 +424,12 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       }
     }
 
-    // Cross-supplier price comparison (STRICTLY same item name + same unit + same currency, includes same-day earlier invoices)
-    // Flags ANY price difference >= 0.01 (even 1 riyal, no minimum percentage threshold):
-    // - Increase (> 0): RED alert (severity: 'danger', type: 'price_spike')
-    // - Decrease (< 0): GREEN saving note (severity: 'ok', type: 'price_saving')
+    // Cross-supplier price comparison (STRICTLY same item name + same unit + same currency, includes same-day earlier invoices).
+    // Increase severity follows the configured priceSpikeThreshold (%):
+    //   pct >= threshold        -> 'danger' (score penalty scaled by excess)
+    //   threshold/2 <= pct < thr -> 'warn'
+    //   0 < pct < threshold/2    -> 'info' (noted, tiny penalty, no warning status)
+    // Decrease -> 'ok' saving note.
     let priceChangePct = null;
     let lastPrice = null;
     let unitPriceDiff = null;
@@ -363,9 +459,19 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       if (unitPriceDiff >= 0.01) {
         const totalImpact = roundMoney(unitPriceDiff * qty, decimals);
         const pctLabel = Math.abs(priceChangePct) > 0 ? `+${priceChangePct}%` : '+<0.1%';
+        const spikeSeverity =
+          pct >= spikeThreshold ? 'danger' : pct >= spikeThreshold / 2 ? 'warn' : 'info';
+        const spikePenalty =
+          spikeSeverity === 'danger'
+            ? Math.min(28, 12 + ((pct - spikeThreshold) / spikeThreshold) * 8)
+            : spikeSeverity === 'warn'
+              ? 6
+              : 2;
         const issue = {
           id: `spike_${idx}`,
-          severity: 'danger',
+          severity: spikeSeverity,
+          scorePenalty: spikePenalty,
+          spikeThreshold,
           type: 'price_spike',
           lineIndex: idx,
           unit,
@@ -418,7 +524,7 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       index: idx,
       unit,
       expectedLine,
-      statedLine: statedLine ?? expectedLine,
+      statedLine,
       lineDiff,
       priceChangePct,
       lastPrice,
@@ -428,16 +534,56 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       prevInvoiceNumber,
       isOtherSupplier,
       issues: lineIssues,
+      priceSpikeSeverity:
+        lineIssues.find((i) => i.type === 'price_spike')?.severity || null,
       hasError: lineIssues.some((i) => i.severity === 'danger'),
       hasWarn: lineIssues.some((i) => i.severity === 'warn'),
       hasSaving: lineIssues.some((i) => i.severity === 'ok'),
     });
   });
 
-  // Global discount & tax
-  const globalDiscount = Math.max(0, toNumber(invoice.discount, 0));
-  const taxRate = Math.max(0, toNumber(invoice.taxRate, 0));
+  // Global discount & tax (with sanity checks; computation uses clamped values)
+  const rawGlobalDiscount = toNumber(invoice.discount, 0);
+  const globalDiscount = Math.max(0, rawGlobalDiscount);
+  const rawTaxRate = toNumber(invoice.taxRate, null);
+  const taxRate = Math.min(100, Math.max(0, rawTaxRate ?? 0));
   const taxInclusive = Boolean(invoice.taxInclusive);
+
+  if (rawGlobalDiscount < 0) {
+    issues.push({
+      id: 'global_discount_negative',
+      severity: 'danger',
+      type: 'invalid_discount',
+      title: 'خصم عام سالب',
+      detail: `الخصم العام المسجل (${rawGlobalDiscount}) لا يمكن أن يكون سالباً؛ تم تجاهله في الحساب.`,
+    });
+  } else if (globalDiscount > computedSubtotal && globalDiscount > 0) {
+    issues.push({
+      id: 'global_discount_exceeds',
+      severity: 'danger',
+      type: 'discount_exceeds_value',
+      amount: roundMoney(globalDiscount - computedSubtotal, decimals),
+      title: 'الخصم العام أكبر من مجموع البنود',
+      detail: `الخصم ${formatMoneyPlain(globalDiscount, currency)} يتجاوز مجموع البنود ${formatMoneyPlain(computedSubtotal, currency)}؛ تم احتساب الإجمالي صفراً كحد أدنى.`,
+    });
+  }
+  if (rawTaxRate === null && invoice.taxRate !== '' && invoice.taxRate !== null && invoice.taxRate !== undefined) {
+    issues.push({
+      id: 'tax_rate_invalid',
+      severity: 'warn',
+      type: 'invalid_tax_rate',
+      title: 'نسبة ضريبة غير رقمية',
+      detail: 'قيمة نسبة الضريبة ليست رقماً؛ تم احتسابها صفراً.',
+    });
+  } else if (rawTaxRate !== null && (rawTaxRate < 0 || rawTaxRate > 100)) {
+    issues.push({
+      id: 'tax_rate_sanity',
+      severity: 'danger',
+      type: 'invalid_tax_rate',
+      title: 'نسبة ضريبة غير منطقية',
+      detail: `نسبة الضريبة المسجلة (${rawTaxRate}%) خارج النطاق 0–100%؛ تم احتسابها ${taxRate}% في التدقيق.`,
+    });
+  }
 
   const afterDiscount = Math.max(0, roundMoney(computedSubtotal - globalDiscount, decimals));
   let computedTax = 0;
@@ -452,13 +598,21 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
       computedTotal = roundMoney(afterDiscount + computedTax, decimals);
     }
   }
+  computedTotal = Math.max(0, computedTotal);
 
-  // Check stated tax if provided
-  const statedTax =
-    invoice.statedTax !== '' && invoice.statedTax !== null && invoice.statedTax !== undefined
-      ? toNumber(invoice.statedTax, null)
-      : null;
-  if (statedTax !== null && taxRate > 0) {
+  // Stated (printed) values: null = unknown. Unknown is never treated as
+  // zero and never produces a mismatch or a fabricated match.
+  const statedTaxParsed = parseStatedAmount(invoice.statedTax);
+  const statedTax = statedTaxParsed.value;
+  if (statedTaxParsed.invalid) {
+    issues.push({
+      id: 'stated_tax_invalid',
+      severity: 'warn',
+      type: 'invalid_stated_tax',
+      title: 'ضريبة مسجلة غير رقمية',
+      detail: 'قيمة الضريبة المسجلة ليست رقماً؛ تم تجاهلها في المطابقة.',
+    });
+  } else if (statedTax !== null && taxRate > 0) {
     const taxDiff = roundMoney(statedTax - computedTax, decimals);
     if (Math.abs(taxDiff) > tolerance) {
       issues.push({
@@ -472,12 +626,17 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
     }
   }
 
-  // Check stated subtotal if provided
-  const statedSubtotal =
-    invoice.statedSubtotal !== '' && invoice.statedSubtotal !== null && invoice.statedSubtotal !== undefined
-      ? toNumber(invoice.statedSubtotal, null)
-      : null;
-  if (statedSubtotal !== null && Math.abs(statedSubtotal - computedSubtotal) > tolerance) {
+  const statedSubtotalParsed = parseStatedAmount(invoice.statedSubtotal);
+  const statedSubtotal = statedSubtotalParsed.value;
+  if (statedSubtotalParsed.invalid) {
+    issues.push({
+      id: 'stated_subtotal_invalid',
+      severity: 'warn',
+      type: 'invalid_stated_subtotal',
+      title: 'مجموع فرعي مسجل غير رقمي',
+      detail: 'قيمة المجموع الفرعي المسجل ليست رقماً؛ تم تجاهلها في المطابقة.',
+    });
+  } else if (statedSubtotal !== null && Math.abs(statedSubtotal - computedSubtotal) > tolerance) {
     const subDiff = roundMoney(statedSubtotal - computedSubtotal, decimals);
     issues.push({
       id: 'subtotal_mismatch',
@@ -489,13 +648,20 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
     });
   }
 
-  // Check stated grand total
-  const hasStatedTotal =
-    invoice.statedTotal !== '' && invoice.statedTotal !== null && invoice.statedTotal !== undefined;
-  const statedTotal = hasStatedTotal ? toNumber(invoice.statedTotal, computedTotal) : computedTotal;
-  const totalDiff = roundMoney(statedTotal - computedTotal, decimals);
+  const statedTotalParsed = parseStatedAmount(invoice.statedTotal);
+  const statedTotal = statedTotalParsed.value;
+  const totalDiff =
+    statedTotal === null ? null : roundMoney(statedTotal - computedTotal, decimals);
 
-  if (Math.abs(totalDiff) > tolerance) {
+  if (statedTotalParsed.invalid) {
+    issues.push({
+      id: 'stated_total_invalid',
+      severity: 'warn',
+      type: 'invalid_stated_total',
+      title: 'إجمالي مطبوع غير رقمي',
+      detail: 'قيمة الإجمالي المطبوع ليست رقماً؛ لا يمكن مطابقة الإجمالي حتى تُصحح.',
+    });
+  } else if (totalDiff !== null && Math.abs(totalDiff) > tolerance) {
     const dir = totalDiff > 0 ? 'مبلغ زائد مسجل على الفاتورة' : 'نقص في إجمالي الفاتورة';
     issues.push({
       id: 'grand_total_mismatch',
@@ -507,16 +673,23 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
     });
   }
 
-  // Duplicate invoice check
+  // Duplicate invoice check: same supplier + normalized invoice number
+  // (leading zeros/separators/Arabic digits ignored) + same currency +
+  // dates within ±370 days (DUPLICATE_DATE_WINDOW_DAYS).
   const normSupplier = normalizeArabic(invoice.supplierName);
-  const normNum = normalizeArabic(invoice.invoiceNumber);
+  const normNum = normalizeInvoiceNumber(invoice.invoiceNumber);
   if (normSupplier) {
+    const sameSupplierCurrency = (other) =>
+      other &&
+      other.id !== invoice.id &&
+      normalizeArabic(other.supplierName) === normSupplier &&
+      (other.currency || 'YER') === currency;
     const dupByNum = normNum
       ? existingInvoices.find(
           (other) =>
-            other.id !== invoice.id &&
-            normalizeArabic(other.supplierName) === normSupplier &&
-            normalizeArabic(other.invoiceNumber) === normNum
+            sameSupplierCurrency(other) &&
+            normalizeInvoiceNumber(other.invoiceNumber) === normNum &&
+            withinDuplicateWindow(other.date, invoice.date)
         )
       : null;
 
@@ -526,16 +699,14 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
         severity: 'danger',
         type: 'duplicate',
         title: 'فاتورة مكررة محتملة!',
-        detail: `يوجد سجل مطابق لنفس المورد ورقم الفاتورة (${dupByNum.invoiceNumber}) بتاريخ ${dupByNum.date}.`,
+        detail: `يوجد سجل مطابق لنفس المورد ورقم الفاتورة (${dupByNum.invoiceNumber}) والعملة بتاريخ ${dupByNum.date}.`,
       });
-    } else if (invoice.date && statedTotal > 0) {
-      const dupByMatch = existingInvoices.find(
-        (other) =>
-          other.id !== invoice.id &&
-          normalizeArabic(other.supplierName) === normSupplier &&
-          other.date === invoice.date &&
-          Math.abs(toNumber(other.statedTotal) - statedTotal) <= tolerance
-      );
+    } else if (invoice.date && statedTotal !== null && statedTotal > 0) {
+      const dupByMatch = existingInvoices.find((other) => {
+        if (!sameSupplierCurrency(other) || other.date !== invoice.date) return false;
+        const otherTotal = parseStatedAmount(other.statedTotal).value;
+        return otherTotal !== null && Math.abs(otherTotal - statedTotal) <= tolerance;
+      });
       if (dupByMatch) {
         issues.push({
           id: 'duplicate_soft',
@@ -562,10 +733,14 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
   // Calculate audit health score (0-100)
   let score = 100;
   for (const issue of issues) {
-    if (issue.severity === 'danger') {
+    if (typeof issue.scorePenalty === 'number') {
+      score -= issue.scorePenalty;
+    } else if (issue.severity === 'danger') {
       score -= issue.type === 'grand_total' || issue.type === 'duplicate' ? 28 : 18;
     } else if (issue.severity === 'warn') {
       score -= 8;
+    } else if (issue.severity === 'info') {
+      score -= 2;
     }
   }
   score = Math.max(0, Math.min(100, Math.round(score)));
@@ -582,11 +757,106 @@ export function auditInvoice(invoice, existingInvoices = [], settings = {}) {
     computedTax,
     computedTotal,
     statedTotal,
+    statedSubtotal,
+    statedTax,
     totalDiff,
+    tolerance,
     dangerCount,
     warnCount,
     issues,
     lineResults,
     auditedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Save-time validation (Arabic messages). Returns a list of
+ * { field, index?, message } — empty list means the invoice may be saved.
+ * `field` keys map to form controls in scan.js for highlighting.
+ * Completely empty item rows are ignored; at least one valid item is required.
+ */
+export function validateInvoiceForSave(invoice = {}) {
+  const errors = [];
+  if (!String(invoice.supplierName || '').trim()) {
+    errors.push({ field: 'supplierName', message: 'يرجى إدخال اسم المورد' });
+  }
+
+  const rawItems = Array.isArray(invoice.items) ? invoice.items : [];
+  const isEmptyRow = (it) =>
+    !String(it?.name || '').trim() &&
+    (it?.unitPrice === '' || it?.unitPrice === null || it?.unitPrice === undefined || toNumber(it?.unitPrice, 0) === 0) &&
+    (it?.lineTotal === '' || it?.lineTotal === null || it?.lineTotal === undefined) &&
+    toNumber(it?.discount, 0) === 0;
+  const items = rawItems
+    .map((it, index) => ({ it, index }))
+    .filter(({ it }) => !isEmptyRow(it));
+
+  if (items.length === 0) {
+    errors.push({ field: 'items', message: 'أضف بنداً واحداً على الأقل باسم وكمية وسعر' });
+  }
+
+  let subtotal = 0;
+  for (const { it, index } of items) {
+    const label = `البند ${index + 1}`;
+    if (!String(it.name || '').trim()) {
+      errors.push({ field: 'itemName', index, message: `${label}: اسم الصنف مطلوب` });
+    }
+    const qty = toNumber(it.qty, null);
+    if (qty === null || qty <= 0) {
+      errors.push({ field: 'itemQty', index, message: `${label}: الكمية يجب أن تكون أكبر من الصفر` });
+    }
+    const price =
+      it.unitPrice === '' || it.unitPrice === null || it.unitPrice === undefined
+        ? 0
+        : toNumber(it.unitPrice, null);
+    if (price === null || price < 0) {
+      errors.push({ field: 'itemPrice', index, message: `${label}: السعر يجب أن يكون صفراً أو أكثر` });
+    }
+    const lineDiscount = toNumber(it.discount ?? 0, null);
+    if (lineDiscount === null || lineDiscount < 0) {
+      errors.push({ field: 'itemDiscount', index, message: `${label}: خصم البند لا يمكن أن يكون سالباً` });
+    } else if (qty !== null && price !== null && lineDiscount > qty * price) {
+      errors.push({ field: 'itemDiscount', index, message: `${label}: الخصم أكبر من قيمة البند` });
+    }
+    const statedLine = parseStatedAmount(it.lineTotal);
+    if (statedLine.invalid || (statedLine.value !== null && statedLine.value < 0)) {
+      errors.push({ field: 'itemLineTotal', index, message: `${label}: الإجمالي المسجل يجب أن يكون رقماً صفراً أو أكثر` });
+    }
+    if (qty !== null && price !== null && lineDiscount !== null) {
+      subtotal += Math.max(0, qty * price - Math.max(0, lineDiscount));
+    }
+  }
+
+  const discount = toNumber(invoice.discount ?? 0, null);
+  if (discount === null || discount < 0) {
+    errors.push({ field: 'discount', message: 'الخصم العام يجب أن يكون صفراً أو أكثر' });
+  } else if (items.length > 0 && discount > subtotal) {
+    errors.push({ field: 'discount', message: 'الخصم العام أكبر من مجموع البنود' });
+  }
+
+  const taxRate = toNumber(invoice.taxRate ?? 0, null);
+  if (taxRate === null || taxRate < 0 || taxRate > 100) {
+    errors.push({ field: 'taxRate', message: 'نسبة الضريبة يجب أن تكون بين 0 و100%' });
+  }
+
+  for (const [field, label] of [
+    ['statedSubtotal', 'المجموع الفرعي المسجل'],
+    ['statedTax', 'الضريبة المسجلة'],
+    ['statedTotal', 'الإجمالي المطبوع'],
+  ]) {
+    const parsed = parseStatedAmount(invoice[field]);
+    if (parsed.invalid || (parsed.value !== null && parsed.value < 0)) {
+      errors.push({ field, message: `${label} يجب أن يكون رقماً صفراً أو أكثر (أو اتركه فارغاً)` });
+    }
+  }
+
+  if (discount !== null && taxRate !== null && taxRate >= 0 && taxRate <= 100) {
+    const afterDiscount = subtotal - Math.max(0, discount);
+    const total = invoice.taxInclusive ? afterDiscount : afterDiscount * (1 + taxRate / 100);
+    if (total < 0) {
+      errors.push({ field: 'discount', message: 'الإجمالي النهائي لا يمكن أن يكون سالباً' });
+    }
+  }
+
+  return errors;
 }

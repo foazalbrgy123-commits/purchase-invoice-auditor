@@ -1,5 +1,5 @@
 // History / Ledger View — Paginated (last 30 invoices first) Arabic-normalized search, filter chips, sort, & CSV export
-import { ARCHIVE_PAGE_SIZE, getArchiveState, getInvoicesSync, loadAllInvoicesBackground } from '../core/db.js';
+import { ARCHIVE_PAGE_SIZE, getArchiveState, getInvoicesSync, loadAllInvoicesBackground, retryArchiveLoad } from '../core/db.js';
 import { icon } from '../core/icons.js';
 import { escapeHtml, exportInvoicesCSV, normalizeArabic } from '../core/utils.js';
 import { renderInvoiceRow } from './home.js';
@@ -154,6 +154,7 @@ export function renderHistoryView({ invoices: initialInvoices, initialFilter = '
         <button type="button" class="chip ${filter === 'verified' ? 'active' : ''}" data-filter="verified">مطابقة (<span class="num">${cOk}</span>)</button>
       </div>
 
+      ${getArchiveState().partial ? `<div class="alert-item warn">${icon('alertTriangle')}<div style="flex:1;"><div class="alert-title">تم تحميل جزء من الأرشيف فقط</div><div class="alert-desc">تعذر تحميل كامل الفواتير. المعروض حالياً جزء منها.</div></div><button type="button" class="btn btn-secondary btn-sm" id="btn-retry-archive">إعادة المحاولة</button></div>` : ''}
       <div id="history-list"></div>
     </div>
   `;
@@ -162,6 +163,20 @@ export function renderHistoryView({ invoices: initialInvoices, initialFilter = '
     html,
     bind(root) {
       renderListOnly(root);
+      root.querySelector('#btn-retry-archive')?.addEventListener('click', async (e) => {
+        e.currentTarget.disabled = true;
+        e.currentTarget.textContent = 'جاري إعادة المحاولة...';
+        await retryArchiveLoad();
+        syncLatestInvoices();
+        updateChips(root);
+        renderListOnly(root);
+        if (getArchiveState().partial) {
+          showToast('ما زال تحميل الأرشيف جزئياً — أعد المحاولة لاحقاً', 'danger');
+        } else {
+          showToast('تم تحميل كامل أرشيف الفواتير', 'ok');
+          e.currentTarget.closest('.alert-item')?.remove();
+        }
+      });
       root.querySelector('#history-search')?.addEventListener('input', (e) => {
         query = e.target.value;
         visibleLimit = ARCHIVE_PAGE_SIZE;

@@ -8322,3 +8322,23 @@ section.card[data-acc].is-open .acc-chevron {
 
 
 
+
+/* Phase 2: save validation highlight + AI busy overlay */
+.input-invalid {
+  border-color: var(--danger) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 35%, transparent) !important;
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+}
+.ai-busy-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: color-mix(in srgb, var(--surface, #fff) 45%, transparent);
+  cursor: wait;
+  border-radius: inherit;
+}
+.ai-progress { position: relative; z-index: 41; }
+.price-alert-pill.warn {
+  background: color-mix(in srgb, var(--warn, #d97706) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 45%, transparent);
+}

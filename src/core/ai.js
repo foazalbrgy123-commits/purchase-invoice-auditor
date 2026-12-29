@@ -1,5 +1,5 @@
 // AI Vision & Smart Local Receipt Parsing Engine
-import { arabicSimilarity, normalizeArabic, todayISO, toNumber } from './utils.js';
+import { arabicSimilarity, normalizeArabic, normalizeDigits, todayISO, toNumber } from './utils.js';
 export { arabicSimilarity };
 
 export const GEMINI_MODELS_BASE =
@@ -16,6 +16,7 @@ export const GEMINI_FALLBACK_MODELS = [
 export const GEMINI_MODELS_CACHE_KEY = 'pia_gemini_models_cache';
 export const GEMINI_ACTIVE_MODEL_KEY = 'pia_gemini_active_model';
 export const GEMINI_REQUEST_TIMEOUT_MS = 20000; // 20 seconds timeout
+const GEMINI_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const RETRYABLE_HTTP_STATUSES = new Set([404, 429, 503]);
 const MAX_FALLBACK_ATTEMPTS = 2; // Primary model + 1 emergency fallback only
 
@@ -171,7 +172,8 @@ function writeCachedModelIds(apiKey, ids) {
 
 const DIRECT_PROMPT = `أنت مدقق فواتير مشتريات محترف. استخرج البيانات كما هي مطبوعة حرفياً دون تصحيح الأخطاء الحسابية للمورد.
 مهم جداً:
-- العملة هي الريال اليمني (YER). في الفواتير الحرارية اليمنية، الفاصلة (,) أو النقطة (.) في الأرقام مثل 1,610 أو 12.280 هي فاصلة آلاف وليست كسوراً عشرية. أرجِع جميع الأسعار والإجماليات كأعداد صحيحة كاملة بدون فواصل آلاف (مثلاً 80500 وليس 80.5، و 1610 وليس 1.61).
+- حدّد العملة من الفاتورة نفسها كما هي مطبوعة (YER أو SAR أو USD أو AED) ولا تفترض عملة بعينها. إن لم تظهر عملة صريحة في الفاتورة فأرجِع currency بقيمة null.
+- إن كانت العملة المطبوعة هي الريال اليمني (YER)، فالفاصلة (,) أو النقطة (.) في الأرقام مثل 1,610 أو 12.280 هي فاصلة آلاف وليست كسوراً عشرية، وأرجِع الأسعار والإجماليات كأعداد صحيحة كاملة بدون فواصل آلاف (مثلاً 80500 وليس 80.5، و 1610 وليس 1.61). أما في العملات ذات الكسور (SAR/USD/AED) فحافظ على الكسور العشرية كما هي مطبوعة.
 - لا تحذف بنداً مطبوعاً مرتين داخل الصورة نفسها، واستخرج وحدة الشراء (كرتون، شدة، حبة، كيس، جالون، علبة، درزن) إن وجدت.
 أعد كائن JSON فقط بالحقول التالية:
 {
@@ -325,14 +327,48 @@ function extractGoogleErrorMessage(rawText) {
   }
 }
 
+const SIZE_UNITS = ['كيلو', 'كجم', 'غرام', 'جرام', 'لتر', 'مل', 'سم', 'متر', 'بوصة', 'أونصة', 'اونصة', 'kg', 'g', 'l', 'ml', 'cm'];
+const QTY_UNITS = ['كرتون', 'شدة', 'كيس', 'تنك', 'دبة', 'علبة', 'حبة', 'شنطة', 'درزن', 'باكت', 'جالون', 'قارورة', 'قطعة'];
+
+/**
+ * Money-context number parsing for the local parser: a dot/comma followed by
+ * exactly 3 digits (and no other decimal part) is a thousands separator in
+ * amounts, e.g. '12.280' -> 12280, '1,610' -> 1610. Quantities never use
+ * this (pure toNumber keeps '12.280' = 12.28).
+ */
+export function parseLocalMoney(token, currency = 'YER') {
+  const s = normalizeDigits(token ?? '').replace(/٫/g, '.').trim();
+  if (!s) return 0;
+  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(s) || /^\d+[.,]\d{3}$/.test(s)) {
+    // For 2-decimal currencies a trailing .280 could be a decimal fraction;
+    // only apply the thousands heuristic there when the integer part is
+    // large enough that a 3-decimal price is implausible in context.
+    if (currency === 'YER' || !currency || Number(s.split(/[.,]/)[0]) >= 100) {
+      return parseInt(s.replace(/[.,]/g, ''), 10) || 0;
+    }
+  }
+  return toNumber(s, 0);
+}
+
+function detectCurrencyLocally(text, defaultCurrency) {
+  // Word-boundary aware (Arabic letters included): 'كرسي' must NOT yield SAR
+  // just because it contains 'رس', and 'دولار' inside a longer word neither.
+  const B = '(?<![\\p{L}\\p{N}])';
+  const A = '(?![\\p{L}\\p{N}])';
+  if (new RegExp(`${B}(?:ر\\.?\\s*س|SAR|ريال\\s+سعودي)${A}`, 'iu').test(text)) return 'SAR';
+  if (new RegExp(`${B}(?:د\\.?\\s*إ|AED|درهم(?:\\s+إماراتي)?)${A}`, 'iu').test(text)) return 'AED';
+  if (new RegExp(`${B}(?:USD|دولار(?:\\s+أمريكي)?)${A}`, 'iu').test(text)) return 'USD';
+  if (/(?<![\p{L}\p{N}])\$(?![\p{L}])/u.test(text) || /\$\s*\d|\d\s*\$/.test(text)) return 'USD';
+  if (new RegExp(`${B}(?:ر\\.?\\s*ي|YER|ريال\\s+يمني)${A}`, 'iu').test(text)) return 'YER';
+  return defaultCurrency;
+}
+
 /**
  * Offline-first Smart Arabic/English Invoice Text Parser.
  * Works immediately with zero API keys on WhatsApp/SMS/copied OCR invoice text.
  */
 export function parseInvoiceTextLocally(rawText, defaultCurrency = 'YER') {
-  const text = String(rawText || '')
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/٫/g, '.');
+  const text = normalizeDigits(rawText || '').replace(/٫/g, '.');
 
   const lines = text
     .split(/\r?\n/)
@@ -342,29 +378,35 @@ export function parseInvoiceTextLocally(rawText, defaultCurrency = 'YER') {
   let supplierName = '';
   let invoiceNumber = '';
   let date = '';
-  let currency = defaultCurrency;
+  const currency = detectCurrencyLocally(text, defaultCurrency);
   let statedTotal = '';
   let statedSubtotal = '';
   let discount = 0;
   let taxRate = 0;
   let statedTax = '';
   const items = [];
-
-  if (/ر\.?\s*س|SAR|ريال\s*سعودي/i.test(text)) currency = 'SAR';
-  else if (/د\.?\s*إ|AED|درهم/i.test(text)) currency = 'AED';
-  else if (/\$|USD|دولار/i.test(text)) currency = 'USD';
-  else if (/ر\.?\s*ي|YER|ريال\s*يمني/i.test(text)) currency = 'YER';
+  const money = (tok) => parseLocalMoney(tok, currency);
+  const lastMoneyIn = (line) => {
+    const nums = line.match(/\d[\d,]*(?:\.\d+)?/g);
+    return nums && nums.length ? money(nums[nums.length - 1]) : null;
+  };
 
   for (const line of lines) {
-    // Supplier detection
-    const supMatch = line.match(/(?:المورد|الشركة|مؤسسة|من|متجر)\s*[:\-]?\s*(.+)/i);
-    if (supMatch && !supplierName && !/(?:فاتورة|اجمالي|مجموع|تاريخ)/.test(supMatch[1])) {
-      supplierName = supMatch[1].trim();
-      continue;
+    // Supplier: only from line-start patterns, never from mid-line text.
+    // 'المورد: X' / 'الشركة: X' / 'من: X', or a line starting with an
+    // organization word ('مؤسسة البركة للجملة' keeps the full name).
+    if (!supplierName) {
+      const labeled = line.match(/^(?:المورد|الشركة|اسم المورد|من)\s*[:\-]\s*(.+)$/);
+      const orgStart = line.match(/^(?:مؤسسة|شركة|متجر|محلات|مخازن)\s+\S.*$/);
+      const candidate = labeled ? labeled[1].trim() : orgStart ? line.trim() : '';
+      if (candidate && !/(?:فاتورة|اجمالي|إجمالي|مجموع|تاريخ)/.test(candidate)) {
+        supplierName = candidate;
+        continue;
+      }
     }
 
-    // Invoice number
-    const numMatch = line.match(/(?:رقم\s*الفاتورة|فاتورة\s*رقم|رقم|INV|NO\.?)\s*[:\-#]?\s*([A-Z0-9\-\/]{2,20})/i);
+    // Invoice number (line-start label only, so item sizes are not mistaken)
+    const numMatch = line.match(/^(?:رقم\s*الفاتورة|فاتورة\s*رقم|رقم|INV|NO\.?)\s*[:\-#]?\s*([A-Za-z0-9\-\/]{2,20})/i);
     if (numMatch && !invoiceNumber) {
       invoiceNumber = numMatch[1].trim();
       continue;
@@ -373,34 +415,35 @@ export function parseInvoiceTextLocally(rawText, defaultCurrency = 'YER') {
     // Date (YYYY-MM-DD or DD/MM/YYYY)
     const isoDate = line.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
     const dmyDate = line.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-    if (!date && isoDate) {
+    if (!date && isoDate && /تاريخ|date/i.test(line)) {
       date = `${isoDate[1]}-${isoDate[2].padStart(2, '0')}-${isoDate[3].padStart(2, '0')}`;
       continue;
-    } else if (!date && dmyDate) {
+    } else if (!date && dmyDate && /تاريخ|date/i.test(line)) {
       date = `${dmyDate[3]}-${dmyDate[2].padStart(2, '0')}-${dmyDate[1].padStart(2, '0')}`;
+      continue;
+    } else if (!date && isoDate && line.replace(/[\d\/\-]/g, '').trim().length <= 2) {
+      date = `${isoDate[1]}-${isoDate[2].padStart(2, '0')}-${isoDate[3].padStart(2, '0')}`;
       continue;
     }
 
     // Grand total
     if (/(?:الإجمالي|الاجمالي|المجموع النهائي|الصافي|المطلوب|Total)/i.test(line)) {
-      const nums = line.match(/\d[\d,]*(?:\.\d+)?/g);
-      if (nums && nums.length) {
-        statedTotal = toNumber(nums[nums.length - 1]);
-      }
+      const v = lastMoneyIn(line);
+      if (v !== null) statedTotal = v;
       continue;
     }
 
     // Subtotal
     if (/(?:المجموع الفرعي|قبل الضريبة|Subtotal)/i.test(line)) {
-      const nums = line.match(/\d[\d,]*(?:\.\d+)?/g);
-      if (nums && nums.length) statedSubtotal = toNumber(nums[nums.length - 1]);
+      const v = lastMoneyIn(line);
+      if (v !== null) statedSubtotal = v;
       continue;
     }
 
     // Discount
     if (/(?:الخصم|خصم|تخفيض|Discount)/i.test(line)) {
-      const nums = line.match(/\d[\d,]*(?:\.\d+)?/g);
-      if (nums && nums.length) discount = toNumber(nums[nums.length - 1]);
+      const v = lastMoneyIn(line);
+      if (v !== null) discount = v;
       continue;
     }
 
@@ -408,62 +451,80 @@ export function parseInvoiceTextLocally(rawText, defaultCurrency = 'YER') {
     if (/(?:الضريبة|ضريبة|قيمة مضافة|VAT|Tax)/i.test(line)) {
       const pctMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
       if (pctMatch) taxRate = toNumber(pctMatch[1]);
-      const nums = line.replace(/\d+(?:\.\d+)?\s*%/, '').match(/\d[\d,]*(?:\.\d+)?/g);
-      if (nums && nums.length) statedTax = toNumber(nums[nums.length - 1]);
+      const v = lastMoneyIn(line.replace(/\d+(?:\.\d+)?\s*%/, ''));
+      if (v !== null) statedTax = v;
       continue;
     }
 
-    // Try matching item line formats:
-    // e.g. "أرز بسمتي | 10 | 8200 | 82000" or "زيت طبخ 5 × 3500 = 18000" or "سكر 4 3000 12000"
+    // Item line formats:
+    // "أرز بسمتي 10 كيلو | 5 | 9200 | 46000" (size stays in the name)
+    // "زيت طبخ 4 لتر 2 × 3500 = 7000", "سكر 5 كيلو 3 3000 9000"
     const cleanLine = line.replace(/^[\-\*•\d]+[.)]\s*/, '');
     if (cleanLine.includes('|')) {
       const cols = cleanLine.split('|').map((c) => c.trim()).filter(Boolean);
       if (cols.length >= 3) {
         const name = cols[0];
-        const qty = toNumber(cols[1], 1);
-        const unitPrice = toNumber(cols[2], 0);
-        const lineTotal = cols[3] !== undefined ? toNumber(cols[3], qty * unitPrice) : '';
-        if (name && unitPrice > 0) {
-          items.push({ name, qty, unit: 'وحدة', unitPrice, discount: 0, lineTotal });
+        const qtyMatch = cols[1].match(/(\d+(?:\.\d+)?)\s*(\S+)?/);
+        const qty = qtyMatch ? toNumber(qtyMatch[1], 1) : 1;
+        const unit = qtyMatch && QTY_UNITS.includes(qtyMatch[2]) ? qtyMatch[2] : 'وحدة';
+        const unitPrice = money(cols[2].match(/\d[\d,]*(?:\.\d+)?/)?.[0] ?? '');
+        const lineTotal =
+          cols[3] !== undefined ? money(cols[3].match(/\d[\d,]*(?:\.\d+)?/)?.[0] ?? '') : '';
+        if (name && unitPrice > 0 && qty > 0) {
+          items.push({ name, qty, unit, unitPrice, discount: 0, lineTotal });
           continue;
         }
       }
     }
 
-    const eqMatch = cleanLine.match(/^(.+?)\s+(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d[\d,]*(?:\.\d+)?)\s*(?:=\s*(\d[\d,]*(?:\.\d+)?))?/);
+    const eqMatch = cleanLine.match(/^(.+?)\s+(\d+(?:\.\d+)?)\s*(?:(كرتون|شدة|كيس|تنك|دبة|علبة|حبة|شنطة|درزن|باكت|جالون|قطعة)\s*)?[xX×*]\s*(\d[\d,]*(?:\.\d+)?)\s*(?:=\s*(\d[\d,]*(?:\.\d+)?))?/);
     if (eqMatch) {
       const name = eqMatch[1].replace(/[:\-]+$/, '').trim();
       const qty = toNumber(eqMatch[2], 1);
-      const unitPrice = toNumber(eqMatch[3], 0);
-      const lineTotal = eqMatch[4] ? toNumber(eqMatch[4]) : '';
-      if (name && unitPrice > 0) {
-        items.push({ name, qty, unit: 'وحدة', unitPrice, discount: 0, lineTotal });
+      const unitPrice = money(eqMatch[4]);
+      const lineTotal = eqMatch[5] ? money(eqMatch[5]) : '';
+      if (name && unitPrice > 0 && qty > 0 && qty < 100000) {
+        items.push({ name, qty, unit: eqMatch[3] || 'وحدة', unitPrice, discount: 0, lineTotal });
         continue;
       }
     }
 
+    // Loose numbers: skip size numbers ('10 كيلو', '4 لتر') so they stay in
+    // the item name and the following numbers become qty/price/total.
     const looseNums = [...cleanLine.matchAll(/(\d[\d,]*(?:\.\d+)?)/g)];
     if (looseNums.length >= 2) {
-      const firstIdx = looseNums[0].index;
-      const name = cleanLine.slice(0, firstIdx).replace(/[:\-—]+$/, '').trim();
-      if (name.length >= 2) {
-        const nums = looseNums.map((m) => toNumber(m[1]));
-        const qty = nums[0] > 0 && nums[0] < 10000 ? nums[0] : 1;
-        const unitPrice = nums[1] || 0;
-        const lineTotal = nums[2] !== undefined ? nums[2] : '';
+      let startIdx = 0;
+      while (startIdx < looseNums.length - 2) {
+        const after = cleanLine.slice(looseNums[startIdx].index + looseNums[startIdx][1].length).trimStart();
+        const nextWord = after.split(/\s+/)[0]?.replace(/[:\-،,]+$/, '');
+        if (SIZE_UNITS.includes(nextWord)) {
+          startIdx += 1;
+        } else {
+          break;
+        }
+      }
+      const first = looseNums[startIdx];
+      const name = cleanLine.slice(0, first.index).replace(/[:\-—]+$/, '').trim();
+      const rest = looseNums.slice(startIdx);
+      if (name.length >= 2 && rest.length >= 2) {
+        const qtyRaw = toNumber(rest[0][1], 1);
+        const qty = qtyRaw > 0 && qtyRaw < 100000 ? qtyRaw : 1;
+        // Optional unit word right after the quantity ('5 كرتون 9200')
+        const afterQty = cleanLine
+          .slice(rest[0].index + rest[0][1].length, rest[1].index)
+          .trim();
+        const unit = QTY_UNITS.includes(afterQty) ? afterQty : 'وحدة';
+        const unitPrice = money(rest[1][1]);
+        const lineTotal = rest[2] !== undefined ? money(rest[2][1]) : '';
         if (unitPrice > 0) {
-          items.push({ name, qty, unit: 'وحدة', unitPrice, discount: 0, lineTotal });
+          items.push({ name, qty, unit, unitPrice, discount: 0, lineTotal });
         }
       }
     }
   }
 
-  if (!supplierName && lines.length > 0 && !items.length) {
-    supplierName = lines[0].slice(0, 60);
-  }
-
   return {
-    supplierName: supplierName || 'مورد غير محدد',
+    supplierName,
     invoiceNumber,
     date: date || todayISO(),
     currency,
@@ -488,8 +549,7 @@ export function parseMoneyForCurrency(val, currency = 'YER') {
   if (val === '' || val === null || val === undefined) return '';
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
 
-  let s = String(val)
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+  let s = normalizeDigits(val)
     .replace(/٫/g, '.')
     .replace(/[^\d.,\-]/g, '')
     .trim();
@@ -517,9 +577,25 @@ function isSuspectYerDecimal(v) {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 100 && Math.abs(v % 1) > 0.0001;
 }
 
-export function normalizeExtracted(raw, defaultCurrency) {
-  const allowedCurrencies = ['YER', 'SAR', 'USD', 'AED'];
-  const currency = allowedCurrencies.includes(raw?.currency) ? raw.currency : defaultCurrency;
+export const ALLOWED_CURRENCIES = ['YER', 'SAR', 'USD', 'AED'];
+
+/** True when an extraction carries no usable line items ({} / no items). */
+export function isEmptyExtraction(invoice) {
+  const items = Array.isArray(invoice?.items) ? invoice.items : [];
+  return !items.some(
+    (it) => String(it?.name || '').trim() || toNumber(it?.unitPrice, 0) > 0
+  );
+}
+
+export const EMPTY_EXTRACTION_ERROR =
+  'لم يتم التعرف على أي بنود في الفاتورة. لم يتم تغيير المسودة الحالية — جرّب صورة أوضح أو أدخل البنود يدوياً.';
+
+export function normalizeExtracted(raw, defaultCurrency = '') {
+  const currency = ALLOWED_CURRENCIES.includes(raw?.currency)
+    ? raw.currency
+    : ALLOWED_CURRENCIES.includes(defaultCurrency)
+      ? defaultCurrency
+      : '';
   const parse = (v) => parseMoneyForCurrency(v, currency);
 
   const items = Array.isArray(raw?.items)
@@ -648,11 +724,17 @@ export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
     return { invoice: normalizeExtracted({}, defaultCurrency), removedDuplicatesCount: 0 };
   }
 
+  // Currency starts EMPTY and adopts the first extracted currency, so a
+  // printed SAR/USD/AED is never overwritten by the user's default. The
+  // pre-scan also lets money parsing use the real currency for every part.
+  const firstExtractedCurrency =
+    (partInvoices || []).map((part) => part?.currency).find((c) => ALLOWED_CURRENCIES.includes(c)) ||
+    '';
   const merged = {
     supplierName: '',
     invoiceNumber: '',
     date: '',
-    currency: defaultCurrency,
+    currency: '',
     statedSubtotal: '',
     discount: 0,
     taxRate: 0,
@@ -666,13 +748,13 @@ export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
   const summaries = [];
 
   for (let p = 0; p < partInvoices.length; p++) {
-    const part = normalizeExtracted(partInvoices[p], defaultCurrency);
+    const part = normalizeExtracted(partInvoices[p], firstExtractedCurrency);
 
     // Header from earliest part that contains it
     if (!merged.supplierName && part.supplierName) merged.supplierName = part.supplierName;
     if (!merged.invoiceNumber && part.invoiceNumber) merged.invoiceNumber = part.invoiceNumber;
     if (!merged.date && part.date) merged.date = part.date;
-    if (part.currency) merged.currency = merged.currency || part.currency;
+    if (!merged.currency && part.currency) merged.currency = part.currency;
 
     // Totals from latest part that contains them (usually the bottom strip of a thermal receipt)
     if (part.statedSubtotal !== '') merged.statedSubtotal = part.statedSubtotal;
@@ -731,6 +813,9 @@ export function mergeInvoiceParts(partInvoices, defaultCurrency = 'YER') {
     }
   }
 
+  if (!merged.currency) {
+    merged.currency = ALLOWED_CURRENCIES.includes(defaultCurrency) ? defaultCurrency : 'YER';
+  }
   if (!merged.date) merged.date = todayISO();
 
   const dedupNote =
@@ -771,7 +856,7 @@ async function callDirectGeminiWithFallback({
       ? `\nملاحظة: هذه الصورة هي الجزء رقم (${partIndex}) من أصل (${totalParts}) أجزاء لنفس الفاتورة الحرارية الطويلة. استخرج فقط ما يظهر في هذا الجزء ولا تخمّن الإجمالي النهائي إن لم يكن ظاهراً هنا.`
       : '';
 
-  const parts = [{ text: `${DIRECT_PROMPT}\nالعملة الافتراضية: ${defaultCurrency}${partHint}` }];
+  const parts = [{ text: `${DIRECT_PROMPT}\nعملة المستخدم الافتراضية هي ${defaultCurrency} — استخدمها فقط إن لم تظهر أي عملة في الفاتورة، ولا تستبدل بها عملة مطبوعة مختلفة.${partHint}` }];
   if (rawText?.trim()) parts.push({ text: `نص الفاتورة:\n${rawText.trim()}` });
   if (imageBase64) parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } });
 
@@ -905,11 +990,24 @@ export async function extractInvoice({
   partIndex = null,
   totalParts = null,
   preferredModel = '',
+  signal = null,
+  allowEmpty = false,
 }) {
   const defaultCurrency = settings.defaultCurrency || 'YER';
   const mode = settings.aiMode || 'auto';
   const modelPreference = normalizeModelPreference(settings.aiModelPreference);
   const hasKey = Boolean(settings.geminiApiKey && settings.geminiApiKey.trim().length > 10);
+  const abortedResult = () => ({ ok: false, aborted: true, source: 'cancelled', error: 'تم إلغاء التحليل.' });
+  // An empty extraction ({} / no items) is a FAILURE, never a success that
+  // clears the user's draft. Multi-part strips may individually be empty
+  // (header/footer), so they pass allowEmpty and the merged result is checked.
+  const checked = (invoice, extra = {}) => {
+    if (!allowEmpty && isEmptyExtraction(invoice)) {
+      return { ok: false, empty: true, error: EMPTY_EXTRACTION_ERROR, ...extra };
+    }
+    return { ok: true, invoice, ...extra };
+  };
+  if (signal?.aborted) return abortedResult();
 
   // Offline / Local mode
   if (mode === 'local') {
@@ -920,11 +1018,7 @@ export async function extractInvoice({
         error: 'في الوضع المحلي بدون ذكاء اصطناعي يمكنك لصق نص الفاتورة أو الإدخال اليدوي.',
       };
     }
-    return {
-      ok: true,
-      source: 'smart_text',
-      invoice: parseInvoiceTextLocally(rawText, defaultCurrency),
-    };
+    return checked(parseInvoiceTextLocally(rawText, defaultCurrency), { source: 'smart_text' });
   }
 
   // Try Direct Gemini API key if mode is direct OR auto with key
@@ -947,14 +1041,24 @@ export async function extractInvoice({
         totalParts,
         preferredModel,
         preference: modelPreference,
+        signal,
       });
-      return {
-        ok: true,
-        source: 'ai_gemini',
-        model,
-        invoice: normalizeExtracted(raw, defaultCurrency),
-      };
+      const invoice = normalizeExtracted(raw, defaultCurrency);
+      if (!allowEmpty && isEmptyExtraction(invoice) && mode === 'auto' && rawText.trim()) {
+        const local = parseInvoiceTextLocally(rawText, defaultCurrency);
+        if (!isEmptyExtraction(local)) {
+          return {
+            ok: true,
+            source: 'smart_text',
+            model,
+            fallbackNotice: 'لم يتعرف Gemini على بنود — تم التحليل بالمحلل المحلي الذكي.',
+            invoice: local,
+          };
+        }
+      }
+      return checked(invoice, { source: 'ai_gemini', model });
     } catch (err) {
+      if (err.aborted || signal?.aborted) return abortedResult();
       const exactError = err.googleMessage
         ? `تعذر التحليل عبر Gemini API:\n${err.message}`
         : `تعذر التحليل عبر Gemini (${err.model || GEMINI_FALLBACK_MODELS[0]}): ${err.message}`;
@@ -967,12 +1071,10 @@ export async function extractInvoice({
         };
       }
       if (mode === 'auto' && rawText.trim()) {
-        return {
-          ok: true,
+        return checked(parseInvoiceTextLocally(rawText, defaultCurrency), {
           source: 'smart_text',
           fallbackNotice: `${exactError} — تم التحليل بالمحلل المحلي الذكي.`,
-          invoice: parseInvoiceTextLocally(rawText, defaultCurrency),
-        };
+        });
       }
     }
   }
@@ -982,9 +1084,8 @@ export async function extractInvoice({
     typeof window !== 'undefined' &&
     /^(localhost|127\.0\.0\.1|\:\:1)$/i.test(window.location.hostname);
   if ((mode === 'netlify' || (mode === 'auto' && !isLocalHost)) && navigator.onLine) {
+    const deadline = createDeadlineController(32000, signal);
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 32000);
       const res = await fetch('/.netlify/functions/audit-invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -998,19 +1099,19 @@ export async function extractInvoice({
           preferredModel,
           aiModelPreference: modelPreference,
         }),
-        signal: controller.signal,
+        signal: deadline.signal,
       });
-      clearTimeout(timeout);
+      deadline.cleanup();
 
       if (res.ok) {
         const data = await res.json();
-        return {
-          ok: true,
-          source: 'ai_gemini_netlify',
-          model: data.model,
-          invoice: normalizeExtracted(data.invoice, defaultCurrency),
-        };
-      }
+        const invoice = normalizeExtracted(data.invoice, defaultCurrency);
+        if (!allowEmpty && isEmptyExtraction(invoice) && mode === 'auto' && rawText.trim()) {
+          // fall through to the local text fallback below
+        } else {
+          return checked(invoice, { source: 'ai_gemini_netlify', model: data.model });
+        }
+      } else {
 
       const errData = await res.json().catch(() => ({}));
       const modelLabel = errData.model || GEMINI_FALLBACK_MODELS[0];
@@ -1027,7 +1128,10 @@ export async function extractInvoice({
           error: formattedErr,
         };
       }
+      }
     } catch (err) {
+      deadline.cleanup();
+      if (signal?.aborted) return abortedResult();
       if (mode === 'netlify') {
         return {
           ok: false,
@@ -1040,14 +1144,13 @@ export async function extractInvoice({
 
   // Graceful fallback for text input
   if (rawText.trim()) {
-    return {
-      ok: true,
+    if (signal?.aborted) return abortedResult();
+    return checked(parseInvoiceTextLocally(rawText, defaultCurrency), {
       source: 'smart_text',
       fallbackNotice: navigator.onLine
         ? 'تم التحليل بالمحلل المحلي الذكي لعدم توفر مفتاح Gemini API حالياً. يمكنك إضافة المفتاح في الإعدادات أو Netlify.'
         : 'أنت غير متصل بالإنترنت — تم التحليل محلياً بنجاح.',
-      invoice: parseInvoiceTextLocally(rawText, defaultCurrency),
-    };
+    });
   }
 
   return {
@@ -1063,7 +1166,7 @@ export async function extractInvoice({
  * Extracts multiple photographed strips of a long thermal receipt sequentially
  * and merges them into one invoice while removing duplicate overlap lines at boundaries.
  */
-export async function extractMultiPartInvoice({ parts, settings = {}, onProgress = () => {} }) {
+export async function extractMultiPartInvoice({ parts, settings = {}, onProgress = () => {}, signal = null }) {
   const validParts = (parts || []).filter((p) => p && p.base64);
   if (validParts.length === 0) {
     return { ok: false, error: 'لا توجد صور مرفقة للتحليل.' };
@@ -1084,6 +1187,8 @@ export async function extractMultiPartInvoice({ parts, settings = {}, onProgress
       partIndex: i + 1,
       totalParts: validParts.length,
       preferredModel,
+      signal,
+      allowEmpty: validParts.length > 1,
     });
 
     if (!res.ok) {
@@ -1108,6 +1213,10 @@ export async function extractMultiPartInvoice({ parts, settings = {}, onProgress
     extractedList,
     settings.defaultCurrency || 'YER'
   );
+
+  if (isEmptyExtraction(invoice)) {
+    return { ok: false, empty: true, source: finalSource, error: EMPTY_EXTRACTION_ERROR };
+  }
 
   return {
     ok: true,

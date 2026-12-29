@@ -36,6 +36,11 @@ let initialized = false;
 let allInvoicesLoaded = false;
 let totalInvoicesCount = 0;
 let loadingRemainingPromise = null;
+// Partial-archive state: set when loading the rest of the archive fails, so
+// the UI can warn (Arabic toast via 'pia:archive-load-failed') and retry
+// instead of silently pretending only the first page exists.
+let archiveLoadError = null;
+let archivePartial = false;
 const listeners = new Set();
 
 function salePriceKey(name, unit) {
@@ -52,12 +57,18 @@ function itemPackKey(name) {
 
 function openDatabase() {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
-    if (!('indexedDB' in window)) {
+  const promise = new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
       reject(new Error('IndexedDB غير مدعوم في هذا المتصفح'));
       return;
     }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    let req;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      reject(err);
+      return;
+    }
     req.onupgradeneeded = (event) => {
       const db = event.target.result;
       if (!db.objectStoreNames.contains('invoices')) {
@@ -85,10 +96,64 @@ function openDatabase() {
         db.createObjectStore('itemPacks', { keyPath: 'key' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // If another tab upgrades/closes the DB, drop the cached promise so
+      // the next operation reopens instead of hanging on a dead handle.
+      db.onversionchange = () => {
+        try { db.close(); } catch { /* ignore */ }
+        if (dbPromise === promise) dbPromise = null;
+      };
+      db.onclose = () => {
+        if (dbPromise === promise) dbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error || new Error('فشل فتح قاعدة البيانات المحلية'));
+    req.onblocked = () =>
+      reject(new Error('قاعدة البيانات محجوبة بواسطة تبويب آخر — أغلق التبويبات الأخرى وحاول مجدداً'));
+  });
+  dbPromise = promise;
+  // Reset on ANY rejection (error/blocked/abort) so a later call retries
+  // with a fresh open instead of reusing a permanently rejected promise.
+  promise.catch(() => {
+    if (dbPromise === promise) dbPromise = null;
   });
   return dbPromise;
+}
+
+export function generateInvoiceId() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `inv_${crypto.randomUUID()}`;
+    }
+  } catch { /* fall through */ }
+  return `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readFallbackInvoices() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('pia_fallback_invoices') || '[]');
+    return Array.isArray(parsed) ? parsed.filter((inv) => inv && inv.id) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeFallbackInvoices(list) {
+  try {
+    localStorage.setItem('pia_fallback_invoices', JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes one invoice from the localStorage fallback so it cannot resurrect. */
+function removeFromFallback(id) {
+  const list = readFallbackInvoices();
+  const next = list.filter((inv) => inv.id !== id);
+  if (next.length !== list.length) writeFallbackInvoices(next);
 }
 
 function txRequest(req) {
@@ -120,7 +185,11 @@ function readLatestInvoicesCursor(store, limit = ARCHIVE_PAGE_SIZE) {
       if (cursor.value?.id) results.push(cursor.value);
       cursor.continue();
     };
-    req.onerror = () => resolve(results);
+    req.onerror = () => {
+      archivePartial = true;
+      archiveLoadError = req.error || new Error('تعذر تحميل جزء من أرشيف الفواتير');
+      resolve(results);
+    };
   });
 }
 
@@ -145,7 +214,28 @@ export function getArchiveState() {
     totalCount: Math.max(totalInvoicesCount, invoiceCache.size),
     allLoaded: allInvoicesLoaded,
     hasMore: !allInvoicesLoaded && Math.max(totalInvoicesCount, invoiceCache.size) > invoiceCache.size,
+    partial: archivePartial,
+    loadError: archiveLoadError ? String(archiveLoadError.message || archiveLoadError) : null,
+    canRetry: archivePartial || !allInvoicesLoaded,
   };
+}
+
+function notifyArchiveLoadFailed(err) {
+  archivePartial = true;
+  archiveLoadError = err instanceof Error ? err : new Error(String(err || 'تعذر تحميل الأرشيف'));
+  console.warn('Partial archive load:', archiveLoadError);
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent('pia:archive-load-failed', {
+          detail: {
+            message:
+              'تعذر تحميل كامل أرشيف الفواتير — المعروض حالياً جزء منه فقط. أعد المحاولة من السجل.',
+          },
+        })
+      );
+    }
+  } catch { /* ignore */ }
 }
 
 /**
@@ -171,9 +261,15 @@ export async function loadAllInvoicesBackground() {
       }
       totalInvoicesCount = invoiceCache.size;
       allInvoicesLoaded = true;
+      archivePartial = false;
+      archiveLoadError = null;
       emit();
-    } catch {
-      allInvoicesLoaded = true;
+    } catch (err) {
+      // Do NOT mark as fully loaded: keep the partial flag so the UI can
+      // warn and retryArchiveLoad() can actually retry.
+      allInvoicesLoaded = false;
+      notifyArchiveLoadFailed(err);
+      emit();
     } finally {
       loadingRemainingPromise = null;
     }
@@ -181,6 +277,13 @@ export async function loadAllInvoicesBackground() {
   })();
 
   return loadingRemainingPromise;
+}
+
+/** Retries loading the full archive after a partial/failed load. */
+export async function retryArchiveLoad() {
+  archivePartial = false;
+  archiveLoadError = null;
+  return loadAllInvoicesBackground();
 }
 
 /**
@@ -315,6 +418,49 @@ export async function initDB({ initialInvoiceLimit = ARCHIVE_PAGE_SIZE } = {}) {
         settingsCache[row.key] = row.value;
       }
     }
+
+    // Merge the localStorage fallback: invoices that only exist there (e.g.
+    // saved while IndexedDB was unavailable) are imported into IndexedDB +
+    // cache instead of being ignored. Existence is checked in IndexedDB
+    // itself (the cache only holds the first page); a fallback copy wins
+    // only when it is strictly newer than the stored record.
+    try {
+      const fallbackInvoices = readFallbackInvoices();
+      const toImport = [];
+      for (const fb of fallbackInvoices) {
+        const cached = invoiceCache.get(fb.id);
+        if (cached) {
+          if (Number(fb.updatedAt || 0) > Number(cached.updatedAt || 0)) toImport.push(fb);
+          continue;
+        }
+        const txCheck = db.transaction('invoices', 'readonly');
+        const existing = await txRequest(txCheck.objectStore('invoices').get(fb.id));
+        if (!existing || Number(fb.updatedAt || 0) > Number(existing.updatedAt || 0)) {
+          toImport.push(fb);
+        }
+      }
+      if (toImport.length > 0) {
+        const txWrite = db.transaction('invoices', 'readwrite');
+        const store = txWrite.objectStore('invoices');
+        for (const inv of toImport) store.put(inv);
+        await new Promise((resolve, reject) => {
+          txWrite.oncomplete = resolve;
+          txWrite.onerror = () => reject(txWrite.error);
+          txWrite.onabort = () => reject(txWrite.error || new Error('تم إلغاء دمج النسخة الاحتياطية المحلية'));
+        });
+        let added = 0;
+        for (const inv of toImport) {
+          if (!invoiceCache.has(inv.id)) added += 1;
+          invoiceCache.set(inv.id, inv);
+        }
+        totalInvoicesCount = Math.max(totalInvoicesCount + added, invoiceCache.size);
+        allInvoicesLoaded = invoiceCache.size >= totalInvoicesCount;
+        console.info(`Imported ${toImport.length} invoice(s) from localStorage fallback into IndexedDB.`);
+      }
+    } catch (mergeErr) {
+      console.warn('Fallback invoice merge failed:', mergeErr);
+      notifyArchiveLoadFailed(mergeErr);
+    }
   } catch (err) {
     console.warn('IndexedDB unavailable, falling back to localStorage:', err);
     try {
@@ -339,9 +485,20 @@ export async function initDB({ initialInvoiceLimit = ARCHIVE_PAGE_SIZE } = {}) {
   initialized = true;
 }
 
-function persistFallback() {
+function persistFallback({ replaceInvoices = false } = {}) {
   try {
-    localStorage.setItem('pia_fallback_invoices', JSON.stringify(Array.from(invoiceCache.values())));
+    // Merge-upsert: the cache may hold only the first archive page, so
+    // replacing the fallback with the cache would silently drop older
+    // invoices. Deletions remove their id explicitly (removeFromFallback /
+    // clear-all), and full restore passes replaceInvoices.
+    const byId = new Map();
+    if (!replaceInvoices) {
+      for (const inv of readFallbackInvoices()) byId.set(inv.id, inv);
+    }
+    for (const inv of invoiceCache.values()) {
+      if (inv?.id) byId.set(inv.id, inv);
+    }
+    localStorage.setItem('pia_fallback_invoices', JSON.stringify(Array.from(byId.values())));
     localStorage.setItem('pia_fallback_sales', JSON.stringify(Array.from(salesCache.values())));
     localStorage.setItem(
       'pia_fallback_sale_prices',
@@ -356,8 +513,9 @@ function persistFallback() {
       JSON.stringify(Array.from(itemPacksCache.values()))
     );
     localStorage.setItem('pia_fallback_settings', JSON.stringify(settingsCache));
+    return true;
   } catch {
-    // quota full
+    return false; // quota full / storage unavailable
   }
 }
 
@@ -400,12 +558,25 @@ export function getInvoiceSync(id) {
   return invoiceCache.get(id) || null;
 }
 
+/**
+ * Saves one invoice. A missing/blank id is generated (never overwrites
+ * another invoice). On IndexedDB failure the record is kept in cache +
+ * localStorage fallback AND an Arabic error is thrown, so the UI can tell
+ * the user instead of pretending success; if even the fallback write fails,
+ * the cache change is rolled back before throwing.
+ */
 export async function saveInvoice(invoice) {
+  if (!invoice || typeof invoice !== 'object') {
+    throw new Error('تعذر حفظ الفاتورة: بيانات غير صالحة.');
+  }
   const now = Date.now();
-  const isNew = !invoiceCache.has(invoice.id);
+  const id = String(invoice.id || '').trim() || generateInvoiceId();
+  const previous = invoiceCache.get(id) || null;
+  const isNew = !previous;
   const record = {
     ...invoice,
-    createdAt: invoice.createdAt || now,
+    id,
+    createdAt: invoice.createdAt || previous?.createdAt || now,
     updatedAt: now,
   };
   invoiceCache.set(record.id, record);
@@ -417,9 +588,34 @@ export async function saveInvoice(invoice) {
     await new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية الحفظ'));
     });
-  } catch {
-    persistFallback();
+  } catch (err) {
+    const fallbackOk = persistFallback();
+    emit();
+    if (!fallbackOk) {
+      // Nothing durable anywhere: roll back so the UI does not show a
+      // phantom invoice that would vanish on restart.
+      if (previous) invoiceCache.set(id, previous);
+      else {
+        invoiceCache.delete(id);
+        if (isNew) totalInvoicesCount = Math.max(0, totalInvoicesCount - 1);
+      }
+      emit();
+      const failure = new Error(
+        'تعذر حفظ الفاتورة في قاعدة البيانات والتخزين الاحتياطي. لم تُحفظ الفاتورة — حرّر مساحة أو أعد المحاولة.'
+      );
+      failure.code = 'SAVE_FAILED';
+      failure.cause = err;
+      throw failure;
+    }
+    const failure = new Error(
+      'تعذر الحفظ في قاعدة البيانات الرئيسية، لكن حُفظت نسخة في التخزين الاحتياطي المحلي وستُدمج تلقائياً عند الإقلاع التالي.'
+    );
+    failure.code = 'SAVE_FALLBACK_ONLY';
+    failure.record = record;
+    failure.cause = err;
+    throw failure;
   }
   emit();
   return record;
@@ -427,11 +623,14 @@ export async function saveInvoice(invoice) {
 
 export async function saveInvoicesBulk(invoices) {
   const now = Date.now();
-  const records = invoices.map((inv) => ({
-    ...inv,
-    createdAt: inv.createdAt || now,
-    updatedAt: inv.updatedAt || now,
-  }));
+  const records = (invoices || [])
+    .filter((inv) => inv && typeof inv === 'object')
+    .map((inv) => ({
+      ...inv,
+      id: String(inv.id || '').trim() || generateInvoiceId(),
+      createdAt: inv.createdAt || now,
+      updatedAt: inv.updatedAt || now,
+    }));
   let added = 0;
   records.forEach((r) => {
     if (!invoiceCache.has(r.id)) added += 1;
@@ -446,9 +645,19 @@ export async function saveInvoicesBulk(invoices) {
     await new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية الحفظ'));
     });
-  } catch {
-    persistFallback();
+  } catch (err) {
+    const fallbackOk = persistFallback();
+    emit();
+    const failure = new Error(
+      fallbackOk
+        ? 'تعذر الحفظ في قاعدة البيانات الرئيسية، لكن حُفظت نسخة في التخزين الاحتياطي المحلي.'
+        : 'تعذر حفظ الفواتير في قاعدة البيانات والتخزين الاحتياطي.'
+    );
+    failure.code = fallbackOk ? 'SAVE_FALLBACK_ONLY' : 'SAVE_FAILED';
+    failure.cause = err;
+    throw failure;
   }
   emit();
   return records;
@@ -457,6 +666,7 @@ export async function saveInvoicesBulk(invoices) {
 export async function deleteInvoice(id) {
   const existed = invoiceCache.delete(id);
   if (existed) totalInvoicesCount = Math.max(0, totalInvoicesCount - 1);
+  let failure = null;
   try {
     const db = await openDatabase();
     const tx = db.transaction('invoices', 'readwrite');
@@ -464,17 +674,30 @@ export async function deleteInvoice(id) {
     await new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية الحذف'));
     });
-  } catch {
-    persistFallback();
+  } catch (err) {
+    failure = err;
   }
+  // Always remove from the fallback too, so a deleted invoice cannot
+  // resurrect on the next startup merge — even if IndexedDB failed.
+  removeFromFallback(id);
   emit();
+  if (failure) {
+    const err = new Error('تعذر حذف الفاتورة من قاعدة البيانات الرئيسية. أعد المحاولة.');
+    err.code = 'DELETE_FAILED';
+    err.cause = failure;
+    throw err;
+  }
 }
 
 export async function clearAllInvoices() {
   invoiceCache.clear();
   totalInvoicesCount = 0;
   allInvoicesLoaded = true;
+  archivePartial = false;
+  archiveLoadError = null;
+  let failure = null;
   try {
     const db = await openDatabase();
     const tx = db.transaction('invoices', 'readwrite');
@@ -482,11 +705,21 @@ export async function clearAllInvoices() {
     await new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية المسح'));
     });
-  } catch {
-    persistFallback();
+  } catch (err) {
+    failure = err;
   }
+  // Clear the fallback invoice list explicitly so cleared invoices cannot
+  // resurrect via the startup merge (other fallback stores are untouched).
+  writeFallbackInvoices([]);
   emit();
+  if (failure) {
+    const err = new Error('تعذر مسح الفواتير من قاعدة البيانات الرئيسية. أعد المحاولة.');
+    err.code = 'CLEAR_FAILED';
+    err.cause = failure;
+    throw err;
+  }
 }
 
 export function getSupplierNames() {
@@ -1034,14 +1267,14 @@ export async function replaceAllIndexedDBData(dump = {}) {
         tx.onabort = () => reject(tx.error || new Error('تم إلغاء عملية الاستعادة في IndexedDB'));
       });
     } else {
-      persistFallback();
+      persistFallback({ replaceInvoices: true });
     }
   } catch (err) {
     // Only use localStorage fallback when IndexedDB itself is unavailable; roll back on real tx abort/error!
     if (err?.message && err.message.includes('IndexedDB غير مدعوم')) {
-      persistFallback();
+      persistFallback({ replaceInvoices: true });
     } else if (typeof window === 'undefined' || !('indexedDB' in window)) {
-      persistFallback();
+      persistFallback({ replaceInvoices: true });
     } else {
       invoiceCache.clear();
       for (const [k, v] of prevInvoices) invoiceCache.set(k, v);
@@ -1060,6 +1293,7 @@ export async function replaceAllIndexedDBData(dump = {}) {
     }
   }
 
+  writeFallbackInvoices(safeDump.invoices);
   emit();
   return {
     invoices: safeDump.invoices.length,

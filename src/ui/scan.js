@@ -1,8 +1,9 @@
 // Scan & Live Audit View — Multi-Part Thermal Receipt Capture, AI Vision (404 fallback), Smart Text Paste,
 // Rapid-Entry UX (Floating Autocomplete + 1–50 Qty Grid + Custom Unit Popover + Enter/Next Chain + Free-Entry Mode), & Real-Time Price Alerts
 // Strictly isolated from «الكاشير السريع» — reads suggestions ONLY from purchase invoices & saves ONLY to purchase IndexedDB store.
-import { extractInvoice, extractMultiPartInvoice } from '../core/ai.js';
-import { auditInvoice, buildItemCatalog, findSimilarItem } from '../core/auditor.js';
+import { EMPTY_EXTRACTION_ERROR, extractInvoice, extractMultiPartInvoice, isEmptyExtraction } from '../core/ai.js';
+import { auditInvoice, buildItemCatalog, findSimilarItem, validateInvoiceForSave } from '../core/auditor.js';
+import { snapshotInvoice } from '../core/leaveGuard.js';
 import { icon } from '../core/icons.js';
 import {
   bindInvoiceSearch,
@@ -118,6 +119,9 @@ export function renderScanView({
   const itemCatalog = buildItemCatalog(existingInvoices, draft.id);
   let activeMode = mode;
   let aiBusy = false;
+  let aiAbortController = null;
+  let aiGeneration = 0; // token: stale AI results never overwrite a changed/cleared draft
+  let saving = false;
   let aiProgressText = '';
   let aiError = '';
   let aiNotice = '';
@@ -157,9 +161,11 @@ export function renderScanView({
 
     if (lr.unitPriceDiff > 0) {
       const pctLabel = Math.abs(lr.priceChangePct) > 0 ? `+${lr.priceChangePct}%` : '+<0.1%';
+      const sev = lr.priceSpikeSeverity || 'danger';
+      const pillCls = sev === 'danger' ? 'danger' : 'warn';
       return `
-        <div class="price-alert-pill danger">
-          ${icon('alertOctagon')}
+        <div class="price-alert-pill ${pillCls}">
+          ${icon(sev === 'danger' ? 'alertOctagon' : 'alertTriangle')}
           <div class="price-alert-grid">
             <span>السابق: <strong>${formatMoney(lr.lastPrice, cur)}</strong></span>
             <span>الجديد: <strong>${formatMoney(newPrice, cur)}</strong></span>
@@ -224,12 +230,12 @@ export function renderScanView({
           </div>
           <div class="recon-cell">
             <span>المسجل بالفاتورة</span>
-            <strong>${formatMoney(draft.statedTotal !== '' ? draft.statedTotal : audit.computedTotal, cur)}</strong>
+            <strong>${draft.statedTotal === '' || draft.statedTotal === null || draft.statedTotal === undefined ? '—' : formatMoney(draft.statedTotal, cur)}</strong>
           </div>
           <div class="recon-cell">
             <span>صافي الفرق</span>
-            <strong style="color:${Math.abs(audit.totalDiff) > (settings.roundingTolerance || 5) ? 'var(--danger)' : 'var(--ok)'};">
-              ${Math.abs(audit.totalDiff) > 0.01 ? formatMoney(audit.totalDiff, cur, { signed: true }) : '0'}
+            <strong style="color:${audit.totalDiff !== null && Math.abs(audit.totalDiff) > (settings.roundingTolerance || 5) ? 'var(--danger)' : 'var(--ok)'};">
+              ${audit.totalDiff === null ? '—' : Math.abs(audit.totalDiff) > 0.01 ? formatMoney(audit.totalDiff, cur, { signed: true }) : '0'}
             </strong>
           </div>
         </div>
@@ -525,7 +531,7 @@ export function renderScanView({
     const datalistOpts = suppliers.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('');
 
     return `
-      <div class="stack view-enter" id="scan-root">
+      <div class="stack view-enter" id="scan-root" ${aiBusy ? 'aria-busy="true"' : ''} style="position:relative;">
 
         <div class="row-between">
           <div class="row" style="gap:8px;min-width:0;align-items:flex-start;">
@@ -585,7 +591,7 @@ export function renderScanView({
             : ''
         }
 
-        ${aiBusy ? `<div class="ai-progress"><span class="spinner"></span><span>${escapeHtml(aiProgressText || 'جاري قراءة الفاتورة واستخراج الأرقام بدقة...')}</span></div>` : ''}
+        ${aiBusy ? `<div class="ai-progress"><span class="spinner"></span><span>${escapeHtml(aiProgressText || 'جاري قراءة الفاتورة واستخراج الأرقام بدقة...')}</span><button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-ai">إلغاء التحليل</button></div>` : ''}
         ${
           aiError
             ? `<div class="alert-item danger">${icon('alertOctagon')}<div style="min-width:0;flex:1;"><div class="alert-title">تفاصيل خطأ الاستخراج</div><div class="alert-desc" style="white-space:pre-wrap;unicode-bidi:plaintext;text-align:start;word-break:break-word;margin-top:4px;font-size:0.78rem;line-height:1.55;">${escapeHtml(aiError)}</div></div></div>`
@@ -710,7 +716,7 @@ export function renderScanView({
           </div>
           <div class="form-grid-2">
             <div class="field">
-              <label for="f-stated-total">الإجمالي المطبوع في الفاتورة *</label>
+              <label for="f-stated-total">الإجمالي المطبوع في الفاتورة (اختياري)</label>
               <input id="f-stated-total" type="text" inputmode="decimal" class="input num fw-bold" placeholder="${Math.round(audit.computedTotal)}" value="${escapeHtml(draft.statedTotal)}" ${NO_AUTOFILL_ATTRS} />
             </div>
             <div class="field" style="justify-content:flex-end;">
@@ -729,9 +735,10 @@ export function renderScanView({
         <!-- Live Audit Bar -->
         <div id="live-audit-slot">${renderScoreBarHtml(audit)}</div>
 
-        <button type="button" class="btn btn-primary btn-block" id="btn-save-invoice" style="min-height:50px;font-size:0.95rem;">
-          ${icon('checkCircle')} ${draft.isEditing ? 'حفظ التعديلات وتحديث التدقيق' : 'حفظ الفاتورة في السجل المحلي'}
+        <button type="button" class="btn btn-primary btn-block" id="btn-save-invoice" style="min-height:50px;font-size:0.95rem;" ${saving || aiBusy ? 'disabled' : ''}>
+          ${saving ? '<span class="spinner"></span> جاري الحفظ...' : `${icon('checkCircle')} ${draft.isEditing ? 'حفظ التعديلات وتحديث التدقيق' : 'حفظ الفاتورة في السجل المحلي'}`}
         </button>
+        ${aiBusy ? '<div class="ai-busy-overlay" aria-hidden="true"></div>' : ''}
       </div>
     `;
   }
@@ -754,7 +761,7 @@ export function renderScanView({
       slot.innerHTML = renderScoreBarHtml(audit);
       slot.querySelector('#btn-live-dispute')?.addEventListener('click', () => {
         openDisputeModal(
-          { ...draft, statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : audit.computedTotal, audit },
+          { ...draft, statedTotal: draft.statedTotal !== '' && draft.statedTotal !== null && draft.statedTotal !== undefined ? toNumber(draft.statedTotal, null) : null, audit },
           settings
         );
       });
@@ -811,13 +818,155 @@ export function renderScanView({
     draft.currency = extracted.currency || draft.currency;
     draft.discount = extracted.discount ?? draft.discount;
     draft.taxRate = extracted.taxRate ?? draft.taxRate;
-    draft.statedTax = extracted.statedTax !== '' && extracted.statedTax !== undefined ? extracted.statedTax : '';
-    draft.statedSubtotal = extracted.statedSubtotal !== '' && extracted.statedSubtotal !== undefined ? extracted.statedSubtotal : '';
-    draft.statedTotal = extracted.statedTotal !== '' && extracted.statedTotal !== undefined ? extracted.statedTotal : '';
+    draft.statedTax = extracted.statedTax !== '' && extracted.statedTax !== null && extracted.statedTax !== undefined ? extracted.statedTax : '';
+    draft.statedSubtotal = extracted.statedSubtotal !== '' && extracted.statedSubtotal !== null && extracted.statedSubtotal !== undefined ? extracted.statedSubtotal : '';
+    draft.statedTotal = extracted.statedTotal !== '' && extracted.statedTotal !== null && extracted.statedTotal !== undefined ? extracted.statedTotal : '';
     draft.aiSummary = extracted.aiSummary || '';
     draft.source = source;
     if (Array.isArray(extracted.items) && extracted.items.length > 0) {
       draft.items = extracted.items;
+    }
+  }
+
+
+  // ===== Phase 2: AI re-analysis guard, busy blocking, save validation =====
+
+  // Manual edits worth protecting before re-analysis replaces the draft.
+  // Attached images alone (first analysis) and a prefilled supplier do not
+  // count; typed items/totals/notes do.
+  function hasManualEdits() {
+    const hasText = (v) => String(v ?? '').trim() !== '';
+    if (hasText(draft.invoiceNumber) || hasText(draft.notes)) return true;
+    if (hasText(draft.statedTotal) || hasText(draft.statedSubtotal) || hasText(draft.statedTax)) return true;
+    if (toNumber(draft.discount, 0) !== 0) return true;
+    return (draft.items || []).some(
+      (it) =>
+        hasText(it?.name) ||
+        toNumber(it?.unitPrice, 0) !== 0 ||
+        hasText(it?.lineTotal) ||
+        toNumber(it?.discount, 0) !== 0
+    );
+  }
+
+  function confirmReanalysis() {
+    if (!hasManualEdits()) return true;
+    return window.confirm(
+      'لديك تعديلات يدوية على هذه المسودة. إعادة التحليل ستستبدل البنود والأرقام الحالية بنتيجة التحليل. متابعة؟'
+    );
+  }
+
+  // Blocks the whole form while AI is busy (overlay + disabled controls),
+  // leaving only the cancel button usable.
+  function applyBusyState(root) {
+    if (!aiBusy && !saving) return;
+    root.querySelectorAll('input, select, textarea, button').forEach((el) => {
+      if (el.id === 'btn-cancel-ai') return;
+      el.disabled = true;
+      el.setAttribute('aria-disabled', 'true');
+    });
+  }
+
+  async function runAiExtraction(root, extractFn, { progressText }) {
+    if (aiBusy || saving) return;
+    if (!confirmReanalysis()) return;
+    const generation = ++aiGeneration;
+    const draftIdAtStart = draft.id;
+    const snapshotAtStart = snapshotInvoice(draft);
+    aiAbortController = new AbortController();
+    const { signal } = aiAbortController;
+    aiBusy = true;
+    aiError = '';
+    aiNotice = '';
+    aiProgressText = progressText;
+    rerender(root.querySelector('#scan-root'));
+    // Capture AFTER the busy rerender: if the user navigates away meanwhile
+    // this element disconnects and the late result is discarded.
+    const scanRootAtStart = root.querySelector('#scan-root');
+
+    let res;
+    try {
+      res = await extractFn(signal);
+    } catch (err) {
+      res = { ok: false, aborted: signal.aborted, error: err?.message || 'تعذر التحليل.' };
+    }
+
+    const stale =
+      generation !== aiGeneration ||
+      draft.id !== draftIdAtStart ||
+      snapshotInvoice(draft) !== snapshotAtStart ||
+      (scanRootAtStart && !scanRootAtStart.isConnected);
+    aiBusy = false;
+    aiAbortController = null;
+    aiProgressText = '';
+
+    if (res?.aborted || signal.aborted) {
+      aiNotice = 'تم إلغاء التحليل. لم يتم تغيير المسودة.';
+      if (scanRootAtStart?.isConnected) rerender(scanRootAtStart);
+      return;
+    }
+    if (stale) {
+      // Draft was cleared/changed or the user navigated away meanwhile:
+      // never apply a late result over the current draft.
+      showToast('تم تجاهل نتيجة التحليل لأن المسودة تغيّرت أثناء التحليل', 'warn');
+      if (scanRootAtStart?.isConnected) rerender(scanRootAtStart);
+      return;
+    }
+    if (res?.ok && !isEmptyExtraction(res.invoice)) {
+      applyExtractedToDraft(res.invoice, res.source);
+      if (res.fallbackNotice) aiNotice = res.fallbackNotice;
+      else if (res.removedDuplicatesCount > 0) {
+        aiNotice = `تم دمج ${res.partsCount} أجزاء وحذف ${res.removedDuplicatesCount} بند مكرر تلقائياً عند حواف التقاء الصور${res.models?.length ? ` (النموذج: ${res.models.join(' / ')})` : ''}.`;
+      } else if (res.models?.length) {
+        aiNotice = `تم الاستخراج بنجاح عبر ${res.models.join(' / ')}.`;
+      }
+      showToast(
+        res.removedDuplicatesCount > 0
+          ? `تم الدمج وحذف ${res.removedDuplicatesCount} بند مكرر`
+          : `تم استخراج ${draft.items.length} بنود بنجاح`,
+        'ok'
+      );
+    } else {
+      // Empty extraction is a failure: draft is left exactly as it was.
+      aiError = res?.error || EMPTY_EXTRACTION_ERROR;
+      showToast('لم يتم التعرف على بنود — لم يتم تغيير المسودة الحالية', 'danger');
+    }
+    rerender(root.querySelector('#scan-root'));
+  }
+
+  const FIELD_SELECTORS = {
+    supplierName: '#f-supplier',
+    discount: '#f-discount',
+    taxRate: '#f-tax-rate',
+    statedTax: '#f-stated-tax',
+    statedTotal: '#f-stated-total',
+    items: '[data-field="name"][data-idx="0"]',
+  };
+
+  function highlightValidationErrors(root, errors) {
+    root.querySelectorAll('.input-invalid').forEach((el) => {
+      el.classList.remove('input-invalid');
+      el.removeAttribute('aria-invalid');
+    });
+    let firstEl = null;
+    for (const err of errors) {
+      let el = null;
+      if (err.field === 'itemName') el = root.querySelector(`[data-field="name"][data-idx="${err.index}"]`);
+      else if (err.field === 'itemQty') el = root.querySelector(`[data-field="qty"][data-idx="${err.index}"]`);
+      else if (err.field === 'itemPrice') el = root.querySelector(`[data-field="unitPrice"][data-idx="${err.index}"]`);
+      else if (err.field === 'itemLineTotal' || err.field === 'itemDiscount') {
+        el = root.querySelector(`[data-field="lineTotal"][data-idx="${err.index}"]`);
+      } else if (FIELD_SELECTORS[err.field]) {
+        el = root.querySelector(FIELD_SELECTORS[err.field]);
+      }
+      if (el) {
+        el.classList.add('input-invalid');
+        el.setAttribute('aria-invalid', 'true');
+        if (!firstEl) firstEl = el;
+      }
+    }
+    if (firstEl) {
+      try { firstEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch { /* ignore */ }
+      firstEl.focus({ preventScroll: true });
     }
   }
 
@@ -1241,6 +1390,12 @@ export function renderScanView({
   }
 
   function bind(root) {
+    applyBusyState(root);
+    root.querySelector('#btn-cancel-ai')?.addEventListener('click', () => {
+      // Aborting is enough: runAiExtraction discards any late result when
+      // the signal is aborted, even if a fetch ignores the abort.
+      aiAbortController?.abort();
+    });
     root.querySelectorAll('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeMode = btn.dataset.mode;
@@ -1341,52 +1496,33 @@ export function renderScanView({
       });
     });
 
-    // Run Multi-Part AI Vision extraction
-    root.querySelector('#btn-run-ai-image')?.addEventListener('click', async () => {
+    // Run Multi-Part AI Vision extraction (guarded: confirm re-analysis,
+    // form blocked while busy, cancel + generation token in runAiExtraction)
+    root.querySelector('#btn-run-ai-image')?.addEventListener('click', () => {
       if (!draft.imageParts.length) return;
-      aiBusy = true;
-      aiError = '';
-      aiNotice = '';
-      aiProgressText =
-        draft.imageParts.length > 1
-          ? `جاري تحليل الجزء 1 من ${draft.imageParts.length}...`
-          : 'جاري التحليل عبر Gemini API...';
-      rerender(root.querySelector('#scan-root'));
-
-      const res = await extractMultiPartInvoice({
-        parts: draft.imageParts,
-        settings,
-        onProgress({ current, total }) {
-          aiProgressText =
-            total > 1
-              ? `جاري تحليل الجزء ${current} من ${total}...`
-              : 'جاري التحليل عبر Gemini API...';
-          const p = root.querySelector('.ai-progress span:last-child');
-          if (p) p.textContent = aiProgressText;
-        },
-      });
-
-      aiBusy = false;
-      aiProgressText = '';
-
-      if (res.ok) {
-        applyExtractedToDraft(res.invoice, res.source);
-        const modelInfo = res.models?.length ? ` (النموذج: ${res.models.join(' / ')})` : '';
-        if (res.removedDuplicatesCount > 0) {
-          aiNotice = `تم دمج ${res.partsCount} أجزاء وحذف ${res.removedDuplicatesCount} بند مكرر تلقائياً عند حواف التقاء الصور${modelInfo}.`;
-        } else if (res.models?.length) {
-          aiNotice = `تم الاستخراج بنجاح عبر ${res.models.join(' / ')}.`;
+      runAiExtraction(
+        root,
+        (signal) =>
+          extractMultiPartInvoice({
+            parts: draft.imageParts,
+            settings,
+            signal,
+            onProgress({ current, total }) {
+              aiProgressText =
+                total > 1
+                  ? `جاري تحليل الجزء ${current} من ${total}...`
+                  : 'جاري التحليل عبر Gemini API...';
+              const p = root.querySelector('.ai-progress span:nth-child(2)');
+              if (p) p.textContent = aiProgressText;
+            },
+          }),
+        {
+          progressText:
+            draft.imageParts.length > 1
+              ? `جاري تحليل الجزء 1 من ${draft.imageParts.length}...`
+              : 'جاري التحليل عبر Gemini API...',
         }
-        showToast(
-          res.removedDuplicatesCount > 0
-            ? `تم الدمج وحذف ${res.removedDuplicatesCount} بند مكرر`
-            : `تم استخراج ${draft.items.length} بنود بنجاح`,
-          'ok'
-        );
-      } else {
-        aiError = res.error;
-      }
-      rerender(root.querySelector('#scan-root'));
+      );
     });
 
     // Smart text extraction
@@ -1398,34 +1534,23 @@ export function renderScanView({
       rawText = SAMPLE_TEXT;
       if (textEl) textEl.value = SAMPLE_TEXT;
     });
-    root.querySelector('#btn-run-text')?.addEventListener('click', async () => {
+    root.querySelector('#btn-run-text')?.addEventListener('click', () => {
       const txt = (textEl?.value || rawText).trim();
       if (!txt) {
         showToast('الصق نص الفاتورة أولاً', 'warn');
         return;
       }
       rawText = txt;
-      aiBusy = true;
-      aiError = '';
-      aiNotice = '';
-      aiProgressText = 'جاري تحليل النص واستخراج البنود...';
-      rerender(root.querySelector('#scan-root'));
-      const res = await extractInvoice({ rawText: txt, settings });
-      aiBusy = false;
-      aiProgressText = '';
-      if (res.ok) {
-        applyExtractedToDraft(res.invoice, res.source);
-        if (res.fallbackNotice) aiNotice = res.fallbackNotice;
-        showToast(`تم استخراج ${draft.items.length} بنود`, 'ok');
-      } else {
-        aiError = res.error;
-      }
-      rerender(root.querySelector('#scan-root'));
+      runAiExtraction(root, (signal) => extractInvoice({ rawText: txt, settings, signal }), {
+        progressText: 'جاري تحليل النص واستخراج البنود...',
+      });
     });
 
     // Header field bindings
     const bindInput = (id, key) => {
       root.querySelector(`#${id}`)?.addEventListener('input', (e) => {
+        e.target.classList.remove('input-invalid');
+        e.target.removeAttribute('aria-invalid');
         draft[key] = e.target.value;
         refreshLiveAuditOnly(root);
       });
@@ -1487,6 +1612,8 @@ export function renderScanView({
       if (!row || !field) return;
       const idx = Number(row.dataset.lineIdx);
       if (!draft.items[idx]) return;
+      e.target.classList?.remove('input-invalid');
+      e.target.removeAttribute?.('aria-invalid');
       draft.items[idx][field] = e.target.value;
 
       if (field === 'name' && !draft.freeEntryMode) {
@@ -1679,13 +1806,14 @@ export function renderScanView({
     root.querySelector('#btn-live-dispute')?.addEventListener('click', () => {
       const audit = getAudit();
       openDisputeModal(
-        { ...draft, statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : audit.computedTotal, audit },
+        { ...draft, statedTotal: draft.statedTotal !== '' && draft.statedTotal !== null && draft.statedTotal !== undefined ? toNumber(draft.statedTotal, null) : null, audit },
         settings
       );
     });
 
     // Save invoice (strictly to purchase invoices IndexedDB store!)
-    root.querySelector('#btn-save-invoice')?.addEventListener('click', () => {
+    root.querySelector('#btn-save-invoice')?.addEventListener('click', async () => {
+      if (saving || aiBusy) return; // in-flight guard: no double-save
       closeAllAc(root);
       closeFloatingPopover(root);
 
@@ -1695,34 +1823,53 @@ export function renderScanView({
           qty: toNumber(it.qty, 0),
           unit: String(it.unit || 'وحدة').trim() || 'وحدة',
           unitPrice: toNumber(it.unitPrice, 0),
-          discount: Math.max(0, toNumber(it.discount, 0)),
+          discount: toNumber(it.discount, 0),
           lineTotal:
             it.lineTotal !== '' && it.lineTotal !== null && it.lineTotal !== undefined
-              ? toNumber(it.lineTotal)
+              ? toNumber(it.lineTotal, null)
               : '',
         }))
-        .filter((it) => it.name || it.unitPrice > 0);
+        .filter(
+          (it) =>
+            it.name || it.unitPrice > 0 || it.lineTotal !== '' || it.discount !== 0
+        );
 
-      if (!draft.supplierName.trim()) {
-        showToast('يرجى إدخال اسم المورد', 'warn');
-        root.querySelector('#f-supplier')?.focus();
+      // Validate the RAW draft (so negative/non-numeric typed values are
+      // caught, not silently clamped) with Arabic messages + highlighting.
+      const errors = validateInvoiceForSave({
+        supplierName: draft.supplierName,
+        items: draft.items,
+        discount: draft.discount,
+        taxRate: draft.taxRate,
+        taxInclusive: draft.taxInclusive,
+        statedSubtotal: draft.statedSubtotal,
+        statedTax: draft.statedTax,
+        statedTotal: draft.statedTotal,
+      });
+      if (errors.length > 0) {
+        highlightValidationErrors(root, errors);
+        showToast(errors[0].message, 'warn', 3600);
         return;
       }
 
+      // Empty stated values stay null (unknown) — never fabricated from the
+      // computed total, and null from an edited invoice is preserved.
+      const optionalAmount = (v) =>
+        v === '' || v === null || v === undefined ? null : toNumber(v, null);
       const preRecord = {
         id: draft.id,
         createdAt: draft.createdAt || undefined,
         supplierName: draft.supplierName.trim(),
-        invoiceNumber: draft.invoiceNumber.trim(),
+        invoiceNumber: String(draft.invoiceNumber || '').trim(),
         date: draft.date || todayISO(),
         currency: draft.currency || settings.defaultCurrency || 'YER',
         discount: Math.max(0, toNumber(draft.discount, 0)),
-        taxRate: Math.max(0, toNumber(draft.taxRate, 0)),
+        taxRate: Math.min(100, Math.max(0, toNumber(draft.taxRate, 0))),
         taxInclusive: Boolean(draft.taxInclusive),
-        statedSubtotal: draft.statedSubtotal !== '' ? toNumber(draft.statedSubtotal) : null,
-        statedTax: draft.statedTax !== '' ? toNumber(draft.statedTax) : null,
-        statedTotal: draft.statedTotal !== '' ? toNumber(draft.statedTotal) : undefined,
-        notes: draft.notes.trim(),
+        statedSubtotal: optionalAmount(draft.statedSubtotal),
+        statedTax: optionalAmount(draft.statedTax),
+        statedTotal: optionalAmount(draft.statedTotal),
+        notes: String(draft.notes || '').trim(),
         source: draft.source || 'manual',
         imageUrl: draft.imageParts[0]?.dataUrl || draft.imageUrl || '',
         imageBytes: draft.imageParts.reduce((s, p) => s + (p.bytes || 0), 0) || draft.imageBytes || 0,
@@ -1732,12 +1879,22 @@ export function renderScanView({
       };
 
       const audit = auditInvoice(preRecord, existingInvoices, settings);
-      const finalRecord = {
-        ...preRecord,
-        statedTotal: preRecord.statedTotal !== undefined ? preRecord.statedTotal : audit.computedTotal,
-        audit,
-      };
-      onSave?.(finalRecord);
+      const finalRecord = { ...preRecord, audit };
+
+      saving = true;
+      rerender(root.querySelector('#scan-root'));
+      const scanRootEl = root.querySelector('#scan-root');
+      try {
+        await onSave?.(finalRecord);
+      } catch (err) {
+        // Draft is untouched; tell the user in Arabic and let them retry.
+        showToast(err?.message || 'تعذر حفظ الفاتورة. أعد المحاولة.', 'danger', 4600);
+      } finally {
+        saving = false;
+        // Only rerender if this scan view is still on screen (on success
+        // main.js navigates away and this element is disconnected).
+        if (scanRootEl?.isConnected) rerender(scanRootEl);
+      }
     });
 
     return () => {

@@ -436,8 +436,12 @@ async function triggerAlertsModal(filter = 'all') {
     initialFilter: filter,
     onOpenInvoice: openInvoiceById,
     async onResolveInvoice(id) {
-      await markInvoiceAlertsResolved(id, true);
-      showToast('تمت معالجة التنبيه وإزالته من الجرس', 'ok');
+      try {
+        await markInvoiceAlertsResolved(id, true);
+        showToast('تمت معالجة التنبيه وإزالته من الجرس', 'ok');
+      } catch (err) {
+        showToast(err?.message || 'تعذر حفظ تسوية التنبيه', 'danger', 4200);
+      }
       render();
     },
   });
@@ -522,9 +526,13 @@ function openInvoiceById(id) {
       return true;
     },
     async onDelete(targetId) {
-      await deleteInvoice(targetId);
+      try {
+        await deleteInvoice(targetId);
+        showToast('تم حذف الفاتورة من السجل المحلي', 'ok');
+      } catch (err) {
+        showToast(err?.message || 'تعذر حذف الفاتورة', 'danger', 4200);
+      }
       storageStats = await getStorageStats();
-      showToast('تم حذف الفاتورة من السجل المحلي', 'ok');
       render();
     },
   });
@@ -890,13 +898,21 @@ function render() {
           },
           onOpenInvoice: openInvoiceById,
           async onResolveSupplier(key, name) {
-            await markSupplierAlertsResolved(key, normalizeArabic, true);
-            showToast(`تمت تسوية جميع تنبيهات "${name}" وإزالتها من الجرس`, 'ok');
+            try {
+              await markSupplierAlertsResolved(key, normalizeArabic, true);
+              showToast(`تمت تسوية جميع تنبيهات "${name}" وإزالتها من الجرس`, 'ok');
+            } catch (err) {
+              showToast(err?.message || 'تعذر حفظ تسوية التنبيهات', 'danger', 4200);
+            }
             render();
           },
           async onReopenSupplier(key, name) {
-            await markSupplierAlertsResolved(key, normalizeArabic, false);
-            showToast(`تمت إعادة فتح تنبيهات "${name}"`, 'warn');
+            try {
+              await markSupplierAlertsResolved(key, normalizeArabic, false);
+              showToast(`تمت إعادة فتح تنبيهات "${name}"`, 'warn');
+            } catch (err) {
+              showToast(err?.message || 'تعذر حفظ إعادة فتح التنبيهات', 'danger', 4200);
+            }
             render();
           },
           async onAddInvoiceForSupplier(name) {
@@ -985,7 +1001,11 @@ function render() {
               inv.audit = auditInvoice(inv, [...existing, ...audited], settings);
               audited.push(inv);
             }
-            await saveInvoicesBulk(audited);
+            try {
+              await saveInvoicesBulk(audited);
+            } catch (err) {
+              showToast(err?.message || 'تعذر استيراد الفواتير', 'danger', 4600);
+            }
             storageStats = await getStorageStats();
             render();
           },
@@ -1035,15 +1055,23 @@ function render() {
             async onLoadDemo() {
               const { buildSeedInvoices } = await loadSeedMod();
               const demo = buildSeedInvoices(settings);
-              await saveInvoicesBulk(demo);
+              try {
+                await saveInvoicesBulk(demo);
+                showToast('تم تحميل 5 فواتير تجريبية متنوعة', 'ok');
+                navigate('home');
+              } catch (err) {
+                showToast(err?.message || 'تعذر تحميل الفواتير التجريبية', 'danger', 4200);
+              }
               storageStats = await getStorageStats();
-              showToast('تم تحميل 5 فواتير تجريبية متنوعة', 'ok');
-              navigate('home');
             },
             async onClearAll() {
-              await clearAllInvoices();
+              try {
+                await clearAllInvoices();
+                showToast('تم مسح جميع الفواتير بنجاح', 'ok');
+              } catch (err) {
+                showToast(err?.message || 'تعذر مسح الفواتير', 'danger', 4200);
+              }
               storageStats = await getStorageStats();
-              showToast('تم مسح جميع الفواتير بنجاح', 'ok');
               render();
             },
           });
@@ -1081,6 +1109,10 @@ async function bootstrap() {
   // Confirm active OTA bundle booted cleanly immediately (prevents @capgo/capacitor-updater rollback)
   notifyNativeAppReady();
 
+  window.addEventListener('pia:archive-load-failed', (e) => {
+    showToast(e.detail?.message || 'تعذر تحميل كامل أرشيف الفواتير', 'danger', 5200);
+  });
+
   // Fast initial DB read: settings + sales + salePrices + customItems + latest 30 invoices ONLY
   await initDB({ initialInvoiceLimit: ARCHIVE_PAGE_SIZE });
   const settings = getSettings();
@@ -1113,7 +1145,11 @@ async function bootstrap() {
   if (!settings.seeded && getInvoicesSync().length === 0) {
     const { buildSeedInvoices } = await loadSeedMod();
     const seeded = buildSeedInvoices(settings);
-    await saveInvoicesBulk(seeded);
+    try {
+      await saveInvoicesBulk(seeded);
+    } catch (err) {
+      console.warn('Seed save failed:', err);
+    }
     await updateSettings({ seeded: true });
   }
 
