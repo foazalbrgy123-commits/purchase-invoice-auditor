@@ -8,7 +8,11 @@ import {
   computeSha256Hex,
   formatLastDriveBackupDisplay,
   getAutoSafetyFilename,
+  BACKUP_DIR,
+  BACKUP_SAVED_MESSAGE,
   getBackupFilename,
+  getExcelReportFilename,
+  LEGACY_BACKUP_DIR,
   selectAutoSafetyFilesToPrune,
   validateAndParseBackup,
 } from '../src/core/backupService.js';
@@ -22,18 +26,38 @@ const invoice = (id, total = 100) => ({
   items: [{ name: 'صنف', qty: 1, unit: 'حبة', unitPrice: total, lineTotal: total }],
 });
 
-test('backup filenames include seconds so same-minute backups cannot collide', () => {
-  const a = getBackupFilename(new Date(2026, 11, 29, 3, 15, 5));
-  const b = getBackupFilename(new Date(2026, 11, 29, 3, 15, 6));
-  assert.equal(a, 'Taawon_Backup_2026-12-29_03-15-05.json');
-  assert.notEqual(a, b);
-  assert.match(
-    getAutoSafetyFilename(new Date(2026, 11, 29, 3, 15, 5)),
-    /^Taawon_AutoSafety_2026-12-29_03-15-05\.json$/
+test('backup folder and filenames are Arabic and filesystem-safe', () => {
+  assert.equal(BACKUP_DIR, 'نسخة مدقق المشتريات والكاشير');
+  assert.equal(LEGACY_BACKUP_DIR, 'Taawon_Backups');
+  assert.equal(
+    BACKUP_SAVED_MESSAGE,
+    'تم الحفظ بنجاح في: ملفاتي ← المستندات ← نسخة مدقق المشتريات والكاشير'
   );
+  const when = new Date(2026, 11, 29, 3, 15, 5);
+  assert.equal(
+    getBackupFilename(when),
+    'نسخة_مدقق_المشتريات_والكاشير_2026-12-29_03-15.json'
+  );
+  assert.equal(
+    getAutoSafetyFilename(when),
+    'نسخة_امان_مدقق_المشتريات_والكاشير_2026-12-29_03-15.json'
+  );
+  assert.equal(
+    getExcelReportFilename(when),
+    'تقرير_مدقق_المشتريات_والكاشير_2026-12-29.xlsx'
+  );
+  for (const name of [getBackupFilename(when), getAutoSafetyFilename(when), getExcelReportFilename(when)]) {
+    assert.doesNotMatch(name, /[:/\\]/);
+    // Round-trips as UTF-8 for Capacitor Filesystem/Share and downloads.
+    assert.equal(Buffer.from(name, 'utf8').toString('utf8'), name);
+  }
 });
 
 test('saved files are classified by kind', () => {
+  assert.equal(classifySavedBackupFile('نسخة_مدقق_المشتريات_والكاشير_2026-12-29_03-15.json').kind, 'manual');
+  assert.equal(classifySavedBackupFile('نسخة_امان_مدقق_المشتريات_والكاشير_2026-12-29_03-15.json').kind, 'safety');
+  assert.equal(classifySavedBackupFile('تقرير_مدقق_المشتريات_والكاشير_2026-12-29.xlsx').kind, 'excel');
+  // Legacy English names from older versions still classify correctly.
   assert.equal(classifySavedBackupFile('Taawon_Backup_2026-12-29_03-15-05.json').kind, 'manual');
   assert.equal(classifySavedBackupFile('Taawon_AutoSafety_2026-12-29_03-15-05.json').kind, 'safety');
   assert.equal(classifySavedBackupFile('Taawon_Report_2026-12-29_03-15-05.xlsx').kind, 'excel');
@@ -42,10 +66,10 @@ test('saved files are classified by kind', () => {
 
 test('retention selector only prunes safety snapshots beyond the newest kept', () => {
   const files = [
-    { name: 'Taawon_Backup_new.json' },
-    { name: 'Taawon_AutoSafety_7.json' },
-    { name: 'Taawon_AutoSafety_6.json' },
-    { name: 'Taawon_Report_x.xlsx' },
+    { name: 'نسخة_مدقق_المشتريات_والكاشير_new.json' },
+    { name: 'نسخة_امان_مدقق_المشتريات_والكاشير_7.json' },
+    { name: 'نسخة_امان_مدقق_المشتريات_والكاشير_6.json' },
+    { name: 'تقرير_مدقق_المشتريات_والكاشير_x.xlsx' },
     { name: 'Taawon_AutoSafety_5.json' },
     { name: 'Taawon_AutoSafety_4.json' },
   ];
@@ -188,11 +212,11 @@ test('rows without identity and duplicates are normalized before preview counts'
 
 test('Google Drive backup summary and last-upload display', () => {
   const { title, text } = buildDriveBackupSummary({
-    filename: 'Taawon_Backup_2026-12-29_10-00-00.json',
+    filename: 'نسخة_مدقق_المشتريات_والكاشير_2026-12-29_10-00.json',
     meta: { counts: { purchaseInvoices: 3, sales: 5, debts: 2 } },
   });
   assert.match(title, /تموينات التعاون/);
-  assert.match(text, /Taawon_Backup_2026-12-29_10-00-00\.json/);
+  assert.match(text, /نسخة_مدقق_المشتريات_والكاشير_2026-12-29_10-00\.json/);
   assert.match(text, /Save to Drive/);
 
   assert.equal(formatLastDriveBackupDisplay(''), 'لم يتم الرفع بعد');

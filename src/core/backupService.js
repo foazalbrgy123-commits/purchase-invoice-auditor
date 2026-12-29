@@ -6,7 +6,13 @@ import { buildItemCatalog } from './auditor.js';
 import { exportAllIndexedDBData, replaceAllIndexedDBData } from './db.js';
 import { downloadFile, normalizeArabic, normalizeUnit, roundMoney, toNumber } from './utils.js';
 
-export const BACKUP_DIR = 'Taawon_Backups';
+// Arabic, user-facing backup folder inside Documents, easy to find in
+// Samsung "My Files" (ملفاتي). The legacy English folder is still read so
+// backups saved by older versions never disappear from the list.
+export const BACKUP_DIR = 'نسخة مدقق المشتريات والكاشير';
+export const LEGACY_BACKUP_DIR = 'Taawon_Backups';
+export const BACKUP_DISPLAY_PATH = `ملفاتي ← المستندات ← ${BACKUP_DIR}`;
+export const BACKUP_SAVED_MESSAGE = `تم الحفظ بنجاح في: ${BACKUP_DISPLAY_PATH}`;
 export const BACKUP_APP_NAME = 'تموينات التعاون';
 export const BACKUP_APP_ID = 'altaawon-invoice-auditor';
 export const BACKUP_SCHEMA_VERSION = 2;
@@ -21,9 +27,9 @@ const SECRET_KEY_PATTERN = /(api[_-]?key|secret|access[_-]?token|geminiApiKey)/i
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.0.1';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.0.2';
   } catch {
-    return '2.0.1';
+    return '2.0.2';
   }
 }
 
@@ -34,25 +40,25 @@ function pad2(n) {
 export function formatLocalStamp(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date);
   const datePart = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-  // Seconds are included so two backups created within the same minute
-  // never collide on (and silently overwrite) the same filename.
-  const timePart = `${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
+  // HH-mm (no ':' or '/') keeps Arabic filenames safe on Android filesystems,
+  // Capacitor Filesystem/Share and browser downloads alike (UTF-8).
+  const timePart = `${pad2(d.getHours())}-${pad2(d.getMinutes())}`;
   return { datePart, timePart };
 }
 
 export function getBackupFilename(date = new Date()) {
   const { datePart, timePart } = formatLocalStamp(date);
-  return `Taawon_Backup_${datePart}_${timePart}.json`;
+  return `نسخة_مدقق_المشتريات_والكاشير_${datePart}_${timePart}.json`;
 }
 
 export function getAutoSafetyFilename(date = new Date()) {
   const { datePart, timePart } = formatLocalStamp(date);
-  return `Taawon_AutoSafety_${datePart}_${timePart}.json`;
+  return `نسخة_امان_مدقق_المشتريات_والكاشير_${datePart}_${timePart}.json`;
 }
 
 export function getExcelReportFilename(date = new Date()) {
-  const { datePart, timePart } = formatLocalStamp(date);
-  return `Taawon_Report_${datePart}_${timePart}.xlsx`;
+  const { datePart } = formatLocalStamp(date);
+  return `تقرير_مدقق_المشتريات_والكاشير_${datePart}.xlsx`;
 }
 
 // Saved files are grouped in the UI by kind so manual backups, automatic
@@ -66,8 +72,9 @@ export const BACKUP_FILE_KINDS = {
 
 export function classifySavedBackupFile(filename) {
   const name = String(filename || '');
-  if (/^Taawon_AutoSafety_.*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.safety };
-  if (/^Taawon_Backup_.*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.manual };
+  // Arabic names (current) and legacy Taawon_* names (older versions).
+  if (/^(نسخة_امان_|Taawon_AutoSafety_).*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.safety };
+  if (/^(نسخة_مدقق_|Taawon_Backup_).*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.manual };
   if (/\.xlsx$/i.test(name)) return { ...BACKUP_FILE_KINDS.excel };
   if (/\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.manual };
   return { ...BACKUP_FILE_KINDS.other };
@@ -610,7 +617,8 @@ export async function saveFileToStorageOrDownload({
         ok: true,
         mode: 'native',
         filename,
-        path: `Documents/${relPath}`,
+        path: `المستندات/${relPath}`,
+        displayPath: BACKUP_DISPLAY_PATH,
         uri,
         bytes: byteSize,
       };
@@ -652,19 +660,26 @@ export async function createAndSaveBackup({ includeApiKey = getIncludeApiKeyPref
   };
 }
 
-export async function listSavedBackups() {
-  const fsMod = await loadFilesystemPlugin();
-  if (!fsMod?.Filesystem || !fsMod?.Directory) {
-    return { available: false, dirPath: `Documents/${BACKUP_DIR}`, files: [] };
+function resolveBackupDir(dir) {
+  return dir === LEGACY_BACKUP_DIR ? LEGACY_BACKUP_DIR : BACKUP_DIR;
+}
+
+function assertSafeBackupFilename(filename) {
+  const name = String(filename || '');
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+    throw new Error('اسم ملف النسخة غير صالح.');
   }
+  return name;
+}
+
+async function readBackupDirEntries(fsMod, dir) {
   try {
-    await ensureNativeBackupDir(fsMod);
     const res = await fsMod.Filesystem.readdir({
-      path: BACKUP_DIR,
+      path: dir,
       directory: fsMod.Directory.Documents,
     });
     const rawFiles = Array.isArray(res?.files) ? res.files : [];
-    const files = rawFiles
+    return rawFiles
       .map((entry) => {
         if (typeof entry === 'string') {
           return { name: entry, size: 0, mtime: 0, type: 'file' };
@@ -680,26 +695,45 @@ export async function listSavedBackups() {
       .filter((f) => f.name && /\.(json|xlsx)$/i.test(f.name))
       .map((f) => {
         const { kind, label } = classifySavedBackupFile(f.name);
-        return { ...f, kind, kindLabel: label };
-      })
-      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || b.name.localeCompare(a.name));
-
-    return {
-      available: true,
-      dirPath: `Documents/${BACKUP_DIR}`,
-      files,
-    };
+        const legacyDir = dir === LEGACY_BACKUP_DIR;
+        return {
+          ...f,
+          kind,
+          kindLabel: label,
+          dir,
+          legacyDir,
+          dirLabel: legacyDir ? 'المجلد القديم' : 'المستندات',
+        };
+      });
   } catch {
-    return { available: true, dirPath: `Documents/${BACKUP_DIR}`, files: [] };
+    // A missing legacy folder (or unreadable one) must not hide new backups.
+    return [];
   }
 }
 
-export async function readSavedBackupJson(filename) {
+export async function listSavedBackups() {
+  const fsMod = await loadFilesystemPlugin();
+  const dirPath = `المستندات/${BACKUP_DIR}`;
+  if (!fsMod?.Filesystem || !fsMod?.Directory) {
+    return { available: false, dirPath, files: [] };
+  }
+  await ensureNativeBackupDir(fsMod);
+  const [currentFiles, legacyFiles] = await Promise.all([
+    readBackupDirEntries(fsMod, BACKUP_DIR),
+    readBackupDirEntries(fsMod, LEGACY_BACKUP_DIR),
+  ]);
+  const files = [...currentFiles, ...legacyFiles].sort(
+    (a, b) => (b.mtime || 0) - (a.mtime || 0) || b.name.localeCompare(a.name)
+  );
+  return { available: true, dirPath, files };
+}
+
+export async function readSavedBackupJson(filename, dir = BACKUP_DIR) {
   const fsMod = await loadFilesystemPlugin();
   if (!fsMod?.Filesystem || !fsMod?.Directory) {
     throw new Error('الوصول للمجلد الداخلي متاح على تطبيق أندرويد فقط.');
   }
-  const relPath = `${BACKUP_DIR}/${filename}`;
+  const relPath = `${resolveBackupDir(dir)}/${assertSafeBackupFilename(filename)}`;
   const res = await fsMod.Filesystem.readFile({
     path: relPath,
     directory: fsMod.Directory.Documents,
@@ -708,13 +742,13 @@ export async function readSavedBackupJson(filename) {
   return String(res?.data || '');
 }
 
-export async function deleteSavedBackupFile(filename) {
+export async function deleteSavedBackupFile(filename, dir = BACKUP_DIR) {
   const fsMod = await loadFilesystemPlugin();
   if (!fsMod?.Filesystem || !fsMod?.Directory) {
     throw new Error('حذف الملفات المحلية متاح على تطبيق أندرويد فقط.');
   }
   await fsMod.Filesystem.deleteFile({
-    path: `${BACKUP_DIR}/${filename}`,
+    path: `${resolveBackupDir(dir)}/${assertSafeBackupFilename(filename)}`,
     directory: fsMod.Directory.Documents,
   });
   return { ok: true };
@@ -732,7 +766,7 @@ export async function pruneAutoSafetyBackups({ keep = AUTO_SAFETY_KEEP_COUNT } =
   const deleted = [];
   for (const file of toDelete) {
     try {
-      await deleteSavedBackupFile(file.name);
+      await deleteSavedBackupFile(file.name, file.dir);
       deleted.push(file.name);
     } catch {
       // A single undeletable snapshot must not block the rest.
@@ -742,13 +776,13 @@ export async function pruneAutoSafetyBackups({ keep = AUTO_SAFETY_KEEP_COUNT } =
   return { ok: true, available: true, deleted, kept: safetyCount - deleted.length };
 }
 
-export async function shareSavedBackupFile(filename) {
+export async function shareSavedBackupFile(filename, dir = BACKUP_DIR) {
   const fsMod = await loadFilesystemPlugin();
   const shareMod = await loadSharePlugin();
   if (!fsMod?.Filesystem || !fsMod?.Directory || !shareMod?.Share) {
     return { ok: false, error: 'مشاركة الملفات المباشرة متاحة داخل تطبيق أندرويد.' };
   }
-  const relPath = `${BACKUP_DIR}/${filename}`;
+  const relPath = `${resolveBackupDir(dir)}/${assertSafeBackupFilename(filename)}`;
   const uriRes = await fsMod.Filesystem.getUri({
     path: relPath,
     directory: fsMod.Directory.Documents,
@@ -948,7 +982,7 @@ export function buildDriveBackupSummary({ meta, filename }) {
 
 /**
  * Generates the requested backup file, saves it locally (Documents/
- * Taawon_Backups on Android, Downloads on web), then opens the native
+ * the Arabic backup folder on Android, Downloads on web), then opens the native
  * share sheet with the file attached so the user can choose
  * "Save to Drive". Returns mode: 'native-share' | 'web-share' |
  * 'cancelled' | 'downloaded' (share unavailable; file saved locally for

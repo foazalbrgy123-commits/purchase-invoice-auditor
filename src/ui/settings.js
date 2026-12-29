@@ -5,6 +5,7 @@ import {
 } from '../core/ai.js';
 import {
   BACKUP_DIR,
+  BACKUP_SAVED_MESSAGE,
   buildBackupPayload,
   createAndSaveBackup,
   deleteSavedBackupFile,
@@ -137,7 +138,7 @@ export function renderSettingsView({
         </button>
       </section>
 
-      <!-- Professional Backup & Restore (Schema v2 + SHA-256 + Documents/Taawon_Backups + Excel + Google Drive) -->
+      <!-- Professional Backup & Restore (Schema v2 + SHA-256 + Arabic Documents folder + Excel + Google Drive) -->
       <section class="card stack-sm" id="backup-restore-card" data-acc="backup" data-acc-open="true">
         <div class="row-between wrap" style="gap:6px;">
           <h3 class="section-title">${icon('shield')} النسخ الاحتياطي والاستعادة</h3>
@@ -216,10 +217,10 @@ export function renderSettingsView({
           </div>
         </div>
 
-        <!-- 4) Saved backups folder (Android Documents/Taawon_Backups) -->
+        <!-- 4) Saved backups on device (Arabic Documents folder + legacy folder) -->
         <div class="bk-section">
           <div class="row-between wrap" style="gap:6px;">
-            <h4 class="bk-section-title" style="margin:0;">٤ · النسخ المحفوظة (<code dir="ltr" style="font-size:0.7rem;">Documents/${BACKUP_DIR}/</code>)</h4>
+            <h4 class="bk-section-title" style="margin:0;">٤ · النسخ المحفوظة على الجهاز (المستندات / ${BACKUP_DIR})</h4>
             ${
               hasNativeBackupFs
                 ? `<span class="row" style="gap:6px;">
@@ -570,7 +571,7 @@ export function renderSettingsView({
         if (!listEl || !hasNativeBackupFs) return;
         const { files } = await listSavedBackups();
         if (!files.length) {
-          listEl.innerHTML = `<div class="text-xs text-muted">لا توجد نسخ محفوظة داخل <code>Documents/${BACKUP_DIR}/</code> بعد. اضغط «حفظ نسخة (.json)» لإنشاء أول نسخة.</div>`;
+          listEl.innerHTML = `<div class="text-xs text-muted">لا توجد نسخ محفوظة بعد في «المستندات / ${BACKUP_DIR}». اضغط «حفظ نسخة (.json)» لإنشاء أول نسخة.</div>`;
           return;
         }
         const fileItemHtml = (f) => {
@@ -589,12 +590,12 @@ export function renderSettingsView({
             <div class="bk-file-item" data-bk-file="${escapeHtml(f.name)}">
               <div class="bk-file-info">
                 <div class="bk-file-name">${escapeHtml(f.name)}</div>
-                <div class="bk-file-meta">${escapeHtml(dateStr)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</div>
+                <div class="bk-file-meta">${escapeHtml(dateStr)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}${f.legacyDir ? ' • المجلد القديم' : ''}</div>
               </div>
               <div class="bk-file-actions">
-                <button type="button" class="bk-icon-act" data-bk-act="share" data-bk-name="${escapeHtml(f.name)}" title="مشاركة" aria-label="مشاركة ${escapeHtml(f.name)}">${icon('share')}</button>
-                ${isJson ? `<button type="button" class="bk-icon-act" data-bk-act="restore" data-bk-name="${escapeHtml(f.name)}" title="استعادة" aria-label="استعادة ${escapeHtml(f.name)}">${icon('upload')}</button>` : ''}
-                <button type="button" class="bk-icon-act danger" data-bk-act="delete" data-bk-name="${escapeHtml(f.name)}" title="حذف" aria-label="حذف ${escapeHtml(f.name)}">${icon('trash')}</button>
+                <button type="button" class="bk-icon-act" data-bk-act="share" data-bk-name="${escapeHtml(f.name)}" data-bk-dir="${escapeHtml(f.dir || '')}" title="مشاركة" aria-label="مشاركة ${escapeHtml(f.name)}">${icon('share')}</button>
+                ${isJson ? `<button type="button" class="bk-icon-act" data-bk-act="restore" data-bk-name="${escapeHtml(f.name)}" data-bk-dir="${escapeHtml(f.dir || '')}" title="استعادة" aria-label="استعادة ${escapeHtml(f.name)}">${icon('upload')}</button>` : ''}
+                <button type="button" class="bk-icon-act danger" data-bk-act="delete" data-bk-name="${escapeHtml(f.name)}" data-bk-dir="${escapeHtml(f.dir || '')}" title="حذف" aria-label="حذف ${escapeHtml(f.name)}">${icon('trash')}</button>
               </div>
             </div>
           `;
@@ -626,10 +627,11 @@ export function renderSettingsView({
           btn.addEventListener('click', async () => {
             const act = btn.dataset.bkAct;
             const fileName = btn.dataset.bkName;
+            const fileDir = btn.dataset.bkDir || undefined;
             if (!fileName) return;
             if (act === 'share') {
               try {
-                const res = await shareSavedBackupFile(fileName);
+                const res = await shareSavedBackupFile(fileName, fileDir);
                 if (!res.ok) showToast(res.error || 'تعذرت المشاركة', 'warn');
               } catch (err) {
                 const msg = String(err?.message || '').toLowerCase();
@@ -637,7 +639,7 @@ export function renderSettingsView({
               }
             } else if (act === 'restore') {
               try {
-                const rawJson = await readSavedBackupJson(fileName);
+                const rawJson = await readSavedBackupJson(fileName, fileDir);
                 await confirmAndRestoreBackup(rawJson, fileName);
               } catch (err) {
                 showToast(err?.message || 'تعذرت قراءة ملف النسخة', 'danger');
@@ -645,7 +647,7 @@ export function renderSettingsView({
             } else if (act === 'delete') {
               if (!confirm(`هل تريد حذف الملف "${fileName}" من مجلد النسخ؟`)) return;
               try {
-                await deleteSavedBackupFile(fileName);
+                await deleteSavedBackupFile(fileName, fileDir);
                 showToast('تم حذف النسخة من المجلد', 'ok');
                 await renderSavedBackupsFolder();
               } catch (err) {
@@ -684,7 +686,7 @@ export function renderSettingsView({
                 ${icon('shield')}
                 <div>
                   <div class="alert-title">${check.integrityOk ? 'تم التحقق من بصمة السلامة (SHA-256) بنجاح ✓' : 'نسخة قديمة — تم تحويلها للصيغة الحالية'}</div>
-                  <div class="alert-desc">${check.integrityOk ? '' : 'هذه النسخة من إصدار أقدم ولا تحمل بصمة سلامة، لذا راجع الأعداد أدناه بعناية قبل التأكيد. '}قبل استبدال بياناتك بـ <strong>${escapeHtml(sourceLabel)}</strong>، سيقوم التطبيق تلقائياً بحفظ نسخة أمان طارئة من وضعك الحالي باسم <code dir="ltr">Taawon_AutoSafety_*.json</code>، وسيتوقف إن تعذّر حفظها.</div>
+                  <div class="alert-desc">${check.integrityOk ? '' : 'هذه النسخة من إصدار أقدم ولا تحمل بصمة سلامة، لذا راجع الأعداد أدناه بعناية قبل التأكيد. '}قبل استبدال بياناتك بـ <strong>${escapeHtml(sourceLabel)}</strong>، سيقوم التطبيق تلقائياً بحفظ نسخة أمان طارئة من وضعك الحالي باسم <code>نسخة_امان_مدقق_المشتريات_والكاشير_*.json</code>، وسيتوقف إن تعذّر حفظها.</div>
                 </div>
               </div>
               <table class="bk-compare-table">
@@ -755,8 +757,13 @@ export function renderSettingsView({
           const res = await createAndSaveBackup({ includeApiKey, recordTimestamp: true });
           refreshBackupStatusUi();
           await renderSavedBackupsFolder();
-          const where = res.mode === 'native' ? res.path : `مجلد Downloads (${res.filename})`;
-          showToast(`تم حفظ النسخة الاحتياطية في ${where} (${formatBytes(res.bytes)})`, 'ok', 4200);
+          showToast(
+            res.mode === 'native'
+              ? `${BACKUP_SAVED_MESSAGE} (${res.filename} • ${formatBytes(res.bytes)})`
+              : `تم تنزيل النسخة الاحتياطية في مجلد Downloads (${res.filename} • ${formatBytes(res.bytes)})`,
+            'ok',
+            5200
+          );
         } catch (err) {
           showToast(err?.message || 'تعذر حفظ النسخة الاحتياطية', 'danger');
         } finally {
@@ -770,8 +777,13 @@ export function renderSettingsView({
         try {
           const res = await exportExcelReportFile();
           await renderSavedBackupsFolder();
-          const where = res.mode === 'native' ? res.path : `مجلد Downloads (${res.filename})`;
-          showToast(`تم تصدير تقرير Excel (5 تبويبات) إلى ${where}`, 'ok', 4200);
+          showToast(
+            res.mode === 'native'
+              ? `${BACKUP_SAVED_MESSAGE} (${res.filename})`
+              : `تم تنزيل تقرير Excel (5 تبويبات) في مجلد Downloads (${res.filename})`,
+            'ok',
+            5200
+          );
         } catch (err) {
           showToast(err?.message || 'تعذر تصدير تقرير Excel', 'danger');
         } finally {
