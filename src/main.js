@@ -92,6 +92,7 @@ const loadScanMod = () => loadModule('scan', () => import('./ui/scan.js'));
 const loadReportsMod = () => loadModule('reports', () => import('./ui/reports.js'));
 const loadSupplierMod = () => loadModule('supplier', () => import('./ui/supplier.js'));
 const loadSettingsMod = () => loadModule('settings', () => import('./ui/settings.js'));
+const loadBackupSettingsMod = () => loadModule('backupSettings', () => import('./ui/backupSettingsView.js'));
 const loadPrintDesignerMod = () => loadModule('printDesigner', () => import('./ui/printDesigner.js'));
 const loadSeedMod = () => loadModule('seed', () => import('./core/seed.js'));
 
@@ -122,7 +123,8 @@ function createFallbackDraft(settings = {}) {
 }
 
 let currentTab = 'home'; // Fintech Clean Home Overview
-let settingsView = 'main'; // 'main' | 'print-design'
+let settingsView = 'main'; // 'main' | 'print-design' | 'backup-settings'
+let exitBypassOnce = false;
 let historyFilter = 'all';
 let scanMode = 'image';
 let activeSupplierKey = '';
@@ -470,7 +472,7 @@ function getShellHtml() {
     </div>
 
     ${
-      currentTab === 'settings' && settingsView === 'print-design'
+      currentTab === 'settings' && (settingsView === 'print-design' || settingsView === 'backup-settings')
         ? ''
         : `
       <nav class="bottom-nav fc-bottom-nav" aria-label="شريط التنقل">
@@ -656,7 +658,8 @@ async function navigate(tab, opts = {}) {
     historyFilter = opts.filter;
     pendingHistoryFilter = opts.filter;
   } else if (tab === 'settings') {
-    settingsView = opts.view === 'print-design' ? 'print-design' : 'main';
+    settingsView =
+      opts.view === 'print-design' || opts.view === 'backup-settings' ? opts.view : 'main';
   }
   document.body.classList.remove('cashier-kb-open', 'scan-kb-open');
   document.getElementById('cashier-floating-ac')?.remove();
@@ -689,8 +692,8 @@ function openSupplier(supplierKey) {
 
 /**
  * معالج زر الرجوع الموحد (أندرويد + متصفح + أزرار الرجوع داخل الشاشات).
- * الأولوية: نافذة منبثقة ← مساعد ← شاشة فرعية (مورد/مصمم طباعة) ←
- * تأكيد إلغاء تعديل ← الشاشة السابقة/الرئيسية ← ضغطة مزدوجة للخروج.
+ * الأولوية: نافذة منبثقة ← مساعد ← شاشة فرعية (مورد/مصمم طباعة/إعدادات نسخ) ←
+ * تأكيد إلغاء تعديل ← الشاشة السابقة/الرئيسية ← ضغطة مزدوجة/تنبيه نسخ للخروج.
  * يعيد: 'handled' | 'navigated' | 'stayed' | 'exit'
  */
 async function handleBackPress(source = 'button') {
@@ -707,7 +710,7 @@ async function handleBackPress(source = 'button') {
     closeAssistantSheet();
     return 'handled';
   }
-  if (currentTab === 'settings' && settingsView === 'print-design') {
+  if (currentTab === 'settings' && (settingsView === 'print-design' || settingsView === 'backup-settings')) {
     await goBack(navOpts);
     return 'navigated';
   }
@@ -753,15 +756,32 @@ async function handleBackPress(source = 'button') {
     await goBack(navOpts);
     return 'navigated';
   }
-  // الرئيسية: ضغطة ثانية خلال ثانيتين للخروج.
-  if (now - lastHomeBackPressAt < 2000) {
-    lastHomeBackPressAt = 0;
+  // تنبيه النسخ عند الإغلاق (إن فعّله المستخدم من إعدادات النسخ الاحتياطي)
+  const doExitNow = async () => {
+    exitBypassOnce = true;
     if (nativeAppPlugin) {
       await nativeAppPlugin.exitApp();
     } else {
       allowHistoryExit = true;
       window.history.go(-(historyDepth + 1));
     }
+  };
+  if (!exitBypassOnce) {
+    try {
+      const { getBackupPrefs } = await import('./core/backupScheduler.js');
+      if (getBackupPrefs().remindOnExit) {
+        const { openExitBackupPromptModal } = await loadBackupSettingsMod();
+        openExitBackupPromptModal({ onExitNow: doExitNow });
+        return 'handled';
+      }
+    } catch {
+      /* proceed with standard double-back exit */
+    }
+  }
+  // الرئيسية: ضغطة ثانية خلال ثانيتين للخروج.
+  if (now - lastHomeBackPressAt < 2000) {
+    lastHomeBackPressAt = 0;
+    await doExitNow();
     return 'exit';
   }
   lastHomeBackPressAt = now;
@@ -938,11 +958,13 @@ function render() {
     viewRoot,
     currentTab === 'settings' && settingsView === 'print-design'
       ? 'جاري تحميل مصمم المستندات والخطوط...'
-      : currentTab === 'scan'
-        ? 'جاري تحميل شاشة الفحص والتدقيق...'
-        : currentTab === 'history'
-          ? 'جاري تحميل سجل الفواتير...'
-          : 'جاري التحميل...'
+      : currentTab === 'settings' && settingsView === 'backup-settings'
+        ? 'جاري تحميل إعدادات النسخ الاحتياطي...'
+        : currentTab === 'scan'
+          ? 'جاري تحميل شاشة الفحص والتدقيق...'
+          : currentTab === 'history'
+            ? 'جاري تحميل سجل الفواتير...'
+            : 'جاري التحميل...'
   );
 
   (async () => {
@@ -1141,6 +1163,14 @@ function render() {
               }
             },
           });
+        } else if (settingsView === 'backup-settings') {
+          const { renderBackupSettingsView } = await loadBackupSettingsMod();
+          if (seq !== renderSeq) return;
+          view = renderBackupSettingsView({
+            onBack() {
+              goBack();
+            },
+          });
         } else {
           const { renderSettingsView } = await loadSettingsMod();
           if (seq !== renderSeq) return;
@@ -1154,6 +1184,13 @@ function render() {
             onOpenPrintDesigner() {
               pushNavState();
               settingsView = 'print-design';
+              pushHistoryState();
+              render();
+              window.scrollTo({ top: 0, behavior: 'instant' });
+            },
+            onOpenBackupSettings() {
+              pushNavState();
+              settingsView = 'backup-settings';
               pushHistoryState();
               render();
               window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1248,7 +1285,13 @@ async function bootstrap() {
     document.addEventListener(evt, () => scheduleAutosave(600), { passive: true });
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushAutosave();
+    if (document.visibilityState === 'hidden') {
+      flushAutosave();
+    } else if (document.visibilityState === 'visible') {
+      loadBackupSettingsMod()
+        .then((m) => m.runDueAutoBackupsIfNeeded?.({ onToast: showToast }))
+        .catch(() => {});
+    }
   });
   window.addEventListener('pagehide', flushAutosave);
 
@@ -1291,8 +1334,8 @@ async function bootstrap() {
     currentTab = tabParam;
   }
   const viewParam = params.get('view');
-  if (currentTab === 'settings' && viewParam === 'print-design') {
-    settingsView = 'print-design';
+  if (currentTab === 'settings' && (viewParam === 'print-design' || viewParam === 'backup-settings')) {
+    settingsView = viewParam;
   }
   const subParam = params.get('sub');
   if (subParam === 'log' || subParam === 'new') {
@@ -1305,7 +1348,7 @@ async function bootstrap() {
 
   subscribeUpdater(async () => {
     let settingsDirty = false;
-    if (currentTab === 'settings' && settingsView !== 'print-design') {
+    if (currentTab === 'settings' && settingsView === 'main') {
       try {
         const mod = await loadSettingsMod();
         settingsDirty = Boolean(mod.isSettingsFormDirty?.());
@@ -1320,7 +1363,7 @@ async function bootstrap() {
         const u = getUpdaterState();
         dot.className = `status-dot ${u.checking ? 'updating' : u.online ? '' : 'offline'}`;
       }
-    } else if ((currentTab === 'settings' && settingsView !== 'print-design') || currentTab === 'home') {
+    } else if ((currentTab === 'settings' && settingsView === 'main') || currentTab === 'home') {
       render();
     } else {
       const dot = document.querySelector('.header-sub .status-dot');
@@ -1410,6 +1453,12 @@ async function bootstrap() {
       storageStats = await getStorageStats();
     } catch {
       // ignore
+    }
+    try {
+      const m = await loadBackupSettingsMod();
+      await m.runDueAutoBackupsIfNeeded?.({ onToast: showToast });
+    } catch {
+      // ignore scheduler errors during background idle check
     }
   }, 450);
 }

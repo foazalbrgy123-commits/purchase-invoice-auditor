@@ -21,15 +21,18 @@ import {
   pruneAutoSafetyBackups,
   readSavedBackupJson,
   safeRestoreBackup,
+  sendBackupToTelegramOrShare,
   setIncludeApiKeyPref,
   setLastBackupAt,
   shareBackupToDrive,
+  shareImagesBackup,
   shareSavedBackupFile,
   validateAndParseBackup,
 } from '../core/backupService.js';
 import {
   connectGoogleDrive,
   disconnectGoogleDrive,
+  getDriveAccountEmail,
   isDriveAutoEnabled,
   isDriveAutoSupported,
   isDriveConnected,
@@ -37,6 +40,12 @@ import {
   setDriveAutoEnabled,
   uploadBackupToDriveAuto,
 } from '../core/googleDrive.js';
+import {
+  confirmAndRestoreImagesJson,
+  executeImagesBackupNow,
+  openDriveRestoreModal,
+  openImagesRestoreSourceModal,
+} from './backupSettingsView.js';
 import { icon } from '../core/icons.js';
 import {
   checkAndApplyLiveUpdate,
@@ -79,12 +88,13 @@ function setSettingsFormDirty(next) {
 // connect/unlink so buttons/labels always match the real link state
 // without leaving the settings screen.
 function driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, selectedDriveFormat }) {
+  const email = getDriveAccountEmail();
   return `
             ${
               driveAutoSupported
                 ? `<p class="text-xs text-muted" style="margin:0;" id="bk-drive-auto-status" aria-live="polite">${
                     driveConnected
-                      ? 'حساب <bdi>Google Drive</bdi> مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة (دون مفتاح Gemini أبداً).'
+                      ? `حساب <bdi>Google Drive</bdi> مرتبط${email ? ` (<bdi dir="ltr">${escapeHtml(email)}</bdi>)` : ''}. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة (دون مفتاح Gemini أبداً).`
                       : 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى <bdi>Drive</bdi> تلقائياً دون أي خطوة يدوية.'
                   }</p>
             <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-drive-connect">
@@ -123,6 +133,7 @@ export function renderSettingsView({
   sampleInvoice = null,
   onSaveSettings,
   onOpenPrintDesigner,
+  onOpenBackupSettings,
   onLoadDemo,
   onClearAll,
 }) {
@@ -210,7 +221,7 @@ export function renderSettingsView({
         </button>
       </section>
 
-      <!-- Professional Backup & Restore (Schema v2 + SHA-256 + Arabic Documents folder + Excel + Google Drive) -->
+      <!-- Professional Backup & Restore (Grouped Menu matching requested layout + v2/SHA-256 + Excel + Native Folder) -->
       <section class="card stack-sm" id="backup-restore-card" data-acc="backup" data-acc-open="true">
         <div class="row-between wrap" style="gap:6px;">
           <h3 class="section-title">${icon('shield')} النسخ الاحتياطي والاستعادة</h3>
@@ -222,69 +233,114 @@ export function renderSettingsView({
           <span class="text-xs text-muted">SHA-256 • v2</span>
         </div>
 
-        <p class="text-xs text-muted" style="margin:0;">
-          يحفظ جميع جداول <strong><bdi>IndexedDB</bdi></strong> (فواتير المشتريات، البنود، الأصناف، <code>itemPacks</code>، <code>customItems</code>، المبيعات، العملاء والديون) مع إعدادات التطبيق. يتم استبعاد مفتاح <bdi>API</bdi> افتراضياً لحماية خصوصيتك.
-        </p>
-
-        <!-- 1) Create a backup -->
-        <div class="bk-section">
-          <h4 class="bk-section-title">١ · إنشاء نسخة احتياطية</h4>
-          <label class="bk-api-toggle">
-            <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
-            <span>تضمين مفتاح <bdi>Gemini API</bdi> داخل ملف النسخة (اختياري)</span>
-          </label>
-          <div class="form-grid-2">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-backup-export-file">
-              ${icon('download')} حفظ نسخة (<bdi>.json</bdi>)
+        <!-- Grouped Quick Menu (Screenshot 1 layout) -->
+        <div class="bkm-group">
+          <div class="bkm-group-title">النسخ الإحتياطي</div>
+          <div class="bkm-list">
+            <button type="button" class="bkm-row" id="btn-backup-export-file">
+              <span class="bkm-ic">${icon('database')}</span>
+              <span class="bkm-label">حفظ نسخة احتياطية على الهاتف</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
             </button>
-            <button type="button" class="btn btn-soft btn-sm" id="btn-backup-export-excel">
-              ${icon('fileSpreadsheet')} تصدير <bdi>Excel</bdi> (<bdi>.xlsx</bdi>)
+            <button type="button" class="bkm-row" id="btn-backup-telegram">
+              <span class="bkm-ic">${icon('telegram')}</span>
+              <span class="bkm-label">حفظ نسخة احتياطية على التلجرام</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+            <button type="button" class="bkm-row" id="btn-backup-share-menu">
+              <span class="bkm-ic">${icon('share')}</span>
+              <span class="bkm-label">مشاركة نسخة احتياطية</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+            <button type="button" class="bkm-row" id="btn-backup-import-file">
+              <span class="bkm-ic">${icon('upload')}</span>
+              <span class="bkm-label">إستعادة نسخة احتياطية</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
             </button>
           </div>
-          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-copy-text">
-            ${icon('copy')} نسخ النسخة كنص (للحافظة)
-          </button>
         </div>
 
-        <!-- 2) Restore a backup -->
-        <div class="bk-section">
-          <h4 class="bk-section-title">٢ · استعادة نسخة</h4>
-          <p class="text-xs text-muted" style="margin:0;">
-            يدعم النسخ الحالية (v2 مع بصمة SHA-256) والنسخ القديمة (v1) على حد سواء. قبل أي استعادة تُحفظ نسخة أمان من بياناتك الحالية، وتتوقف العملية إن تعذّر حفظها.
-          </p>
-          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-import-file">
-            ${icon('upload')} اختيار ملف نسخة (<bdi>.json</bdi>) واستعادته
-          </button>
-          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
-          <details>
-            <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص <bdi>JSON</bdi></summary>
-            <div class="stack-sm mt-1">
-              <textarea
-                id="backup-paste-input"
-                class="textarea"
-                dir="ltr"
-                placeholder='{"meta":{"schemaVersion":2,...},"data":{...},"integrity":{"sha256":"..."}}'
-                style="min-height:76px;font-size:0.74rem;font-family:monospace;"
-              ></textarea>
-              <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
-                ${icon('checkCircle')} فحص واستعادة النص
+        <div class="bkm-group">
+          <div class="bkm-group-title">جوجل درايف</div>
+          <div class="bkm-list">
+            <button type="button" class="bkm-row" id="btn-backup-drive-quick">
+              <span class="bkm-ic bkm-ic-brand">${icon('googleDrive')}</span>
+              <span class="bkm-label">جوجل درايف</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+            <button type="button" class="bkm-row" id="btn-open-backup-settings">
+              <span class="bkm-ic bkm-ic-accent">${icon('settings')}</span>
+              <span class="bkm-label">إعدادات جوجل درايف</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+            <button type="button" class="bkm-row" id="btn-restore-from-drive">
+              <span class="bkm-ic bkm-ic-brand">${icon('cloudUpload')}</span>
+              <span class="bkm-label">إستعادة نسخة احتياطية من جوجل درايف</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="bkm-group">
+          <div class="bkm-group-title">ملفات الصور المرفقة</div>
+          <div class="bkm-list">
+            <button type="button" class="bkm-row" id="btn-images-backup-drive">
+              <span class="bkm-ic bkm-ic-brand">${icon('googleDrive')}</span>
+              <span class="bkm-label">نسخ مجلد الصور الى جوجل درايف</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+            <button type="button" class="bkm-row" id="btn-images-share">
+              <span class="bkm-ic">${icon('share')}</span>
+              <span class="bkm-label">مشاركة مجلد الصور</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+            <button type="button" class="bkm-row" id="btn-images-restore">
+              <span class="bkm-ic">${icon('image')}</span>
+              <span class="bkm-label">إستعادة نسخة احتياطية للصور</span>
+              <span class="bkm-chev">${icon('chevronLeft')}</span>
+            </button>
+          </div>
+        </div>
+
+        <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
+        <input type="file" id="backup-images-file-input" accept=".json,application/json,text/plain" class="sr-only" />
+
+        <!-- Extra Backup Tools (Excel / Copy / Paste / API Key / Manual Drive Share) -->
+        <details class="bkm-details">
+          <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:6px 0;">خيارات إضافية (Excel • الحافظة • لصق JSON • مفتاح API)</summary>
+          <div class="stack-sm mt-1">
+            <label class="bk-api-toggle">
+              <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
+              <span>تضمين مفتاح <bdi>Gemini API</bdi> داخل ملف النسخة (اختياري)</span>
+            </label>
+            <div class="form-grid-2">
+              <button type="button" class="btn btn-soft btn-sm" id="btn-backup-export-excel">
+                ${icon('fileSpreadsheet')} تصدير <bdi>Excel</bdi> (<bdi>.xlsx</bdi>)
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-backup-copy-text">
+                ${icon('copy')} نسخ كنص
               </button>
             </div>
-          </details>
-        </div>
-
-        <!-- 3) Google Drive: automatic upload (native OAuth) + share-sheet fallback -->
-        <div class="bk-section">
-          <h4 class="bk-section-title">٣ · الحفظ على <bdi>Google Drive</bdi></h4>
-          <div class="bk-drive-box" id="bk-drive-box">
-            ${driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, selectedDriveFormat: 'json' })}
+            <div class="bk-drive-box" id="bk-drive-box">
+              ${driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, selectedDriveFormat: 'json' })}
+            </div>
+            <textarea
+              id="backup-paste-input"
+              class="textarea"
+              dir="ltr"
+              placeholder='{"meta":{"schemaVersion":2,...},"data":{...},"integrity":{"sha256":"..."}}'
+              style="min-height:76px;font-size:0.74rem;font-family:monospace;"
+            ></textarea>
+            <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
+              ${icon('checkCircle')} فحص واستعادة النص
+            </button>
           </div>
-        </div>
+        </details>
 
-        <!-- 4) Saved backups on device (Arabic Documents folder + legacy folder) -->
+        <!-- Saved backups on device (Arabic Documents folder + legacy folder) -->
         <div class="bk-section">
           <div class="row-between wrap" style="gap:6px;">
-            <h4 class="bk-section-title" style="margin:0;">٤ · النسخ المحفوظة على الجهاز (المستندات / ${BACKUP_DIR})</h4>
+            <h4 class="bk-section-title" style="margin:0;">النسخ المحفوظة على الجهاز (المستندات / ${BACKUP_DIR})</h4>
             ${
               hasNativeBackupFs
                 ? `<span class="row" style="gap:6px;">
@@ -730,7 +786,7 @@ export function renderSettingsView({
 
         // Grouped by kind (manual / auto-safety / Excel) so safety snapshots
         // never bury the backups the user deliberately created.
-        const groupOrder = ['manual', 'safety', 'excel', 'other'];
+        const groupOrder = ['manual', 'images', 'safety', 'excel', 'other'];
         const perGroupLimit = 10;
         listEl.innerHTML = groupOrder
           .map((kind) => {
@@ -1090,6 +1146,129 @@ export function renderSettingsView({
       const backupFileInput = root.querySelector('#backup-file-input');
       root.querySelector('#btn-backup-import-file')?.addEventListener('click', () => {
         backupFileInput?.click();
+      });
+
+      const backupImagesFileInput = root.querySelector('#backup-images-file-input');
+      backupImagesFileInput?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (file.size > MAX_BACKUP_FILE_BYTES) {
+          showToast(
+            `تم رفض ملف الصور: حجمه أكبر من الحد المسموح (${MAX_BACKUP_FILE_BYTES / (1024 * 1024)}MB).`,
+            'danger',
+            5000
+          );
+          e.target.value = '';
+          return;
+        }
+        try {
+          const text = await file.text();
+          await confirmAndRestoreImagesJson(text, file.name || 'ملف صور الفواتير');
+        } catch {
+          showToast('تعذر قراءة ملف صور الفواتير', 'danger');
+        } finally {
+          e.target.value = '';
+        }
+      });
+
+      root.querySelector('#btn-backup-telegram')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          const res = await sendBackupToTelegramOrShare({ includeApiKey: false, kind: 'data' });
+          await renderSavedBackupsFolder();
+          if (res.mode === 'telegram-bot') {
+            showToast(`تم إرسال النسخة إلى تلجرام (${res.filename}) ✓`, 'ok', 4600);
+          } else if (res.mode === 'downloaded') {
+            showToast(`تم تنزيل ${res.filename} — أرسله عبر تطبيق تلجرام.`, 'ok', 4600);
+          } else {
+            showToast('اختر تطبيق تلجرام من قائمة المشاركة لإرسال النسخة.', 'ok', 4200);
+          }
+        }, 'تعذر تجهيز النسخة لتلجرام');
+      });
+
+      root.querySelector('#btn-backup-share-menu')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          const includeApiKey = confirmIncludeKeyForDrive();
+          if (includeApiKey === null) return;
+          const res = await shareBackupToDrive({ format: 'json', includeApiKey });
+          refreshBackupStatusUi();
+          await renderSavedBackupsFolder();
+          if (res.mode === 'cancelled') {
+            showToast('أُلغيت المشاركة.', 'warn', 3000);
+          } else if (res.mode === 'downloaded') {
+            showToast(`تم تنزيل النسخة (${res.filename}) — يمكنك مشاركتها يدوياً.`, 'ok', 4400);
+          } else {
+            showToast('اختر التطبيق المطلوب لمشاركة النسخة الاحتياطية.', 'ok', 3800);
+          }
+        }, 'تعذر مشاركة النسخة الاحتياطية');
+      });
+
+      root.querySelector('#btn-backup-drive-quick')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          if (!isDriveAutoSupported()) {
+            const res = await shareBackupToDrive({ format: 'json', includeApiKey: false });
+            refreshBackupStatusUi();
+            await renderSavedBackupsFolder();
+            if (res.mode === 'downloaded') {
+              showToast(`تم تنزيل ${res.filename} — ارفعه يدوياً إلى Google Drive.`, 'ok', 4600);
+            } else if (res.mode !== 'cancelled') {
+              showToast('اختر «حفظ في Drive» من القائمة لإتمام الحفظ.', 'ok', 4200);
+            }
+            return;
+          }
+          if (!isDriveConnected()) {
+            await connectGoogleDrive();
+            refreshDriveBox();
+          }
+          const res = await uploadBackupToDriveAuto({ format: 'json', includeApiKey: false });
+          refreshBackupStatusUi();
+          const lastEl = root.querySelector('#bk-drive-last-display');
+          if (lastEl) lastEl.textContent = formatLastDriveBackupDisplay();
+          showToast(`تم رفع النسخة إلى Google Drive (${res.filename}) ✓`, 'ok', 4600);
+        }, 'تعذر الحفظ على Google Drive');
+      });
+
+      root.querySelector('#btn-open-backup-settings')?.addEventListener('click', () => {
+        onOpenBackupSettings?.();
+      });
+
+      root.querySelector('#btn-restore-from-drive')?.addEventListener('click', () => {
+        openDriveRestoreModal({
+          kind: 'data',
+          onSelectJson: (json, name) => confirmAndRestoreBackup(json, name),
+        });
+      });
+
+      root.querySelector('#btn-images-backup-drive')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          const res = await executeImagesBackupNow({ target: 'drive', automatic: false });
+          await renderSavedBackupsFolder();
+          const total = res.built.payload.meta.totalImages;
+          if (res.target === 'drive') {
+            showToast(`تم رفع نسخة صور الفواتير (${total} صورة) إلى Google Drive ✓`, 'ok', 4600);
+          } else {
+            showToast(`تم حفظ نسخة صور الفواتير محلياً (${total} صورة). اربط Google Drive للرفع المباشر.`, 'ok', 4800);
+          }
+        }, 'تعذر نسخ صور الفواتير');
+      });
+
+      root.querySelector('#btn-images-share')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          const res = await shareImagesBackup();
+          await renderSavedBackupsFolder();
+          if (res.mode === 'cancelled') {
+            showToast('أُلغيت مشاركة الصور.', 'warn', 3000);
+          } else if (res.mode === 'downloaded') {
+            showToast(`تم تنزيل نسخة الصور (${res.totalImages} صورة) في Downloads.`, 'ok', 4600);
+          } else {
+            showToast(`تم تجهيز ${res.totalImages} صورة للمشاركة ✓`, 'ok', 3800);
+          }
+        }, 'تعذر مشاركة صور الفواتير');
+      });
+
+      root.querySelector('#btn-images-restore')?.addEventListener('click', () => {
+        openImagesRestoreSourceModal({
+          onPickLocalFile: () => backupImagesFileInput?.click(),
+        });
       });
       backupFileInput?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];

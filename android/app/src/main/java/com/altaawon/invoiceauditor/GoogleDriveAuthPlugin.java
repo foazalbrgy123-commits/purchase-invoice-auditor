@@ -1,7 +1,15 @@
 package com.altaawon.invoiceauditor;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.PowerManager;
+import android.provider.Settings;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -18,16 +26,14 @@ import java.util.Collections;
 
 /**
  * Capacitor bridge for Google Drive authorization (scope drive.file only,
- * so the app can access only files it creates itself).
+ * so the app can access only files it creates itself) plus system helpers
+ * for reliable cloud backups (battery optimization exemption and network/power
+ * state).
  *
  * Uses Google Identity Services AuthorizationClient: the first call shows
  * the Google account/consent UI; later calls return a fresh access token
  * silently while the user's grant stands, which is what makes automatic
  * backup uploads possible without a backend or client secret.
- *
- * Requires an Android OAuth client in Google Cloud Console registered with
- * this app's package name and signing-certificate SHA-1, the Drive API
- * enabled, and the drive.file scope on the OAuth consent screen.
  */
 @CapacitorPlugin(name = "GoogleDriveAuth")
 public class GoogleDriveAuthPlugin extends Plugin {
@@ -59,7 +65,6 @@ public class GoogleDriveAuthPlugin extends Plugin {
         authClient().authorize(request)
                 .addOnSuccessListener(result -> {
                     if (result.hasResolution()) {
-                        // User consent (or account choice) is required.
                         pendingCall = call;
                         try {
                             getActivity().startIntentSenderForResult(
@@ -78,6 +83,14 @@ public class GoogleDriveAuthPlugin extends Plugin {
                 .addOnFailureListener(e -> call.reject(
                         "تعذّر تفويض Google Drive: " + (e.getMessage() != null ? e.getMessage() : e.toString())
                 ));
+    }
+
+    @PluginMethod
+    public void switchAccount(PluginCall call) {
+        // Re-runs AuthorizationClient with force offline/fresh resolution hint isn't
+        // universally supported in GIS without a webClientId; triggering authorize()
+        // cleanly keeps compatibility without adding extra Gradle dependencies.
+        authorize(call);
     }
 
     @Override
@@ -109,5 +122,80 @@ public class GoogleDriveAuthPlugin extends Plugin {
         // Local unlink only: the JS side drops its stored state. Revoking the
         // grant itself is done by the user in their Google account settings.
         call.resolve();
+    }
+
+    @PluginMethod
+    public void getBatteryOptimizationStatus(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            boolean ignoring = pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+            JSObject ret = new JSObject();
+            ret.put("supported", true);
+            ret.put("ignoring", ignoring);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("تعذّر فحص حالة توفير البطارية: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            boolean alreadyIgnoring = pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+            if (alreadyIgnoring) {
+                JSObject ret = new JSObject();
+                ret.put("opened", false);
+                ret.put("ignoring", true);
+                call.resolve(ret);
+                return;
+            }
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            try {
+                getActivity().startActivity(intent);
+            } catch (Exception fallbackErr) {
+                Intent listIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                getActivity().startActivity(listIntent);
+            }
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            ret.put("ignoring", false);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("تعذّر فتح إعدادات البطارية: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getNetworkAndPowerStatus(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            boolean isOnline = false;
+            boolean isWifi = false;
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                    if (caps != null) {
+                        isOnline = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                        isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                    }
+                }
+            }
+            BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
+            boolean isCharging = bm != null && bm.isCharging();
+
+            JSObject ret = new JSObject();
+            ret.put("isOnline", isOnline);
+            ret.put("isWifi", isWifi);
+            ret.put("isCharging", isCharging);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("تعذّر قراءة حالة الشبكة والشحن: " + e.getMessage());
+        }
     }
 }

@@ -15,8 +15,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Network (Live Updates & Gemini AI Vision) -->
+    <!-- Network & Battery Optimization Exemption (Live Updates, Gemini AI & Scheduled Drive Backups) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Native Voice Input / Speech Recognition -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

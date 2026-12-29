@@ -13,10 +13,12 @@
 // after a successful upload, and the Gemini API key never leaves the
 // device in an automatic upload.
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { classifyDriveBackupFile } from './backupScheduler.js';
 import {
   BACKUP_DIR,
   buildBackupPayload,
   buildExcelReportWorkbook,
+  buildImagesBackupPayload,
   getExcelReportFilename,
   setLastBackupAt,
   setLastDriveBackupAt,
@@ -28,8 +30,11 @@ const GoogleDriveAuth = registerPlugin('GoogleDriveAuth');
 export const DRIVE_CONNECTED_KEY = 'pia_drive_connected';
 export const DRIVE_AUTO_KEY = 'pia_drive_auto_upload';
 export const DRIVE_FOLDER_ID_KEY = 'pia_drive_folder_id';
+export const DRIVE_ACCOUNT_EMAIL_KEY = 'pia_drive_account_email';
+export const DRIVE_ACCOUNT_NAME_KEY = 'pia_drive_account_name';
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_ABOUT_URL = 'https://www.googleapis.com/drive/v3/about';
 const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
 const DRIVE_FETCH_TIMEOUT_MS = 30000;
 const DRIVE_MAX_RETRIES = 2; // 429/5xx, with backoff
@@ -71,11 +76,23 @@ export function setDriveAutoEnabled(enabled) {
   lsSet(DRIVE_AUTO_KEY, enabled ? '1' : '0');
 }
 
-async function authorizeDrive() {
+export function getDriveAccountEmail() {
+  return lsGet(DRIVE_ACCOUNT_EMAIL_KEY) || '';
+}
+
+export function getDriveAccountName() {
+  return lsGet(DRIVE_ACCOUNT_NAME_KEY) || '';
+}
+
+async function authorizeDrive({ forceSwitch = false } = {}) {
   if (!isDriveAutoSupported()) {
     throw new Error('الرفع التلقائي إلى Drive يتطلب تثبيت APK الجديد الذي يحتوي مكوّن Google Drive.');
   }
-  const { accessToken } = await GoogleDriveAuth.authorize();
+  const fn =
+    forceSwitch && typeof GoogleDriveAuth.switchAccount === 'function'
+      ? GoogleDriveAuth.switchAccount
+      : GoogleDriveAuth.authorize;
+  const { accessToken } = await fn.call(GoogleDriveAuth);
   if (!accessToken) throw new Error('لم يتم الحصول على صلاحية Google Drive.');
   lsSet(DRIVE_CONNECTED_KEY, '1');
   return accessToken;
@@ -83,9 +100,35 @@ async function authorizeDrive() {
 
 /** First-time connect: shows Google account/consent UI once. */
 export async function connectGoogleDrive() {
-  await authorizeDrive();
+  const token = await authorizeDrive();
   setDriveAutoEnabled(true);
-  return { ok: true };
+  const info = await fetchDriveAccountInfo({ token, reauthorized: false }).catch(() => ({
+    email: '',
+    displayName: '',
+  }));
+  return { ok: true, ...info };
+}
+
+/**
+ * Disconnects local Drive link and asks Google Identity Services for account
+ * authorization again (uses native switchAccount if the APK includes it).
+ */
+export async function switchGoogleDriveAccount() {
+  disconnectGoogleDrive();
+  try {
+    if (isDriveAutoSupported() && typeof GoogleDriveAuth.clearToken === 'function') {
+      await GoogleDriveAuth.clearToken();
+    }
+  } catch {
+    /* non-fatal */
+  }
+  const token = await authorizeDrive({ forceSwitch: true });
+  setDriveAutoEnabled(true);
+  const info = await fetchDriveAccountInfo({ token, reauthorized: false }).catch(() => ({
+    email: '',
+    displayName: '',
+  }));
+  return { ok: true, ...info };
 }
 
 /**
@@ -98,6 +141,8 @@ export function disconnectGoogleDrive() {
   lsSet(DRIVE_CONNECTED_KEY, null);
   lsSet(DRIVE_AUTO_KEY, '0');
   lsSet(DRIVE_FOLDER_ID_KEY, null);
+  lsSet(DRIVE_ACCOUNT_EMAIL_KEY, null);
+  lsSet(DRIVE_ACCOUNT_NAME_KEY, null);
 }
 
 class DriveHttpError extends Error {
@@ -343,3 +388,199 @@ export function maybeAutoUploadToDrive(prebuilt = null) {
   })();
   return autoUploadInFlight;
 }
+
+/**
+ * Reads the connected Google account's email and display name via Drive v3
+ * `about.get` (works under drive.file scope without extra OAuth scopes).
+ */
+export async function fetchDriveAccountInfo(session = null) {
+  const s = session || { token: await authorizeDrive(), reauthorized: false };
+  try {
+    const res = await driveRequest(s, `${DRIVE_ABOUT_URL}?fields=user(emailAddress,displayName)`);
+    const body = await res.json();
+    const email = String(body?.user?.emailAddress || '').trim();
+    const displayName = String(body?.user?.displayName || '').trim();
+    if (email) lsSet(DRIVE_ACCOUNT_EMAIL_KEY, email);
+    if (displayName) lsSet(DRIVE_ACCOUNT_NAME_KEY, displayName);
+    return { email, displayName };
+  } catch {
+    return { email: getDriveAccountEmail(), displayName: getDriveAccountName() };
+  }
+}
+
+/**
+ * Lists non-trashed files inside the app's Google Drive backup folder.
+ * Optionally filters by classified kind: 'all' | 'data' | 'images' | 'excel'.
+ */
+export async function listDriveBackups({ kind = 'all' } = {}) {
+  const session = { token: await authorizeDrive(), reauthorized: false };
+  const folderId = await ensureDriveFolder(session);
+  const fields = encodeURIComponent('files(id,name,mimeType,size,createdTime,modifiedTime,trashed)');
+  const orderBy = encodeURIComponent('createdTime desc');
+
+  const fetchList = async (fid) => {
+    const q = encodeURIComponent(`'${fid}' in parents and trashed=false`);
+    const res = await driveRequest(
+      session,
+      `${DRIVE_FILES_URL}?q=${q}&pageSize=100&orderBy=${orderBy}&fields=${fields}`
+    );
+    return res.json();
+  };
+
+  let data;
+  try {
+    data = await fetchList(folderId);
+  } catch (err) {
+    if (err?.status !== 404 && err?.status !== 403) throw err;
+    const freshFolderId = await ensureDriveFolder(session, { forceRefresh: true });
+    data = await fetchList(freshFolderId);
+  }
+
+  const files = (Array.isArray(data?.files) ? data.files : [])
+    .map((f) => ({
+      id: String(f.id || ''),
+      name: String(f.name || ''),
+      mimeType: String(f.mimeType || ''),
+      size: Math.max(0, Number(f.size) || 0),
+      createdTime: String(f.createdTime || f.modifiedTime || ''),
+      modifiedTime: String(f.modifiedTime || f.createdTime || ''),
+      trashed: Boolean(f.trashed),
+      kind: classifyDriveBackupFile(f.name),
+    }))
+    .filter((f) => f.id && !f.trashed && (kind === 'all' || f.kind === kind));
+
+  return { ok: true, folderId, folderName: BACKUP_DIR, files };
+}
+
+/** Downloads raw text content of a Drive file created by this app. */
+export async function downloadDriveBackup(fileId) {
+  const id = String(fileId || '').trim();
+  if (!id) throw new Error('معرّف ملف النسخة في Google Drive غير صالح.');
+  const session = { token: await authorizeDrive(), reauthorized: false };
+  const res = await driveRequest(
+    session,
+    `${DRIVE_FILES_URL}/${encodeURIComponent(id)}?alt=media`
+  );
+  return res.text();
+}
+
+/** Uploads the invoice-images JSON archive to the app's Drive folder. */
+export function uploadImagesBackupToDriveAuto({ prebuilt = null } = {}) {
+  return enqueueUpload(async () => {
+    const built = prebuilt || (await buildImagesBackupPayload());
+    if (!built?.payload?.meta?.totalImages) {
+      throw new Error('لا توجد صور مرفقة بالفواتير حالياً لرفعها إلى Google Drive.');
+    }
+    const session = { token: await authorizeDrive(), reauthorized: false };
+    const bytes = new TextEncoder().encode(built.json);
+    const uploaded = await uploadBytesToDrive(session, {
+      filename: built.filename,
+      mimeType: 'application/json',
+      bytes,
+    });
+    return {
+      ok: true,
+      filename: built.filename,
+      fileId: uploaded?.id || '',
+      folder: BACKUP_DIR,
+      totalImages: built.payload.meta.totalImages,
+      invoicesWithImages: built.payload.meta.invoicesWithImages,
+    };
+  });
+}
+
+/**
+ * Moves selected Google Drive files to Trash (`trashed: true`).
+ * Never permanently deletes files, so they remain recoverable for 30 days.
+ */
+export async function trashDriveFiles(fileIds = []) {
+  const ids = (Array.isArray(fileIds) ? fileIds : []).map((id) => String(id || '').trim()).filter(Boolean);
+  if (!ids.length) return { ok: true, trashed: [], failed: [] };
+  const session = { token: await authorizeDrive(), reauthorized: false };
+  const trashed = [];
+  const failed = [];
+
+  for (const id of ids) {
+    try {
+      await driveRequest(session, `${DRIVE_FILES_URL}/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trashed: true }),
+      });
+      trashed.push(id);
+    } catch (err) {
+      failed.push({ id, error: err?.message || 'فشل النقل إلى سلة المهملات' });
+    }
+  }
+  return { ok: failed.length === 0, trashed, failed };
+}
+
+/**
+ * Checks whether Android battery optimizations are ignored for this app.
+ * Returns { supported: false } on Web/PWA or older APKs without the new Java method.
+ */
+export async function getBatteryOptimizationStatus() {
+  if (!isDriveAutoSupported() || typeof GoogleDriveAuth.getBatteryOptimizationStatus !== 'function') {
+    return { supported: false, ignoring: null };
+  }
+  try {
+    const res = await GoogleDriveAuth.getBatteryOptimizationStatus();
+    if (!res || res.supported === false) return { supported: false, ignoring: null };
+    return { supported: true, ignoring: Boolean(res.ignoring) };
+  } catch {
+    return { supported: false, ignoring: null };
+  }
+}
+
+/** Opens the Android battery-optimization exemption prompt when supported. */
+export async function requestIgnoreBatteryOptimizations() {
+  if (!isDriveAutoSupported() || typeof GoogleDriveAuth.requestIgnoreBatteryOptimizations !== 'function') {
+    return { supported: false, opened: false };
+  }
+  try {
+    const res = await GoogleDriveAuth.requestIgnoreBatteryOptimizations();
+    return { supported: true, opened: Boolean(res?.opened), ignoring: Boolean(res?.ignoring) };
+  } catch (err) {
+    return { supported: true, opened: false, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Reads current online/WiFi/charging state for scheduled auto-backups.
+ * Falls back gracefully to Web APIs when the native plugin method is unavailable.
+ */
+export async function getNetworkAndPowerStatus() {
+  if (isDriveAutoSupported() && typeof GoogleDriveAuth.getNetworkAndPowerStatus === 'function') {
+    try {
+      const res = await GoogleDriveAuth.getNetworkAndPowerStatus();
+      return {
+        isOnline: res?.isOnline !== false,
+        isWifi: typeof res?.isWifi === 'boolean' ? res.isWifi : null,
+        isCharging: typeof res?.isCharging === 'boolean' ? res.isCharging : null,
+      };
+    } catch {
+      /* fall through to Web APIs */
+    }
+  }
+  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  let isWifi = null;
+  try {
+    const conn = navigator?.connection || navigator?.mozConnection || navigator?.webkitConnection;
+    if (conn?.type) {
+      isWifi = conn.type === 'wifi' || conn.type === 'ethernet';
+    }
+  } catch {
+    isWifi = null;
+  }
+  let isCharging = null;
+  try {
+    if (typeof navigator?.getBattery === 'function') {
+      const bat = await navigator.getBattery();
+      if (typeof bat?.charging === 'boolean') isCharging = bat.charging;
+    }
+  } catch {
+    isCharging = null;
+  }
+  return { isOnline, isWifi, isCharging };
+}
+

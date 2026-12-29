@@ -3,7 +3,25 @@
 import { Capacitor } from '@capacitor/core';
 import * as XLSX from 'xlsx';
 import { buildItemCatalog } from './auditor.js';
-import { exportAllIndexedDBData, replaceAllIndexedDBData, saveSafetySnapshotToIdb } from './db.js';
+import {
+  buildImagesBackupObject,
+  getBackupPrefs,
+  getImagesBackupFilename,
+  getTelegramConfig,
+  isTelegramConfigured,
+  planImagesRestore,
+  sanitizeBackupPrefix,
+  sendDocumentToTelegram,
+  validateImagesBackupObject,
+} from './backupScheduler.js';
+import {
+  exportAllIndexedDBData,
+  getInvoicesSync,
+  loadAllInvoicesBackground,
+  replaceAllIndexedDBData,
+  saveInvoicesBulk,
+  saveSafetySnapshotToIdb,
+} from './db.js';
 import { downloadFile, escapeSpreadsheetCell, normalizeArabic, normalizeUnit, roundMoney, toNumber } from './utils.js';
 
 // Arabic, user-facing backup folder inside Documents, easy to find in
@@ -85,7 +103,7 @@ const SECRET_KEY_PATTERN = /(api[_-]?key|secret|access[_-]?token|geminiApiKey)/i
 // Field names scrubbed recursively wherever they appear nested in backup
 // data (invoices, settings values, localStorage JSON, ...).
 const SECRET_FIELD_PATTERN =
-  /^(geminiApiKey|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret)$/i;
+  /^(geminiApiKey|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|bot[_-]?token|token|password|passwd|secret|client[_-]?secret)$/i;
 
 /**
  * Deep-copies `value`, blanking every secret-named field at any depth.
@@ -132,9 +150,9 @@ export function filterRestorableSettingsRows(rows) {
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.8.0';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.9.0';
   } catch {
-    return '2.8.0';
+    return '2.9.0';
   }
 }
 
@@ -151,9 +169,13 @@ export function formatLocalStamp(date = new Date()) {
   return { datePart, timePart };
 }
 
-export function getBackupFilename(date = new Date()) {
+export function getBackupFilename(date = new Date(), customPrefix = null) {
   const { datePart, timePart } = formatLocalStamp(date);
-  return `نسخة_مدقق_المشتريات_والكاشير_${datePart}_${timePart}.json`;
+  const prefix =
+    customPrefix !== null && customPrefix !== undefined
+      ? sanitizeBackupPrefix(customPrefix)
+      : getBackupPrefs().filenamePrefix;
+  return `${prefix}_${datePart}_${timePart}.json`;
 }
 
 export function getAutoSafetyFilename(date = new Date()) {
@@ -188,9 +210,10 @@ export function resolveUniqueBackupFilename(filename, existingNames = [], date =
 }
 
 // Saved files are grouped in the UI by kind so manual backups, automatic
-// pre-restore safety snapshots and Excel reports never blur together.
+// pre-restore safety snapshots, image archives and Excel reports never blur together.
 export const BACKUP_FILE_KINDS = {
   manual: { kind: 'manual', label: 'نسخ يدوية' },
+  images: { kind: 'images', label: 'صور الفواتير' },
   safety: { kind: 'safety', label: 'نسخ أمان تلقائية' },
   excel: { kind: 'excel', label: 'تقارير Excel' },
   other: { kind: 'other', label: 'ملفات أخرى' },
@@ -200,6 +223,7 @@ export function classifySavedBackupFile(filename) {
   const name = String(filename || '');
   // Arabic names (current) and legacy Taawon_* names (older versions).
   if (/^(نسخة_امان_|Taawon_AutoSafety_).*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.safety };
+  if (/(^|_)صور_|^Taawon_Images_/i.test(name) && /\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.images };
   if (/^(نسخة_مدقق_|Taawon_Backup_).*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.manual };
   if (/\.xlsx$/i.test(name)) return { ...BACKUP_FILE_KINDS.excel };
   if (/\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.manual };
@@ -1902,3 +1926,266 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
     },
   };
 }
+
+// ============================================================================
+// Invoice Attached Photos Backup, Sharing & Non-Destructive Restore
+// ============================================================================
+export async function buildImagesBackupPayload({ invoices = null } = {}) {
+  let sourceInvoices = invoices;
+  if (!Array.isArray(sourceInvoices)) {
+    try {
+      await loadAllInvoicesBackground();
+    } catch {
+      /* fall back to loaded invoices */
+    }
+    sourceInvoices = getInvoicesSync();
+  }
+  const prefix = getBackupPrefs().filenamePrefix;
+  const createdAtISO = new Date().toISOString();
+  const baseObj = buildImagesBackupObject({
+    invoices: sourceInvoices,
+    appName: BACKUP_APP_NAME,
+    appId: BACKUP_APP_ID,
+    appVersion: getAppVersion(),
+    createdAtISO,
+  });
+  const sha256 = await computeSha256Hex(JSON.stringify(baseObj.images));
+  const payload = {
+    ...baseObj,
+    integrity: {
+      algorithm: 'sha256',
+      sha256,
+    },
+  };
+  const json = JSON.stringify(payload);
+  const bytes = new Blob([json]).size;
+  return {
+    payload,
+    json,
+    bytes,
+    filename: getImagesBackupFilename(prefix, new Date(createdAtISO)),
+  };
+}
+
+export async function createAndSaveImagesBackup() {
+  const built = await buildImagesBackupPayload();
+  if (built.payload.meta.totalImages === 0) {
+    throw new Error('لا توجد صور مرفقة بالفواتير حالياً لنسخها احتياطياً.');
+  }
+  const saved = await saveFileToStorageOrDownload({
+    filename: built.filename,
+    content: built.json,
+    mimeType: 'application/json;charset=utf-8',
+  });
+  return {
+    ...saved,
+    payload: built.payload,
+    json: built.json,
+    totalImages: built.payload.meta.totalImages,
+    invoicesWithImages: built.payload.meta.invoicesWithImages,
+  };
+}
+
+async function shareExistingFileOrBlob({ saved, title, text, mimeType, binaryBytes, dialogTitle }) {
+  const shareMod = await loadSharePlugin();
+  if (shareMod?.Share && saved.uri) {
+    try {
+      await shareMod.Share.share({
+        title,
+        text,
+        files: [saved.uri],
+        dialogTitle,
+      });
+      setLastShareBackupAt(new Date().toISOString());
+      return { ok: true, mode: 'native-share', filename: saved.filename, path: saved.path };
+    } catch (err) {
+      const m = String(err?.message || '').toLowerCase();
+      if (m.includes('cancel')) {
+        return { ok: true, mode: 'cancelled', filename: saved.filename, path: saved.path };
+      }
+    }
+  }
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof File !== 'undefined' &&
+    binaryBytes
+  ) {
+    try {
+      const fileObj = new File([binaryBytes], saved.filename, { type: mimeType });
+      if (!navigator.canShare || navigator.canShare({ files: [fileObj] })) {
+        await navigator.share({ title, text, files: [fileObj] });
+        setLastShareBackupAt(new Date().toISOString());
+        return { ok: true, mode: 'web-share', filename: saved.filename, path: saved.path };
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        return { ok: true, mode: 'cancelled', filename: saved.filename, path: saved.path };
+      }
+    }
+  }
+  return { ok: true, mode: 'downloaded', filename: saved.filename, path: saved.path };
+}
+
+export async function shareImagesBackup() {
+  const saved = await createAndSaveImagesBackup();
+  const binaryBytes = new TextEncoder().encode(saved.json);
+  const res = await shareExistingFileOrBlob({
+    saved,
+    title: `نسخة صور الفواتير - ${BACKUP_APP_NAME}`,
+    text: `نسخة احتياطية لصور الفواتير (${saved.totalImages} صورة في ${saved.invoicesWithImages} فاتورة).\nالملف: ${saved.filename}`,
+    mimeType: 'application/json',
+    binaryBytes,
+    dialogTitle: 'مشاركة نسخة صور الفواتير',
+  });
+  return { ...res, totalImages: saved.totalImages, invoicesWithImages: saved.invoicesWithImages };
+}
+
+export async function validateAndParseImagesBackup(rawInput) {
+  const text = String(rawInput || '').trim();
+  if (!text) return { ok: false, error: 'الملف المختار فارغ.' };
+  const byteLength = new Blob([text]).size;
+  if (byteLength > MAX_BACKUP_FILE_BYTES) {
+    return {
+      ok: false,
+      error: `حجم ملف الصور (${(byteLength / (1024 * 1024)).toFixed(1)}MB) أكبر من الحد المسموح (${MAX_BACKUP_FILE_BYTES / (1024 * 1024)}MB).`,
+    };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'ملف نسخة الصور تالف أو ليس بصيغة JSON صالحة.' };
+  }
+  const check = validateImagesBackupObject(parsed, BACKUP_APP_ID);
+  if (!check.ok) return check;
+  if (parsed.integrity?.sha256) {
+    const computed = await computeSha256Hex(JSON.stringify(parsed.images));
+    if (computed !== String(parsed.integrity.sha256).toLowerCase()) {
+      return { ok: false, error: 'فشل التحقق من سلامة ملف الصور (SHA-256) — الملف تالف أو معدل.' };
+    }
+  }
+  return { ...check, integrityOk: Boolean(parsed.integrity?.sha256) };
+}
+
+export async function previewImagesRestorePlan(validated) {
+  try {
+    await loadAllInvoicesBackground();
+  } catch {
+    /* proceed with loaded invoices */
+  }
+  return planImagesRestore(getInvoicesSync(), validated?.images || []);
+}
+
+export async function applyImagesRestore(plan) {
+  if (!plan || !Array.isArray(plan.updates) || plan.updates.length === 0) {
+    return { ok: true, restoredInvoices: 0, totalImagesToRestore: 0 };
+  }
+  await saveInvoicesBulk(plan.updates);
+  return {
+    ok: true,
+    restoredInvoices: plan.updates.length,
+    totalImagesToRestore: plan.totalImagesToRestore || 0,
+  };
+}
+
+// ============================================================================
+// Telegram & Email Backup Helpers
+// ============================================================================
+export async function sendBackupToTelegramOrShare({
+  includeApiKey = false,
+  kind = 'data',
+  prebuilt = null,
+  automatic = false,
+} = {}) {
+  let filename;
+  let json;
+  let caption;
+  let backupCreatedAtISO = '';
+  if (kind === 'images') {
+    const built = prebuilt || (await buildImagesBackupPayload());
+    if (built.payload.meta.totalImages === 0) {
+      throw new Error('لا توجد صور مرفقة بالفواتير لإرسالها إلى تلجرام.');
+    }
+    filename = built.filename;
+    json = built.json;
+    caption = `نسخة صور الفواتير (${built.payload.meta.totalImages} صورة) — ${BACKUP_APP_NAME}`;
+  } else {
+    const built = prebuilt || (await buildBackupPayload({ includeApiKey: automatic ? false : includeApiKey }));
+    filename = built.filename;
+    backupCreatedAtISO = built.payload?.meta?.createdAtISO || '';
+    if (automatic && built.payload?.meta?.includesApiKey) {
+      const stripped = await stripSecretsFromBackupPayload(built.payload);
+      json = stripped.json;
+    } else {
+      json = built.json;
+    }
+    caption = `نسخة احتياطية — ${BACKUP_APP_NAME} (${built.payload?.meta?.counts?.purchaseInvoices || 0} فاتورة مشتريات / ${built.payload?.meta?.counts?.sales || 0} مبيعات)`;
+  }
+
+  const tgCfg = getTelegramConfig();
+  if (isTelegramConfigured(tgCfg)) {
+    await sendDocumentToTelegram({
+      botToken: tgCfg.botToken,
+      chatId: tgCfg.chatId,
+      filename,
+      content: json,
+      mimeType: 'application/json',
+      caption,
+    });
+    if (backupCreatedAtISO) setLastBackupAt(backupCreatedAtISO);
+    return { ok: true, mode: 'telegram-bot', filename };
+  }
+
+  if (automatic) {
+    throw new Error('إعدادات بوت التلجرام غير مضبوطة (أدخل Bot Token و Chat ID من إعدادات النسخ الاحتياطي).');
+  }
+
+  // Fallback for manual press when Bot API isn't configured: save + share sheet so user picks Telegram.
+  const saved = await saveFileToStorageOrDownload({
+    filename,
+    content: json,
+    mimeType: 'application/json;charset=utf-8',
+  });
+  if (backupCreatedAtISO) setLastBackupAt(backupCreatedAtISO);
+  const res = await shareExistingFileOrBlob({
+    saved,
+    title: caption,
+    text: `${caption}\nاختر تطبيق تلجرام لإرسال الملف.`,
+    mimeType: 'application/json',
+    binaryBytes: new TextEncoder().encode(json),
+    dialogTitle: 'إرسال النسخة إلى تلجرام',
+  });
+  return { ...res, mode: res.mode === 'downloaded' ? 'downloaded' : 'telegram-share' };
+}
+
+export async function shareBackupViaEmail({ recipient = '', includeApiKey = false } = {}) {
+  const built = await buildBackupPayload({ includeApiKey });
+  const saved = await saveFileToStorageOrDownload({
+    filename: built.filename,
+    content: built.json,
+    mimeType: 'application/json;charset=utf-8',
+  });
+  setLastBackupAt(built.payload.meta.createdAtISO);
+  const subject = `نسخة احتياطية - ${BACKUP_APP_NAME} (${formatLocalStamp().datePart})`;
+  const bodyText = `نسخة احتياطية من مدقق فواتير المشتريات والكاشير.\nالملف: ${saved.filename}\nعدد الفواتير: ${built.payload.meta.counts.purchaseInvoices}`;
+  const res = await shareExistingFileOrBlob({
+    saved,
+    title: subject,
+    text: bodyText,
+    mimeType: 'application/json',
+    binaryBytes: new TextEncoder().encode(built.json),
+    dialogTitle: 'إرسال النسخة عبر البريد الإلكتروني',
+  });
+  if (res.mode === 'downloaded' && typeof window !== 'undefined' && recipient) {
+    const mailto = `mailto:${encodeURIComponent(recipient)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(`${bodyText}\n\n(أرفق الملف المحفوظ: ${saved.filename})`)}`;
+    try {
+      window.location.href = mailto;
+    } catch {
+      /* ignore */
+    }
+    return { ...res, mailtoOpened: true };
+  }
+  return res;
+}
+
