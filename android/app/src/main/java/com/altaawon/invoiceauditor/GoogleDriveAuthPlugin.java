@@ -11,7 +11,6 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.android.gms.auth.api.identity.AuthorizationClient;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
-import com.google.android.gms.auth.api.identity.ClearTokenRequest;
 import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.common.api.Scope;
 
@@ -107,14 +106,8 @@ public class GoogleDriveAuthPlugin extends Plugin {
 
     @PluginMethod
     public void clearToken(PluginCall call) {
-        String token = call.getString("accessToken", "");
-        if (token == null || token.isEmpty()) {
-            call.resolve();
-            return;
-        }
-        ClearTokenRequest request = ClearTokenRequest.builder().setToken(token).build();
-        authClient().clearToken(request)
-                .addOnSuccessListener(unused -> call.resolve())
-                .addOnFailureListener(e -> call.resolve());
+        // Local unlink only: the JS side drops its stored state. Revoking the
+        // grant itself is done by the user in their Google account settings.
+        call.resolve();
     }
 }
