@@ -24,6 +24,10 @@ export const DEFAULT_SETTINGS = {
   lastReceiptSeq: 0,
   lastPaymentSeq: 0,
   lastJournalSeq: 0,
+  lastRemittanceSeq: 0,
+  lastExchangeSeq: 0,
+  lastAccountCode: 100,
+  accountGroups: [],
 };
 
 export const ARCHIVE_PAGE_SIZE = 30;
@@ -1224,6 +1228,49 @@ export async function deleteItemPack(name) {
 // Accounting Module («الحسابات والصناديق والقيود والسندات»)
 // ============================================================================
 
+export function getAccountGroups() {
+  return Array.isArray(settingsCache.accountGroups) ? [...settingsCache.accountGroups] : [];
+}
+
+export async function saveAccountGroup(group) {
+  const name = String(group?.name || '').trim();
+  if (!name) throw new Error('يرجى إدخال اسم التصنيف.');
+  const existing = getAccountGroups();
+  const id =
+    String(group?.id || '').trim() ||
+    `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const entry = {
+    id,
+    name,
+    defaultType: String(group?.defaultType || 'customer'),
+    icon: String(group?.icon || 'folder'),
+    tone: String(group?.tone || 'blue'),
+    sortOrder: Number.isFinite(Number(group?.sortOrder)) ? Number(group.sortOrder) : existing.length + 10,
+    isSystem: Boolean(group?.isSystem),
+  };
+  const idx = existing.findIndex((g) => g.id === id);
+  const next = idx >= 0 ? existing.map((g, i) => (i === idx ? { ...g, ...entry } : g)) : [...existing, entry];
+  await updateSettings({ accountGroups: next });
+  return entry;
+}
+
+export async function deleteAccountGroup(id) {
+  const existing = getAccountGroups();
+  const next = existing.filter((g) => g.id !== id || g.isSystem);
+  await updateSettings({ accountGroups: next });
+}
+
+export async function getNextAccountCode() {
+  let maxCode = Number(settingsCache.lastAccountCode) || 100;
+  for (const acc of accountsCache.values()) {
+    const n = parseInt(String(acc.accountCode || '').replace(/\D+/g, ''), 10);
+    if (Number.isFinite(n) && n > maxCode && n < 1000000) maxCode = n;
+  }
+  const next = maxCode + 1;
+  await updateSettings({ lastAccountCode: next });
+  return String(next);
+}
+
 export function getAccountsSync() {
   return Array.from(accountsCache.values()).sort((a, b) => {
     const typeDiff = String(a.type || '').localeCompare(String(b.type || ''));
@@ -1245,12 +1292,27 @@ export async function saveAccount(account) {
     String(account.id || '').trim() ||
     `acc_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const prev = accountsCache.get(id) || null;
+  let accountCode = String(account.accountCode ?? prev?.accountCode ?? '').trim();
+  let codeSeqToPersist = null;
+  if (!accountCode && !account.isSystem && !prev?.isSystem) {
+    let maxCode = Number(settingsCache.lastAccountCode) || 100;
+    for (const acc of accountsCache.values()) {
+      const n = parseInt(String(acc.accountCode || '').replace(/\D+/g, ''), 10);
+      if (Number.isFinite(n) && n > maxCode && n < 1000000) maxCode = n;
+    }
+    maxCode += 1;
+    accountCode = String(maxCode);
+    codeSeqToPersist = maxCode;
+  }
   const record = {
     ...prev,
     ...account,
     id,
     name: String(account.name).trim(),
     code: String(account.code ?? prev?.code ?? '').trim(),
+    accountCode,
+    groupId: String(account.groupId ?? prev?.groupId ?? '').trim(),
+    creditLimit: Math.max(0, Number(account.creditLimit ?? prev?.creditLimit ?? 0) || 0),
     phone: String(account.phone ?? prev?.phone ?? '').trim(),
     notes: String(account.notes ?? prev?.notes ?? '').trim(),
     linkedEntityKey: String(account.linkedEntityKey ?? prev?.linkedEntityKey ?? '').trim(),
@@ -1264,11 +1326,18 @@ export async function saveAccount(account) {
     updatedAt: now,
   };
   accountsCache.set(id, record);
+  if (codeSeqToPersist !== null) {
+    settingsCache = { ...settingsCache, lastAccountCode: codeSeqToPersist };
+  }
   try {
     const db = await openDatabase();
     if (db.objectStoreNames.contains('accounts')) {
-      const tx = db.transaction('accounts', 'readwrite');
+      const stores = codeSeqToPersist !== null ? ['accounts', 'settings'] : ['accounts'];
+      const tx = db.transaction(stores, 'readwrite');
       tx.objectStore('accounts').put(record);
+      if (codeSeqToPersist !== null) {
+        tx.objectStore('settings').put({ key: 'lastAccountCode', value: codeSeqToPersist });
+      }
       await new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
@@ -1335,6 +1404,8 @@ export function getJournalEntrySync(id) {
 function accountingSeqKey(entryType) {
   if (entryType === 'receipt') return 'lastReceiptSeq';
   if (entryType === 'payment') return 'lastPaymentSeq';
+  if (entryType === 'remittance') return 'lastRemittanceSeq';
+  if (entryType === 'exchange') return 'lastExchangeSeq';
   return 'lastJournalSeq';
 }
 
@@ -1342,12 +1413,7 @@ export function getCurrentMaxAccountingSeq(entryType) {
   const key = accountingSeqKey(entryType);
   let maxSeq = Number(settingsCache[key]) || 0;
   for (const je of journalEntriesCache.values()) {
-    const sameBucket =
-      entryType === 'receipt'
-        ? je.entryType === 'receipt'
-        : entryType === 'payment'
-          ? je.entryType === 'payment'
-          : je.entryType !== 'receipt' && je.entryType !== 'payment';
+    const sameBucket = accountingSeqKey(je.entryType) === key;
     if (!sameBucket) continue;
     const seq = Number(je.seq) || 0;
     if (seq > maxSeq) maxSeq = seq;
@@ -1363,34 +1429,51 @@ export async function getNextAccountingSeq(entryType) {
 }
 
 export async function saveJournalEntry(entry) {
-  if (!entry || typeof entry !== 'object' || !Array.isArray(entry.lines) || entry.lines.length < 2) {
-    throw new Error('بيانات القيد أو السند غير صالحة.');
-  }
+  const saved = await saveJournalEntriesBulk([entry]);
+  return saved[0];
+}
+
+export async function saveJournalEntriesBulk(entries = []) {
   const now = Date.now();
-  const id =
-    String(entry.id || '').trim() ||
-    `je_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  const prev = journalEntriesCache.get(id) || null;
-  const seqKey = accountingSeqKey(entry.entryType);
-  const seq = Number(entry.seq) || Number(prev?.seq) || getCurrentMaxAccountingSeq(entry.entryType) + 1;
-  const record = {
-    ...prev,
-    ...entry,
-    id,
-    seq,
-    createdAt: entry.createdAt || prev?.createdAt || now,
-    updatedAt: now,
-  };
-  journalEntriesCache.set(id, record);
-  const seqVal = Math.max(Number(settingsCache[seqKey]) || 0, seq);
-  settingsCache = { ...settingsCache, [seqKey]: seqVal };
+  const records = [];
+  const seqUpdates = {};
+  const prevMap = new Map();
+
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || typeof entry !== 'object' || !Array.isArray(entry.lines) || entry.lines.length < 2) {
+      throw new Error('بيانات القيد أو السند غير صالحة.');
+    }
+    const id =
+      String(entry.id || '').trim() ||
+      `je_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const prev = journalEntriesCache.get(id) || null;
+    prevMap.set(id, prev);
+    const seqKey = accountingSeqKey(entry.entryType);
+    const seq = Number(entry.seq) || Number(prev?.seq) || getCurrentMaxAccountingSeq(entry.entryType) + 1;
+    const record = {
+      ...prev,
+      ...entry,
+      id,
+      seq,
+      createdAt: entry.createdAt || prev?.createdAt || now,
+      updatedAt: now,
+    };
+    journalEntriesCache.set(id, record);
+    const curSeqVal = Math.max(Number(settingsCache[seqKey]) || 0, Number(seqUpdates[seqKey]) || 0, seq);
+    seqUpdates[seqKey] = curSeqVal;
+    settingsCache = { ...settingsCache, [seqKey]: curSeqVal };
+    records.push(record);
+  }
+  if (!records.length) return [];
 
   try {
     const db = await openDatabase();
     if (db.objectStoreNames.contains('journalEntries')) {
       const tx = db.transaction(['journalEntries', 'settings'], 'readwrite');
-      tx.objectStore('journalEntries').put(record);
-      tx.objectStore('settings').put({ key: seqKey, value: seqVal });
+      const jeStore = tx.objectStore('journalEntries');
+      const setStore = tx.objectStore('settings');
+      for (const r of records) jeStore.put(r);
+      for (const [k, v] of Object.entries(seqUpdates)) setStore.put({ key: k, value: v });
       await new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
@@ -1403,8 +1486,10 @@ export async function saveJournalEntry(entry) {
     const fallbackOk = persistFallback();
     emit();
     if (!fallbackOk) {
-      if (prev) journalEntriesCache.set(id, prev);
-      else journalEntriesCache.delete(id);
+      for (const [id, prev] of prevMap.entries()) {
+        if (prev) journalEntriesCache.set(id, prev);
+        else journalEntriesCache.delete(id);
+      }
       throw new Error('تعذر حفظ السند/القيد في قاعدة البيانات والتخزين الاحتياطي.');
     }
     const warning = new Error('حُفظ السند/القيد في التخزين الاحتياطي المحلي فقط بسبب تعذر الوصول لقاعدة البيانات.');
@@ -1413,16 +1498,26 @@ export async function saveJournalEntry(entry) {
     throw warning;
   }
   emit();
-  return record;
+  return records;
 }
 
 export async function deleteJournalEntry(id) {
-  journalEntriesCache.delete(id);
+  const target = journalEntriesCache.get(id);
+  const toDeleteIds = [id];
+  if (target?.fxGroupId) {
+    for (const [jeId, je] of journalEntriesCache.entries()) {
+      if (je?.fxGroupId === target.fxGroupId && jeId !== id) {
+        toDeleteIds.push(jeId);
+      }
+    }
+  }
+  for (const delId of toDeleteIds) journalEntriesCache.delete(delId);
   try {
     const db = await openDatabase();
     if (db.objectStoreNames.contains('journalEntries')) {
       const tx = db.transaction('journalEntries', 'readwrite');
-      tx.objectStore('journalEntries').delete(id);
+      const store = tx.objectStore('journalEntries');
+      for (const delId of toDeleteIds) store.delete(delId);
       await new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);

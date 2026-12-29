@@ -16,6 +16,8 @@ export const SYSTEM_ACCOUNT_IDS = Object.freeze({
   SALES_REVENUE: 'acc_sales_rev',
   PURCHASES_EXPENSE: 'acc_purchases_exp',
   CAPITAL: 'acc_capital',
+  FX_CLEARING: 'acc_fx_clearing',
+  TRANSFER_FEES: 'acc_exp_fees',
 });
 
 export const ACCOUNT_TYPES = Object.freeze({
@@ -29,9 +31,20 @@ export const ACCOUNT_TYPES = Object.freeze({
   other: { key: 'other', label: 'حساب آخر', plural: 'حسابات أخرى', normalSide: 'debit', icon: 'fileText' },
 });
 
+export const DEFAULT_ACCOUNT_GROUPS = Object.freeze([
+  { id: 'grp_customers', name: 'العملاء', defaultType: 'customer', icon: 'userPlus', tone: 'blue', sortOrder: 1, isSystem: true },
+  { id: 'grp_suppliers', name: 'الموزعون والموردون', defaultType: 'supplier', icon: 'store', tone: 'orange', sortOrder: 2, isSystem: true },
+  { id: 'grp_boxes', name: 'الصناديق والبنوك', defaultType: 'cash', icon: 'cash', tone: 'green', sortOrder: 3, isSystem: true },
+  { id: 'grp_expenses', name: 'المصروفات', defaultType: 'expense', icon: 'trendingUp', tone: 'red', sortOrder: 4, isSystem: true },
+  { id: 'grp_revenue', name: 'الإيرادات ورأس المال', defaultType: 'revenue', icon: 'shield', tone: 'blue', sortOrder: 5, isSystem: true },
+  { id: 'grp_other', name: 'حسابات أخرى', defaultType: 'other', icon: 'folder', tone: 'slate', sortOrder: 6, isSystem: true },
+]);
+
 export const ENTRY_TYPES = Object.freeze({
   receipt: { key: 'receipt', label: 'سند قبض', prefix: 'RV' },
   payment: { key: 'payment', label: 'سند صرف', prefix: 'PV' },
+  remittance: { key: 'remittance', label: 'حوالة', prefix: 'TR' },
+  exchange: { key: 'exchange', label: 'صرف عملات', prefix: 'FX' },
   simple: { key: 'simple', label: 'قيد بسيط', prefix: 'JV' },
   compound: { key: 'compound', label: 'قيد مركب', prefix: 'JV' },
   opening: { key: 'opening', label: 'رصيد افتتاحي', prefix: 'OP' },
@@ -51,44 +64,78 @@ export const DEFAULT_SYSTEM_ACCOUNTS = Object.freeze([
     code: '101',
     name: 'الصندوق الرئيسي',
     type: 'cash',
+    groupId: 'grp_boxes',
     isSystem: true,
     phone: '',
     notes: 'صندوق النقدية الافتراضي للمحل',
     linkedEntityKey: '',
     openingBalances: {},
+    creditLimit: 0,
   },
   {
     id: SYSTEM_ACCOUNT_IDS.CAPITAL,
     code: '301',
     name: 'رأس المال',
     type: 'equity',
+    groupId: 'grp_revenue',
     isSystem: true,
     phone: '',
     notes: 'حساب حقوق الملكية ورأس المال',
     linkedEntityKey: '',
     openingBalances: {},
+    creditLimit: 0,
   },
   {
     id: SYSTEM_ACCOUNT_IDS.SALES_REVENUE,
     code: '401',
     name: 'إيرادات المبيعات',
     type: 'revenue',
+    groupId: 'grp_revenue',
     isSystem: true,
     phone: '',
     notes: 'تُرحّل إليه فواتير الكاشير تلقائياً',
     linkedEntityKey: '',
     openingBalances: {},
+    creditLimit: 0,
   },
   {
     id: SYSTEM_ACCOUNT_IDS.PURCHASES_EXPENSE,
     code: '501',
     name: 'مشتريات البضاعة',
     type: 'expense',
+    groupId: 'grp_expenses',
     isSystem: true,
     phone: '',
     notes: 'تُرحّل إليه فواتير المشتريات المصنفة نقداً أو آجلاً',
     linkedEntityKey: '',
     openingBalances: {},
+    creditLimit: 0,
+  },
+  {
+    id: SYSTEM_ACCOUNT_IDS.TRANSFER_FEES,
+    code: '502',
+    name: 'عمولات ورسوم الحوالات',
+    type: 'expense',
+    groupId: 'grp_expenses',
+    isSystem: true,
+    phone: '',
+    notes: 'رسوم وعمولات الحوالات المالية والبنكية',
+    linkedEntityKey: '',
+    openingBalances: {},
+    creditLimit: 0,
+  },
+  {
+    id: SYSTEM_ACCOUNT_IDS.FX_CLEARING,
+    code: '901',
+    name: 'وسيط صرف العملات',
+    type: 'other',
+    groupId: 'grp_other',
+    isSystem: true,
+    phone: '',
+    notes: 'حساب وسيط لموازنة قيود صرف العملات بكل عملة على حدة',
+    linkedEntityKey: '',
+    openingBalances: {},
+    creditLimit: 0,
   },
 ]);
 
@@ -1114,3 +1161,492 @@ export function buildStatementCsv(statement, account) {
 
   return '\uFEFF' + [headers.map(csvEsc).join(','), ...outRows].join('\r\n');
 }
+
+// ============================================================================
+// Custom Account Groups, Smart Period Filters, Remittances & Currency Exchange
+// (Matches the fast daily workflow of Smart Accountant Pro)
+// ============================================================================
+
+export function defaultGroupIdForType(type) {
+  switch (type) {
+    case 'customer': return 'grp_customers';
+    case 'supplier': return 'grp_suppliers';
+    case 'cash':
+    case 'bank': return 'grp_boxes';
+    case 'expense': return 'grp_expenses';
+    case 'revenue':
+    case 'equity': return 'grp_revenue';
+    default: return 'grp_other';
+  }
+}
+
+export function getEffectiveAccountGroups(customGroups = []) {
+  const byId = new Map();
+  for (const g of DEFAULT_ACCOUNT_GROUPS) {
+    byId.set(g.id, { ...g });
+  }
+  let maxOrder = DEFAULT_ACCOUNT_GROUPS.length;
+  for (const raw of Array.isArray(customGroups) ? customGroups : []) {
+    if (!raw?.id || !String(raw.name || '').trim()) continue;
+    const prev = byId.get(raw.id);
+    maxOrder += 1;
+    byId.set(raw.id, {
+      id: String(raw.id),
+      name: String(raw.name).trim(),
+      defaultType: ACCOUNT_TYPES[raw.defaultType] ? raw.defaultType : prev?.defaultType || 'customer',
+      icon: String(raw.icon || prev?.icon || 'folder'),
+      tone: String(raw.tone || prev?.tone || 'blue'),
+      sortOrder: Number.isFinite(Number(raw.sortOrder)) ? Number(raw.sortOrder) : prev?.sortOrder || maxOrder,
+      isSystem: Boolean(prev?.isSystem || raw.isSystem),
+    });
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => (a.sortOrder || 999) - (b.sortOrder || 999) || a.name.localeCompare(b.name, 'ar')
+  );
+}
+
+export function resolveAccountGroupId(account, groups = DEFAULT_ACCOUNT_GROUPS) {
+  const rawId = String(account?.groupId || '').trim();
+  if (rawId && groups.some((g) => g.id === rawId)) return rawId;
+  return defaultGroupIdForType(account?.type);
+}
+
+function pad2Iso(n) {
+  return String(Math.max(0, Math.floor(Number(n) || 0))).padStart(2, '0');
+}
+
+function formatDateLocal(d) {
+  return `${d.getFullYear()}-${pad2Iso(d.getMonth() + 1)}-${pad2Iso(d.getDate())}`;
+}
+
+export function computePeriodDateRange(period = 'all', anchorISO = todayISO()) {
+  if (!period || period === 'all') return { fromDate: '', toDate: '' };
+  const clean = /^\d{4}-\d{2}-\d{2}$/.test(String(anchorISO || '')) ? anchorISO : todayISO();
+  const [y, m, d] = clean.split('-').map((x) => parseInt(x, 10));
+  if (period === 'daily') {
+    return { fromDate: clean, toDate: clean };
+  }
+  if (period === 'monthly') {
+    const start = new Date(y, m - 1, 1);
+    const end = new Date(y, m, 0);
+    return { fromDate: formatDateLocal(start), toDate: formatDateLocal(end) };
+  }
+  if (period === 'yearly') {
+    return { fromDate: `${y}-01-01`, toDate: `${y}-12-31` };
+  }
+  return { fromDate: '', toDate: '' };
+}
+
+export function shiftDateRange(period = 'monthly', fromDate = '', toDate = '', direction = 1) {
+  const step = direction < 0 ? -1 : 1;
+  const baseStr = /^\d{4}-\d{2}-\d{2}$/.test(String(fromDate || ''))
+    ? fromDate
+    : /^\d{4}-\d{2}-\d{2}$/.test(String(toDate || ''))
+      ? toDate
+      : todayISO();
+  const [y, m, d] = baseStr.split('-').map((x) => parseInt(x, 10));
+  if (period === 'daily') {
+    const dt = new Date(y, m - 1, d + step);
+    const iso = formatDateLocal(dt);
+    return { fromDate: iso, toDate: iso };
+  }
+  if (period === 'yearly') {
+    return { fromDate: `${y + step}-01-01`, toDate: `${y + step}-12-31` };
+  }
+  // default: monthly step
+  const dt = new Date(y, m - 1 + step, 1);
+  return computePeriodDateRange('monthly', formatDateLocal(dt));
+}
+
+/**
+ * Computes dashboard group cards with exact per-currency debit/credit/net totals
+ * (never mixing currencies into a single number).
+ */
+export function computeDashboardGroups({ ledger, customGroups = [], currency = 'YER' } = {}) {
+  const groups = getEffectiveAccountGroups(customGroups);
+  const balanceMap = computeAllAccountBalances(ledger);
+  const activeCur = CURRENCIES[currency] ? currency : 'YER';
+
+  return groups.map((group) => {
+    const members = (ledger?.accounts || []).filter(
+      (acc) => resolveAccountGroupId(acc, groups) === group.id
+    );
+    let debitTotal = 0; // عليه / مدين (positive netDebit)
+    let creditTotal = 0; // له / دائن (negative netDebit)
+    let txCount = 0;
+    const perCurrencyNet = {};
+
+    for (const acc of members) {
+      const list = getAccountBalancesList(balanceMap, acc.id);
+      for (const b of list) {
+        if (b.amount >= BALANCE_EPS) {
+          perCurrencyNet[b.currency] = roundMoney((perCurrencyNet[b.currency] || 0) + b.netDebit, 2);
+        }
+        if (b.currency === activeCur) {
+          txCount += b.txCount || 0;
+          if (b.netDebit > BALANCE_EPS) debitTotal = roundMoney(debitTotal + b.netDebit, 2);
+          else if (b.netDebit < -BALANCE_EPS) creditTotal = roundMoney(creditTotal + Math.abs(b.netDebit), 2);
+        }
+      }
+    }
+
+    const netDebit = roundMoney(debitTotal - creditTotal, 2);
+    const otherCurrencies = Object.entries(perCurrencyNet)
+      .filter(([cur, val]) => cur !== activeCur && Math.abs(val) >= BALANCE_EPS)
+      .map(([cur, val]) => ({ currency: cur, netDebit: val }));
+
+    return {
+      ...group,
+      accountCount: members.length,
+      currency: activeCur,
+      debitTotal,
+      creditTotal,
+      netDebit,
+      txCount,
+      otherCurrencies,
+    };
+  });
+}
+
+/**
+ * Computes the Smart-Accountant-style Group Detail view:
+ * per-account rows filtered by date range & currency, transaction count badge,
+ * credit limit warning, flexible sorting, and sticky bottom summary bar.
+ */
+export function buildGroupSummary({
+  ledger,
+  customGroups = [],
+  groupId,
+  currency = 'YER',
+  filterByCurrency = true,
+  fromDate = '',
+  toDate = '',
+  sortBy = 'date', // 'date' | 'name' | 'balance' | 'txCount'
+  sortDir = 'desc', // 'asc' | 'desc'
+  searchQuery = '',
+} = {}) {
+  const groups = getEffectiveAccountGroups(customGroups);
+  const group = groups.find((g) => g.id === groupId) || groups[0];
+  const activeCur = CURRENCIES[currency] ? currency : 'YER';
+  const cleanFrom = String(fromDate || '').slice(0, 10);
+  const cleanTo = String(toDate || '').slice(0, 10);
+  const q = normalizeArabic(searchQuery);
+
+  const memberIds = new Set();
+  const members = (ledger?.accounts || []).filter((acc) => {
+    const match = resolveAccountGroupId(acc, groups) === group.id;
+    if (!match) return false;
+    if (q && !normalizeArabic(`${acc.name} ${acc.code || ''} ${acc.accountCode || ''} ${acc.phone || ''}`).includes(q)) {
+      return false;
+    }
+    memberIds.add(acc.id);
+    return true;
+  });
+
+  // Aggregate movements per account respecting date range & currency filter
+  const statsByAcc = new Map();
+  for (const acc of members) {
+    statsByAcc.set(acc.id, {
+      debit: 0,
+      credit: 0,
+      txCount: 0,
+      latestDate: '',
+      latestTs: 0,
+      byCurrency: {},
+    });
+  }
+
+  for (const entry of ledger?.entries || []) {
+    const eCur = entry?.currency || 'YER';
+    const eDate = String(entry?.date || '').slice(0, 10);
+    if (!entry.isOpening) {
+      if (cleanFrom && eDate && eDate < cleanFrom) continue;
+      if (cleanTo && eDate && eDate > cleanTo) continue;
+    } else if (cleanTo && eDate && eDate > cleanTo) {
+      continue;
+    }
+
+    for (const line of entry.lines || []) {
+      const st = statsByAcc.get(line?.accountId);
+      if (!st) continue;
+      const d = Math.max(0, toNumber(line.debit, 0));
+      const c = Math.max(0, toNumber(line.credit, 0));
+      if (!st.byCurrency[eCur]) st.byCurrency[eCur] = { debit: 0, credit: 0, txCount: 0 };
+      st.byCurrency[eCur].debit = roundMoney(st.byCurrency[eCur].debit + d, 2);
+      st.byCurrency[eCur].credit = roundMoney(st.byCurrency[eCur].credit + c, 2);
+      if (!entry.isOpening) st.byCurrency[eCur].txCount += 1;
+
+      if (!filterByCurrency || eCur === activeCur) {
+        if (eCur === activeCur || !filterByCurrency) {
+          // Bottom summary strictly tracks activeCur so currencies are NEVER summed together!
+          if (eCur === activeCur) {
+            st.debit = roundMoney(st.debit + d, 2);
+            st.credit = roundMoney(st.credit + c, 2);
+            if (!entry.isOpening) st.txCount += 1;
+          }
+          if (!entry.isOpening && eDate) {
+            if (eDate > st.latestDate) st.latestDate = eDate;
+            const ts = Number(entry.createdAt || entry.updatedAt || 0);
+            if (ts > st.latestTs) st.latestTs = ts;
+          }
+        }
+      }
+    }
+  }
+
+  const rows = members.map((acc) => {
+    const st = statsByAcc.get(acc.id);
+    const netDebit = roundMoney(st.debit - st.credit, 2);
+    const desc = describeAccountBalance(acc.type, netDebit);
+    const creditLimit = Math.max(0, toNumber(acc.creditLimit, 0));
+    const overLimit =
+      creditLimit > 0 &&
+      ((acc.type === 'supplier' && netDebit < -creditLimit) ||
+        (acc.type !== 'supplier' && netDebit > creditLimit));
+    const otherBalances = Object.entries(st.byCurrency)
+      .filter(([cur, v]) => cur !== activeCur && Math.abs(v.debit - v.credit) >= BALANCE_EPS)
+      .map(([cur, v]) => {
+        const net = roundMoney(v.debit - v.credit, 2);
+        return { currency: cur, ...describeAccountBalance(acc.type, net) };
+      });
+    const totalTxAll = filterByCurrency
+      ? st.txCount
+      : Object.values(st.byCurrency).reduce((s, v) => s + v.txCount, 0);
+
+    return {
+      ...acc,
+      displayCode: acc.accountCode || acc.code || '',
+      creditLimit,
+      overLimit,
+      currency: activeCur,
+      debit: st.debit,
+      credit: st.credit,
+      netDebit,
+      balanceAmount: desc.amount,
+      balanceSide: desc.side,
+      balanceLabel: desc.shortLabel,
+      txCount: totalTxAll,
+      latestDate: st.latestDate,
+      latestTs: st.latestTs,
+      otherBalances,
+    };
+  });
+
+  const dir = sortDir === 'asc' ? 1 : -1;
+  rows.sort((a, b) => {
+    if (sortBy === 'name') return dir * a.name.localeCompare(b.name, 'ar');
+    if (sortBy === 'balance') {
+      const diff = Math.abs(a.netDebit) - Math.abs(b.netDebit);
+      if (Math.abs(diff) > BALANCE_EPS) return dir * diff;
+    } else if (sortBy === 'txCount') {
+      const diff = a.txCount - b.txCount;
+      if (diff !== 0) return dir * diff;
+    } else {
+      // 'date'
+      const d = String(a.latestDate || '').localeCompare(String(b.latestDate || ''));
+      if (d !== 0) return dir * d;
+      const t = (a.latestTs || 0) - (b.latestTs || 0);
+      if (t !== 0) return dir * t;
+    }
+    return a.name.localeCompare(b.name, 'ar');
+  });
+
+  // Sticky bottom summary totals (strictly in activeCur!)
+  let totalDebitSide = 0; // مجموع الأرصدة «عليه»
+  let totalCreditSide = 0; // مجموع الأرصدة «له»
+  for (const r of rows) {
+    if (r.netDebit > BALANCE_EPS) totalDebitSide = roundMoney(totalDebitSide + r.netDebit, 2);
+    else if (r.netDebit < -BALANCE_EPS) totalCreditSide = roundMoney(totalCreditSide + Math.abs(r.netDebit), 2);
+  }
+  const netDebit = roundMoney(totalDebitSide - totalCreditSide, 2);
+
+  return {
+    group,
+    currency: activeCur,
+    rows,
+    totalDebitSide,
+    totalCreditSide,
+    netDebit,
+    netAmount: Math.abs(netDebit),
+    netSide: Math.abs(netDebit) < BALANCE_EPS ? 'zero' : netDebit > 0 ? 'debit' : 'credit',
+    netLabel: Math.abs(netDebit) < BALANCE_EPS ? 'متزن' : netDebit > 0 ? 'عليه' : 'له',
+  };
+}
+
+/**
+ * Remittance / Transfer voucher («حوالة جديدة»):
+ * Optional transfer fee produces a balanced 3-line compound entry.
+ */
+export function buildRemittanceEntry({
+  id = '',
+  seq = 1,
+  refNumber = '',
+  date = todayISO(),
+  currency = 'YER',
+  amount,
+  feeAmount = 0,
+  fromAccountId,
+  toAccountId,
+  feeAccountId = SYSTEM_ACCOUNT_IDS.TRANSFER_FEES,
+  referenceNumber = '',
+  memo = '',
+}) {
+  const amt = roundMoney(toNumber(amount, NaN), 2);
+  const fee = roundMoney(Math.max(0, toNumber(feeAmount, 0)), 2);
+  const totalOut = roundMoney(amt + fee, 2);
+  const baseMemo = String(memo || '').trim() || 'حوالة مالية';
+  const lines = [
+    { accountId: toAccountId, debit: amt, credit: 0, memo: baseMemo },
+  ];
+  if (fee > 0) {
+    lines.push({
+      accountId: feeAccountId || SYSTEM_ACCOUNT_IDS.TRANSFER_FEES,
+      debit: fee,
+      credit: 0,
+      memo: `عمولة حوالة — ${baseMemo}`,
+    });
+  }
+  lines.push({ accountId: fromAccountId, debit: 0, credit: totalOut, memo: baseMemo });
+
+  return {
+    id: id || `je_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    entryType: 'remittance',
+    seq,
+    refNumber: refNumber || makeVoucherRef('remittance', seq),
+    date: String(date || todayISO()).slice(0, 10),
+    currency,
+    paymentMethod: 'transfer',
+    feeAmount: fee,
+    referenceNumber: String(referenceNumber || '').trim(),
+    memo: baseMemo,
+    lines,
+  };
+}
+
+/**
+ * Multi-currency Exchange («صرف عملات»):
+ * Produces TWO single-currency balanced journal entries sharing `fxGroupId`,
+ * routed through FX_CLEARING so no currency ledger is ever unbalanced or mixed!
+ */
+export function buildExchangeEntryPair({
+  seq = 1,
+  date = todayISO(),
+  fromCurrency = 'SAR',
+  fromAmount,
+  fromAccountId = SYSTEM_ACCOUNT_IDS.CASH_MAIN,
+  toCurrency = 'YER',
+  toAmount,
+  toAccountId = SYSTEM_ACCOUNT_IDS.CASH_MAIN,
+  exchangeRate = 0,
+  referenceNumber = '',
+  memo = '',
+}) {
+  const outAmt = roundMoney(toNumber(fromAmount, NaN), 2);
+  const inAmt = roundMoney(toNumber(toAmount, NaN), 2);
+  const rate =
+    Number.isFinite(toNumber(exchangeRate, NaN)) && toNumber(exchangeRate, 0) > 0
+      ? roundMoney(toNumber(exchangeRate, 0), 4)
+      : outAmt > 0 && inAmt > 0
+        ? roundMoney(inAmt / outAmt, 4)
+        : 0;
+  const fxGroupId = `fx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const ref = makeVoucherRef('exchange', seq);
+  const cleanDate = String(date || todayISO()).slice(0, 10);
+  const note = String(memo || '').trim() || `صرف عملات: ${outAmt} ${fromCurrency} ← ${inAmt} ${toCurrency}${rate ? ` (السعر ${rate})` : ''}`;
+
+  const outLeg = {
+    id: `${fxGroupId}_out`,
+    fxGroupId,
+    fxRole: 'out',
+    fxRate: rate,
+    fxPair: `${fromCurrency}->${toCurrency}`,
+    entryType: 'exchange',
+    seq,
+    refNumber: ref,
+    date: cleanDate,
+    currency: fromCurrency,
+    paymentMethod: 'cash',
+    referenceNumber: String(referenceNumber || '').trim(),
+    memo: note,
+    lines: [
+      { accountId: SYSTEM_ACCOUNT_IDS.FX_CLEARING, debit: outAmt, credit: 0, memo: `بيع ${fromCurrency}` },
+      { accountId: fromAccountId, debit: 0, credit: outAmt, memo: note },
+    ],
+  };
+
+  const inLeg = {
+    id: `${fxGroupId}_in`,
+    fxGroupId,
+    fxRole: 'in',
+    fxRate: rate,
+    fxPair: `${fromCurrency}->${toCurrency}`,
+    entryType: 'exchange',
+    seq,
+    refNumber: ref,
+    date: cleanDate,
+    currency: toCurrency,
+    paymentMethod: 'cash',
+    referenceNumber: String(referenceNumber || '').trim(),
+    memo: note,
+    lines: [
+      { accountId: toAccountId, debit: inAmt, credit: 0, memo: note },
+      { accountId: SYSTEM_ACCOUNT_IDS.FX_CLEARING, debit: 0, credit: inAmt, memo: `شراء ${toCurrency}` },
+    ],
+  };
+
+  return { fxGroupId, rate, outLeg, inLeg };
+}
+
+export function buildGroupCsv(groupSummary) {
+  const headers = [
+    'رقم الحساب',
+    'الاسم',
+    'الهاتف',
+    'سقف المديونية',
+    'عدد الحركات',
+    'مدين (عليه)',
+    'دائن (له)',
+    'صافي الرصيد',
+    'الحالة',
+    'العملة',
+    'آخر حركة',
+  ];
+  const csvEsc = (v) =>
+    `"${String(typeof v === 'string' ? escapeSpreadsheetCell(v) : (v ?? '')).replaceAll('"', '""')}"`;
+  const rows = (groupSummary?.rows || []).map((r) =>
+    [
+      r.displayCode || '',
+      r.name,
+      r.phone || '',
+      r.creditLimit || 0,
+      r.txCount || 0,
+      r.debit || 0,
+      r.credit || 0,
+      r.balanceAmount || 0,
+      r.balanceLabel || 'متزن',
+      groupSummary.currency,
+      r.latestDate || '',
+    ]
+      .map(csvEsc)
+      .join(',')
+  );
+  rows.push(
+    [
+      '',
+      `إجمالي ${groupSummary?.group?.name || ''}`,
+      '',
+      '',
+      '',
+      groupSummary?.totalDebitSide || 0,
+      groupSummary?.totalCreditSide || 0,
+      groupSummary?.netAmount || 0,
+      groupSummary?.netLabel || 'متزن',
+      groupSummary?.currency || 'YER',
+      '',
+    ]
+      .map(csvEsc)
+      .join(',')
+  );
+  return '\uFEFF' + [headers.map(csvEsc).join(','), ...rows].join('\r\n');
+}
+

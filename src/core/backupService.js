@@ -87,6 +87,10 @@ export const RESTORABLE_SETTINGS_KEYS = Object.freeze([
   'lastReceiptSeq',
   'lastPaymentSeq',
   'lastJournalSeq',
+  'lastRemittanceSeq',
+  'lastExchangeSeq',
+  'lastAccountCode',
+  'accountGroups',
   'documentDesignSettings',
 ]);
 const RESTORABLE_SETTINGS_KEY_SET = new Set(RESTORABLE_SETTINGS_KEYS);
@@ -142,9 +146,9 @@ export function filterRestorableSettingsRows(rows) {
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.6.1';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.7.0';
   } catch {
-    return '2.6.1';
+    return '2.7.0';
   }
 }
 

@@ -740,6 +740,12 @@ async function handleBackPress(source = 'button') {
     return 'navigated';
   }
   if (currentTab === 'accounting' && accountingState.subTab === 'statement') {
+    accountingState = { ...accountingState, subTab: accountingState.statementReturnTab || 'overview' };
+    render();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    return 'navigated';
+  }
+  if (currentTab === 'accounting' && accountingState.subTab === 'group') {
     accountingState = { ...accountingState, subTab: 'overview' };
     render();
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1040,6 +1046,17 @@ function render() {
           },
           onBack() {
             handleBackPress('button');
+          },
+          onOpenCashier() {
+            cashierSubTab = 'new';
+            navigate('cashier');
+          },
+          async onOpenScan() {
+            if (!(await confirmReplaceInvoiceDraft('بدء فاتورة شراء جديدة'))) return;
+            draft = createFallbackDraft(settings);
+            clearDraftFromStorage(INVOICE_DRAFT_KEY);
+            scanMode = 'image';
+            navigate('scan', { skipGuard: true });
           },
           async onClassifySupplierInvoices(ids, paymentType = 'credit') {
             try {
