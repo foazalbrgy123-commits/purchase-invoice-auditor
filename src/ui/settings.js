@@ -40,6 +40,7 @@ import {
 import { icon } from '../core/icons.js';
 import {
   checkAndApplyLiveUpdate,
+  forceApplyPendingLiveUpdate,
   getCustomOtaUrl,
   getLiveUpdaterState,
   isNativeOtaSupported,
@@ -440,25 +441,32 @@ export function renderSettingsView({
           <span class="badge ${updater.online ? 'badge-ok' : 'badge-warn'}">${updater.online ? 'متصل' : 'دون اتصال'}</span>
         </div>
         <div class="card-subtle stack-sm text-sm">
-          <div class="row-between">
-            <span class="text-muted">إصدار التطبيق الحالي</span>
+          <div class="row-between" style="flex-wrap:wrap;gap:4px 10px;">
+            <span class="text-muted" style="white-space:nowrap;">إصدار التطبيق الحالي</span>
             <strong class="num" id="ota-current-version">${escapeHtml(displayVersion)}</strong>
           </div>
-          <div class="row-between">
-            <span class="text-muted">حالة التحديث</span>
-            <span class="fw-semi" id="ota-status-label" aria-live="polite" style="color:${statusColor};">
+          <div class="row-between" style="flex-wrap:wrap;gap:4px 10px;align-items:flex-start;">
+            <span class="text-muted" style="white-space:nowrap;">حالة التحديث</span>
+            <span class="fw-semi" id="ota-status-label" aria-live="polite" style="color:${statusColor};min-width:0;text-align:start;line-height:1.45;">
               ${escapeHtml(statusLabel)}
             </span>
           </div>
-          <div class="row-between">
-            <span class="text-muted">وضع التحديث</span>
-            <span class="fw-semi">${isApkOta ? 'تحديث مباشر ذاتي الاستضافة (APK OTA)' : updater.isInstalled ? 'PWA مثبت (Service Worker)' : 'متصفح / متاح للتثبيت كـ PWA'}</span>
+          <div class="row-between" style="flex-wrap:wrap;gap:4px 10px;">
+            <span class="text-muted" style="white-space:nowrap;">وضع التحديث</span>
+            <span class="fw-semi" style="min-width:0;">${isApkOta ? 'تحديث مباشر ذاتي الاستضافة (APK OTA)' : updater.isInstalled ? 'PWA مثبت (Service Worker)' : 'متصفح / متاح للتثبيت كـ PWA'}</span>
           </div>
           <div id="ota-progress-wrap" style="display:${ota.status === 'downloading' || ota.status === 'applying' ? 'block' : 'none'};margin-top:2px;">
             <div id="ota-progress-track" role="progressbar" aria-label="تقدم تنزيل التحديث" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Math.round(ota.progress || 0)))}" style="width:100%;height:7px;background:var(--border);border-radius:999px;overflow:hidden;">
               <div id="ota-progress-bar" style="width:${ota.progress || 0}%;height:100%;background:var(--brand);transition:width 140ms linear;"></div>
             </div>
           </div>
+          ${
+            isApkOta && ota.hasPendingBundle
+              ? `<button type="button" class="btn btn-primary mt-1" id="btn-apply-ota-now" style="width:100%;">
+                  ${icon('refresh')} تطبيق التحديث الآن (${escapeHtml(ota.remoteVersion || 'الجديد')})
+                </button>`
+              : ''
+          }
         </div>
 
         <div class="toggle-row">
@@ -506,9 +514,9 @@ export function renderSettingsView({
 
       <!-- Ultra-fast Local Storage Meter -->
       <section class="card stack-sm" data-acc="local-storage">
-        <div class="row-between">
-          <h3 class="section-title">${icon('database')} التخزين المحلي (<bdi>IndexedDB</bdi>)</h3>
-          <span class="badge badge-neutral"><span class="num">${storageStats.count}</span> فاتورة</span>
+        <div class="row-between" style="flex-wrap:wrap;gap:6px 8px;">
+          <h3 class="section-title" style="white-space:nowrap;">${icon('database')} التخزين المحلي <bdi dir="ltr">(IndexedDB)</bdi></h3>
+          <span class="badge badge-neutral" style="white-space:nowrap;"><span class="num">${storageStats.count}</span> فاتورة</span>
         </div>
         <div class="meter"><span style="width:${usagePct}%;"></span></div>
         <div class="row-between text-xs text-muted">
@@ -1162,6 +1170,26 @@ export function renderSettingsView({
         showToast('تمت إعادة رابط التحديثات للافتراضي (GitHub Releases)', 'ok');
       });
 
+      const handleApplyOtaNow = async () => {
+        const cur = getLiveUpdaterState();
+        const reasons = Array.isArray(cur.busyReasons) ? cur.busyReasons : [];
+        const hasCriticalJob = reasons.some((r) => /طباعة|استعادة/.test(r));
+        const promptMsg = hasCriticalJob
+          ? `توجد عملية (${reasons.join('، ')}). يُفضّل انتظارها أولاً — هل تريد تطبيق التحديث الآن على أي حال؟`
+          : reasons.length
+            ? `سيُحفظ عملك (${reasons.join('، ')}) تلقائياً ويُعاد تحميل الواجهة لتطبيق التحديث (${cur.remoteVersion || 'الجديد'}). متابعة؟`
+            : '';
+        if (promptMsg && typeof globalThis.confirm === 'function' && !globalThis.confirm(promptMsg)) {
+          return;
+        }
+        try {
+          await forceApplyPendingLiveUpdate({ onToast: showToast });
+        } catch (err) {
+          showToast(err?.message || 'تعذر تطبيق التحديث حالياً', 'danger', 3800);
+        }
+      };
+      root.querySelector('#btn-apply-ota-now')?.addEventListener('click', handleApplyOtaNow);
+
       const unsubscribeOta = subscribeLiveUpdater((ota) => {
         const verEl = root.querySelector('#ota-current-version');
         if (verEl && ota.activeBundleVersion) verEl.textContent = ota.activeBundleVersion;
@@ -1187,6 +1215,27 @@ export function renderSettingsView({
         if (pWrap) pWrap.style.display = showBar ? 'block' : 'none';
         if (pBar) pBar.style.width = `${pct}%`;
         if (pTrack) pTrack.setAttribute('aria-valuenow', String(pct));
+
+        let applyBtn = root.querySelector('#btn-apply-ota-now');
+        if (isNativeOtaSupported() && ota.hasPendingBundle) {
+          if (!applyBtn) {
+            const box = root.querySelector('#ota-updates-card .card-subtle');
+            if (box) {
+              applyBtn = document.createElement('button');
+              applyBtn.type = 'button';
+              applyBtn.id = 'btn-apply-ota-now';
+              applyBtn.className = 'btn btn-primary mt-1';
+              applyBtn.style.width = '100%';
+              applyBtn.addEventListener('click', handleApplyOtaNow);
+              box.appendChild(applyBtn);
+            }
+          }
+          if (applyBtn) {
+            applyBtn.innerHTML = `${icon('refresh')} تطبيق التحديث الآن (${escapeHtml(ota.remoteVersion || 'الجديد')})`;
+          }
+        } else if (applyBtn) {
+          applyBtn.remove();
+        }
 
         const checkBtnSpan = root.querySelector('#btn-check-update span');
         const checkBtn = root.querySelector('#btn-check-update');

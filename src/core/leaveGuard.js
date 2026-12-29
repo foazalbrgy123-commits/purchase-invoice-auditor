@@ -252,12 +252,37 @@ export function clearDraftFromStorage(key, storage = defaultStorage()) {
 // ===== مؤشر الانشغال لتأجيل تطبيق OTA أثناء التحرير/الطباعة/الاستعادة =====
 
 let busyPredicate = null;
+let busyReasonsProvider = null;
 
 export function registerBusyPredicate(fn) {
   busyPredicate = typeof fn === 'function' ? fn : null;
 }
 
+export function registerBusyReasonsProvider(fn) {
+  busyReasonsProvider = typeof fn === 'function' ? fn : null;
+}
+
+export function getAppBusyReasons() {
+  if (busyReasonsProvider) {
+    try {
+      const list = busyReasonsProvider();
+      if (Array.isArray(list)) return list.filter(Boolean).map(String);
+    } catch {
+      return [];
+    }
+  }
+  return isAppBusy() ? ['عمل غير محفوظ جارٍ'] : [];
+}
+
 export function isAppBusy() {
+  if (busyReasonsProvider) {
+    try {
+      const list = busyReasonsProvider();
+      if (Array.isArray(list) && list.length > 0) return true;
+    } catch {
+      // fall through
+    }
+  }
   if (!busyPredicate) return false;
   try {
     return Boolean(busyPredicate());

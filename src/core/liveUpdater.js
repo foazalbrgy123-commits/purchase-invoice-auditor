@@ -4,7 +4,7 @@
 // Never touches Classic Bluetooth SPP or IndexedDB local data.
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
-import { isAppBusy } from './leaveGuard.js';
+import { getAppBusyReasons, isAppBusy } from './leaveGuard.js';
 
 export const DEFAULT_GITHUB_RELEASE_API =
   'https://api.github.com/repos/foazalbrgy123-commits/purchase-invoice-auditor/releases/tags/live-latest';
@@ -24,23 +24,70 @@ let state = {
   progress: 0,
   lastCheckedAt: null,
   error: '',
+  hasPendingBundle: false,
+  busyReasons: [],
 };
 
 let checkInFlight = null;
 let pendingBundle = null; // { id, version } حُمّلت وبانتظار لحظة غير مشغولة للتطبيق
 let pendingToast = () => {};
 
+function deferredStatusMessage(version, reasons = []) {
+  const cleanReasons = reasons.filter(Boolean);
+  if (cleanReasons.length) {
+    return `التحديث (${version}) جاهز — مؤجل بسبب: ${cleanReasons.join('، ')}`;
+  }
+  return `التحديث (${version}) جاهز وسيُطبق بعد حفظ عملك الحالي`;
+}
+
 // تطبيق حزمة محمّلة سابقاً إذا لم يعد المستخدم مشغولاً بالتحرير/الطباعة.
 async function applyPendingBundleIfIdle() {
   if (!pendingBundle || isAppBusy()) return false;
   const bundle = pendingBundle;
   pendingBundle = null;
-  state = { ...state, status: 'applying', statusText: 'جاري تطبيق التحديث وإعادة تشغيل الواجهة...', progress: 100 };
+  state = {
+    ...state,
+    status: 'applying',
+    statusText: 'جاري تطبيق التحديث وإعادة تشغيل الواجهة...',
+    progress: 100,
+    hasPendingBundle: false,
+    busyReasons: [],
+  };
   emit();
   pendingToast('اكتمل تحميل التحديث — جاري تطبيقه الآن...', 'ok', 2200);
   await new Promise((r) => setTimeout(r, 400));
   await CapacitorUpdater.set({ id: bundle.id });
   return true;
+}
+
+/**
+ * Forces immediate application of an already-downloaded OTA bundle,
+ * flushing autosaved drafts first via 'pia:before-ota-apply'.
+ */
+export async function forceApplyPendingLiveUpdate({ onToast = () => {} } = {}) {
+  if (!pendingBundle) return { status: 'none' };
+  const bundle = pendingBundle;
+  pendingBundle = null;
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('pia:before-ota-apply'));
+    }
+  } catch {
+    // ignore event dispatch errors
+  }
+  state = {
+    ...state,
+    status: 'applying',
+    statusText: 'جاري تطبيق التحديث وإعادة تشغيل الواجهة...',
+    progress: 100,
+    hasPendingBundle: false,
+    busyReasons: [],
+  };
+  emit();
+  onToast('جاري تطبيق التحديث الآن...', 'ok', 2200);
+  await new Promise((r) => setTimeout(r, 350));
+  await CapacitorUpdater.set({ id: bundle.id });
+  return { status: 'applied', version: bundle.version };
 }
 let readyNotified = false;
 let initialized = false;
@@ -333,9 +380,19 @@ export async function checkAndApplyLiveUpdate({
   // تحديث محمّل ومؤجل بسبب الانشغال: طبّقه الآن إن أصبح المستخدم حراً.
   if (pendingBundle) {
     pendingToast = onToast;
-    if (isAppBusy()) {
-      if (manual) onToast('التحديث جاهز وسيُطبق تلقائياً بعد حفظ عملك الحالي.', 'warn', 3400);
-      return { status: 'deferred_busy', version: pendingBundle.version };
+    const reasons = getAppBusyReasons();
+    if (reasons.length > 0) {
+      const msg = deferredStatusMessage(pendingBundle.version, reasons);
+      state = {
+        ...state,
+        status: 'update_available',
+        statusText: msg,
+        hasPendingBundle: true,
+        busyReasons: reasons,
+      };
+      emit();
+      if (manual) onToast(`${msg} — يمكنك الضغط على «تطبيق التحديث الآن».`, 'warn', 3800);
+      return { status: 'deferred_busy', version: pendingBundle.version, reasons };
     }
     await applyPendingBundleIfIdle();
     return { status: 'updated', version: state.remoteVersion };
@@ -369,6 +426,8 @@ export async function checkAndApplyLiveUpdate({
           lastCheckedAt: new Date().toISOString(),
           progress: 0,
           error: '',
+          hasPendingBundle: false,
+          busyReasons: [],
         };
         emit();
         return { status: 'up_to_date', version: localVersion };
@@ -415,19 +474,23 @@ export async function checkAndApplyLiveUpdate({
 
       if (autoApply && isAppBusy()) {
         // لا نعيد تحميل الواجهة أثناء إدخال فاتورة/طباعة/استعادة؛
-        // الحزمة محمّلة وستُطبق عند أول فحص/ظهور تالٍ والمستخدم حر.
+        // الحزمة محمّلة وستُطبق عند أول فحص/ظهور تالٍ أو بالضغط على «تطبيق الآن».
+        const reasons = getAppBusyReasons();
+        const msg = deferredStatusMessage(remote.version, reasons);
         pendingBundle = { id: bundle.id, version: remote.version };
         pendingToast = onToast;
         state = {
           ...state,
           status: 'update_available',
-          statusText: `التحديث (${remote.version}) جاهز وسيُطبق بعد حفظ عملك الحالي`,
+          statusText: msg,
           progress: 100,
           lastCheckedAt: new Date().toISOString(),
+          hasPendingBundle: true,
+          busyReasons: reasons,
         };
         emit();
-        onToast('التحديث جاهز وسيُطبق تلقائياً بعد حفظ عملك الحالي.', 'warn', 3400);
-        return { status: 'deferred_busy', version: remote.version, bundleId: bundle.id };
+        onToast(`${msg} — يمكنك الضغط على «تطبيق التحديث الآن».`, 'warn', 3800);
+        return { status: 'deferred_busy', version: remote.version, bundleId: bundle.id, reasons };
       }
 
       if (autoApply) {

@@ -51,6 +51,7 @@ import {
   isInvoiceDirty,
   loadDraftFromStorage,
   registerBusyPredicate,
+  registerBusyReasonsProvider,
   saveDraftToStorage,
   serializeInvoiceDraft,
   serializeSaleDraft,
@@ -1366,19 +1367,27 @@ async function bootstrap() {
   });
   window.addEventListener('pagehide', flushAutosave);
 
-  // تأجيل OTA أثناء: مسودة غير محفوظة، طباعة جارية، استعادة، أو كتابة في الإعدادات.
-  registerBusyPredicate(() => {
-    if (isInvoiceDirty(draft, { settings: getSettings() })) return true;
-    if (isCashierDirty(saleDraft)) return true;
+  // حفظ المسودات قبل أي تطبيق فوري لتحديث OTA بطلب من المستخدم.
+  window.addEventListener('pia:before-ota-apply', flushAutosave);
+
+  // تأجيل OTA مع ذكر السبب العربي الدقيق للمستخدم بدلاً من رسالة غامضة.
+  const getBusyReasons = () => {
+    const reasons = [];
+    if (isInvoiceDirty(draft, { settings: getSettings() })) reasons.push('مسودة فاتورة مشتريات غير محفوظة');
+    if (isCashierDirty(saleDraft)) reasons.push('مسودة بيع في الكاشير غير محفوظة');
     const print = getPrintQueueState();
-    if (print.printing || print.pendingCount > 0) return true;
-    if (window.__piaRestoreInProgress) return true;
+    if (print.printing || print.pendingCount > 0) reasons.push('عملية طباعة جارية');
+    if (window.__piaRestoreInProgress) reasons.push('استعادة نسخة احتياطية جارية');
     if (currentTab === 'settings') {
       const el = document.activeElement;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return true;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) {
+        reasons.push('حقل إدخال مفتوح في الإعدادات');
+      }
     }
-    return false;
-  });
+    return reasons;
+  };
+  registerBusyReasonsProvider(getBusyReasons);
+  registerBusyPredicate(() => getBusyReasons().length > 0);
 
   if (!settings.seeded && getInvoicesSync().length === 0) {
     const { buildSeedInvoices } = await loadSeedMod();

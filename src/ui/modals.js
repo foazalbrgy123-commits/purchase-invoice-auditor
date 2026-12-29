@@ -67,17 +67,34 @@ export function showToast(message, type = 'default', duration = 3000) {
     host.setAttribute('aria-live', 'polite');
     document.body.appendChild(host);
   }
+  const msgKey = String(message ?? '');
+  const existing = Array.from(host.children).find(
+    (node) => node.dataset?.toastKey === msgKey && node.dataset?.toastType === type
+  );
+  const scheduleDismiss = (el) => {
+    if (el.__dismissTimer) clearTimeout(el.__dismissTimer);
+    if (el.__removeTimer) clearTimeout(el.__removeTimer);
+    el.style.opacity = '1';
+    el.style.transform = 'translateY(0)';
+    el.__dismissTimer = setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(-8px)';
+      el.style.transition = 'all 180ms ease';
+      el.__removeTimer = setTimeout(() => el.remove(), 200);
+    }, duration);
+  };
+  if (existing) {
+    scheduleDismiss(existing);
+    return;
+  }
   const el = document.createElement('div');
   el.className = `toast ${type}`;
+  el.dataset.toastKey = msgKey;
+  el.dataset.toastType = type;
   const ic = type === 'ok' ? 'checkCircle' : type === 'danger' ? 'alertOctagon' : type === 'warn' ? 'alertTriangle' : 'info';
   el.innerHTML = `${icon(ic)}<span>${escapeHtml(message)}</span>`;
   host.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(-8px)';
-    el.style.transition = 'all 180ms ease';
-    setTimeout(() => el.remove(), 200);
-  }, duration);
+  scheduleDismiss(el);
 }
 
 // مكدس نوافذ: الافتراضي استبدال النافذة الحالية (سلوك قديم)، وخيار stack:true
