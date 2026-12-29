@@ -1,10 +1,17 @@
-// Supplier Detail View — Invoices tab, Supplier Items tab, WhatsApp Dispute Share, & Resolve/Settle Alerts
+// Supplier Detail View — Invoices tab, Supplier Items tab, Accounting Balance & Payment Voucher, WhatsApp Dispute Share, & Resolve/Settle Alerts
+import {
+  buildEffectiveLedger,
+  computeAllAccountBalances,
+  getAccountBalancesList,
+  getUnclassifiedInvoices,
+} from '../core/accounting.js';
 import { icon } from '../core/icons.js';
 import {
   escapeHtml,
   formatDateArabic,
   formatInvoicesCount,
   formatMoney,
+  normalizeArabic,
 } from '../core/utils.js';
 import { renderInvoiceRow } from './home.js';
 import { openSupplierDisputeModal } from './modals.js';
@@ -13,9 +20,17 @@ export function renderSupplierView({
   supplier,
   settings,
   activeTab = 'invoices',
+  accounts = [],
+  journalEntries = [],
+  sales = [],
+  allInvoices = [],
+  customSuppliers = [],
   onBack,
   onChangeTab,
   onOpenInvoice,
+  onOpenSupplierStatement,
+  onPaySupplier,
+  onClassifySupplierInvoices,
   onResolveSupplier,
   onReopenSupplier,
   onAddInvoiceForSupplier,
@@ -40,6 +55,22 @@ export function renderSupplierView({
   const hasUnresolved = supplier.hasUnresolvedAlert;
   const hasAnyHistoricalAlert = supplier.invoices.some((i) => (i.audit?.issues || []).some((x) => x.severity === 'danger' || x.type === 'price_spike'));
   const hasResolvedInvoices = supplier.invoices.some((i) => Boolean(i.alertsResolved));
+
+  // Build accounting balance for this supplier (strictly per currency)
+  const ledger = buildEffectiveLedger({
+    accounts,
+    journalEntries,
+    invoices: allInvoices.length ? allInvoices : supplier.invoices,
+    sales,
+    customSuppliers,
+    defaultCurrency: defaultCur,
+  });
+  const supNorm = normalizeArabic(supplier.name);
+  const supAccId = ledger.supplierByKey.get(supNorm) || '';
+  const balanceMap = computeAllAccountBalances(ledger);
+  const supBalances = supAccId ? getAccountBalancesList(balanceMap, supAccId, { hideZero: true }) : [];
+  const primaryBalCur = supBalances[0]?.currency || defaultCur;
+  const unclassified = getUnclassifiedInvoices(supplier.invoices);
 
   const invoicesHtml =
     supplier.invoices.length > 0
@@ -131,6 +162,45 @@ export function renderSupplierView({
           }
         </div>
 
+        <!-- Accounting Balance & Quick Settlement -->
+        <div class="sup-acct-box">
+          <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+            <span class="text-xs fw-bold text-muted">الرصيد المحاسبي للمورد</span>
+            <div class="acc-pills-wrap">
+              ${
+                supBalances.length
+                  ? supBalances
+                      .map(
+                        (b) =>
+                          `<span class="acc-bal-pill ${b.side === 'credit' ? 'danger' : 'ok'}">${formatMoney(b.amount, b.currency)} <small>${escapeHtml(b.shortLabel)}</small></span>`
+                      )
+                      .join('')
+                  : `<span class="acc-bal-pill neutral">متزن (0)</span>`
+              }
+            </div>
+          </div>
+          ${
+            supAccId
+              ? `<div class="form-grid-2 mt-1">
+                  <button type="button" class="btn btn-soft btn-xs" id="btn-sup-pay">
+                    ${icon('upload')} سند صرف (سداد)
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-sup-stmt">
+                    ${icon('fileText')} كشف الحساب
+                  </button>
+                </div>`
+              : ''
+          }
+          ${
+            unclassified.length > 0 && onClassifySupplierInvoices
+              ? `<div class="row-between mt-1" style="gap:6px;padding-top:6px;border-top:1px solid var(--border);flex-wrap:wrap;">
+                  <span class="text-xs text-muted"><span class="num">${unclassified.length}</span> فاتورة غير مصنفة (نقد/آجل)</span>
+                  <button type="button" class="link-btn" id="btn-sup-classify-credit">اعتمادها آجلة</button>
+                </div>`
+              : ''
+          }
+        </div>
+
         ${
           hasUnresolved
             ? `
@@ -172,6 +242,16 @@ export function renderSupplierView({
       root.querySelector('#btn-sup-back')?.addEventListener('click', () => onBack?.());
       root.querySelector('#btn-sup-new-inv')?.addEventListener('click', () => onAddInvoiceForSupplier?.(supplier.name));
       root.querySelector('#btn-sup-add-inv')?.addEventListener('click', () => onAddInvoiceForSupplier?.(supplier.name));
+      root.querySelector('#btn-sup-pay')?.addEventListener('click', () => {
+        if (supAccId) onPaySupplier?.(supAccId, ledger, primaryBalCur);
+      });
+      root.querySelector('#btn-sup-stmt')?.addEventListener('click', () => {
+        if (supAccId) onOpenSupplierStatement?.(supAccId, primaryBalCur);
+      });
+      root.querySelector('#btn-sup-classify-credit')?.addEventListener('click', () => {
+        if (!confirm(`اعتماد ${unclassified.length} فاتورة للمورد "${supplier.name}" كـ «آجل» ليظهر إجماليها ضمن رصيد المورد؟`)) return;
+        onClassifySupplierInvoices?.(unclassified.map((i) => i.id), 'credit');
+      });
       root.querySelector('#btn-sup-whatsapp')?.addEventListener('click', () => {
         openSupplierDisputeModal(supplier, settings);
       });

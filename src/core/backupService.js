@@ -2,6 +2,13 @@
 // Works identically across Android APK (Capacitor Filesystem + Share) and Chrome/Web/OTA (with safe dynamic fallback).
 import { Capacitor } from '@capacitor/core';
 import * as XLSX from 'xlsx';
+import {
+  ACCOUNT_TYPES,
+  ENTRY_TYPES,
+  buildEffectiveLedger,
+  computeAllAccountBalances,
+  getAccountBalancesList,
+} from './accounting.js';
 import { buildItemCatalog } from './auditor.js';
 import { exportAllIndexedDBData, replaceAllIndexedDBData, saveSafetySnapshotToIdb } from './db.js';
 import { downloadFile, escapeSpreadsheetCell, normalizeArabic, normalizeUnit, roundMoney, toNumber } from './utils.js';
@@ -77,6 +84,9 @@ export const RESTORABLE_SETTINGS_KEYS = Object.freeze([
   'customSuppliers',
   'customUnits',
   'lastSaleSeq',
+  'lastReceiptSeq',
+  'lastPaymentSeq',
+  'lastJournalSeq',
   'documentDesignSettings',
 ]);
 const RESTORABLE_SETTINGS_KEY_SET = new Set(RESTORABLE_SETTINGS_KEYS);
@@ -132,9 +142,9 @@ export function filterRestorableSettingsRows(rows) {
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.5.1';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.6.0';
   } catch {
-    return '2.5.1';
+    return '2.6.0';
   }
 }
 
@@ -648,6 +658,8 @@ function computeDatasetStats(data = {}) {
   const salePrices = Array.isArray(data.salePrices) ? data.salePrices : [];
   const customItems = Array.isArray(data.customItems) ? data.customItems : [];
   const itemPacks = Array.isArray(data.itemPacks) ? data.itemPacks : [];
+  const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+  const journalEntries = Array.isArray(data.journalEntries) ? data.journalEntries : [];
   const debts = Array.isArray(data.customersAndDebts)
     ? data.customersAndDebts
     : buildCustomersAndDebts(sales);
@@ -669,6 +681,8 @@ function computeDatasetStats(data = {}) {
       salePrices: salePrices.length,
       sales: sales.length,
       debts: debts.filter((d) => toNumber(d?.latestBalanceDue, 0) > 0).length,
+      accounts: accounts.length,
+      journalEntries: journalEntries.length,
     },
     totals: {
       // أرقام إجمالية للتوافق مع واجهة مقارنة الاستعادة؛ التفصيل الصحيح
@@ -700,6 +714,8 @@ export async function buildBackupPayload({ includeApiKey = false } = {}) {
   const salePrices = scrubTable(idbData.salePrices);
   const customItems = scrubTable(idbData.customItems);
   const itemPacks = scrubTable(idbData.itemPacks);
+  const accounts = scrubTable(idbData.accounts);
+  const journalEntries = scrubTable(idbData.journalEntries);
   const customersAndDebts = buildCustomersAndDebts(sales);
   const localStorageDump = readLocalStorageFiltered({ includeApiKey });
 
@@ -711,6 +727,8 @@ export async function buildBackupPayload({ includeApiKey = false } = {}) {
     salePrices,
     customItems,
     itemPacks,
+    accounts,
+    journalEntries,
     settings: settingsRows,
     customersAndDebts,
     localStorage: localStorageDump,
@@ -1256,6 +1274,78 @@ export async function buildExcelReportWorkbook() {
   const wsSales = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(salesRows)), [28, 12, 15, 16, 20, 10]);
   XLSX.utils.book_append_sheet(wb, wsSales, 'المبيعات_والديون');
 
+  // Sheet 6: الحسابات_والصناديق — أرصدة لكل عملة على حدة
+  const settingsMap = new Map(
+    (Array.isArray(data.settings) ? data.settings : []).map((r) => [r?.key, r?.value])
+  );
+  const ledger = buildEffectiveLedger({
+    accounts: Array.isArray(data.accounts) ? data.accounts : [],
+    journalEntries: Array.isArray(data.journalEntries) ? data.journalEntries : [],
+    invoices,
+    sales,
+    customSuppliers: Array.isArray(settingsMap.get('customSuppliers')) ? settingsMap.get('customSuppliers') : [],
+    defaultCurrency: String(settingsMap.get('defaultCurrency') || 'YER'),
+  });
+  const accBalances = computeAllAccountBalances(ledger);
+  const accountRows = [['اسم الحساب', 'النوع', 'الهاتف', 'العملة', 'إجمالي المدين', 'إجمالي الدائن', 'الرصيد', 'الحالة']];
+  for (const acc of ledger.accounts || []) {
+    const list = getAccountBalancesList(accBalances, acc.id);
+    if (!list.length) {
+      accountRows.push([
+        acc.name,
+        ACCOUNT_TYPES[acc.type]?.label || acc.type,
+        acc.phone || '',
+        String(settingsMap.get('defaultCurrency') || 'YER'),
+        0,
+        0,
+        0,
+        'متزن',
+      ]);
+      continue;
+    }
+    for (const b of list) {
+      accountRows.push([
+        acc.name,
+        ACCOUNT_TYPES[acc.type]?.label || acc.type,
+        acc.phone || '',
+        b.currency,
+        b.debit,
+        b.credit,
+        b.amount,
+        b.detailLabel,
+      ]);
+    }
+  }
+  const wsAccounts = setSheetRtlAndCols(
+    XLSX.utils.aoa_to_sheet(escapeSheetRows(accountRows)),
+    [28, 16, 16, 10, 15, 15, 15, 18]
+  );
+  XLSX.utils.book_append_sheet(wb, wsAccounts, 'الحسابات_والصناديق');
+
+  // Sheet 7: السندات_والقيود — السندات والقيود المحفوظة
+  const journalRows = [['التاريخ', 'المرجع', 'النوع', 'العملة', 'الحساب', 'مدين', 'دائن', 'البيان']];
+  for (const je of Array.isArray(data.journalEntries) ? data.journalEntries : []) {
+    const typeLabel = ENTRY_TYPES[je?.entryType]?.label || je?.entryType || '';
+    for (const line of Array.isArray(je?.lines) ? je.lines : []) {
+      const accName = ledger.accountsMap.get(line?.accountId)?.name || line?.accountId || '';
+      journalRows.push([
+        String(je?.date || ''),
+        String(je?.refNumber || je?.id || ''),
+        typeLabel,
+        String(je?.currency || 'YER'),
+        accName,
+        roundMoney(toNumber(line?.debit, 0), 2),
+        roundMoney(toNumber(line?.credit, 0), 2),
+        String(line?.memo || je?.memo || ''),
+      ]);
+    }
+  }
+  const wsJournal = setSheetRtlAndCols(
+    XLSX.utils.aoa_to_sheet(escapeSheetRows(journalRows)),
+    [14, 12, 14, 10, 26, 14, 14, 34]
+  );
+  XLSX.utils.book_append_sheet(wb, wsJournal, 'السندات_والقيود');
+
   const arrayOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   const binaryBytes = new Uint8Array(arrayOut);
   return {
@@ -1401,6 +1491,8 @@ const STORE_IDENTITY_FIELDS = {
   salePrices: 'key',
   customItems: 'key',
   itemPacks: 'key',
+  accounts: 'id',
+  journalEntries: 'id',
 };
 
 function normalizeStoreRows(rows, identityField) {
@@ -1839,6 +1931,8 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
     salePrices: Array.isArray(data.salePrices) ? data.salePrices : [],
     customItems: Array.isArray(data.customItems) ? data.customItems : [],
     itemPacks: Array.isArray(data.itemPacks) ? data.itemPacks : [],
+    accounts: Array.isArray(data.accounts) ? data.accounts : [],
+    journalEntries: Array.isArray(data.journalEntries) ? data.journalEntries : [],
     settings: incomingSettings,
   };
 

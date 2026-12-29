@@ -79,6 +79,8 @@ export function createEmptyDraft(settings) {
     invoiceNumber: '',
     date: todayISO(),
     currency: settings.defaultCurrency || 'YER',
+    paymentType: 'unspecified', // 'unspecified' | 'credit' | 'cash'
+    cashAccountId: '',
     discount: 0,
     taxRate: settings.defaultTaxRate || 0,
     taxInclusive: Boolean(settings.taxInclusive),
@@ -107,6 +109,7 @@ export function renderScanView({
   existingInvoices,
   suppliers,
   customUnits = [],
+  cashBoxes = [],
   settings,
   onAddUnit,
   onSave,
@@ -621,14 +624,40 @@ export function renderScanView({
               <input id="f-date" type="date" class="input" value="${escapeHtml(draft.date)}" />
             </div>
           </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="f-currency">العملة</label>
+              <select id="f-currency" class="select">
+                ${Object.values(CURRENCIES)
+                  .map((c) => `<option value="${c.code}" ${draft.currency === c.code ? 'selected' : ''}>${c.name} — ${c.code} (${c.symbol})</option>`)
+                  .join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="f-payment-type">طريقة الدفع للمورد</label>
+              <select id="f-payment-type" class="select">
+                <option value="unspecified" ${(draft.paymentType || 'unspecified') === 'unspecified' ? 'selected' : ''}>غير محدد (تدقيق فقط)</option>
+                <option value="credit" ${draft.paymentType === 'credit' ? 'selected' : ''}>آجل (يُقيّد ديناً للمورد)</option>
+                <option value="cash" ${draft.paymentType === 'cash' ? 'selected' : ''}>نقد (يُخصم من الصندوق)</option>
+              </select>
+            </div>
+          </div>
+          ${
+            draft.paymentType === 'cash' && cashBoxes.length
+              ? `
           <div class="field">
-            <label for="f-currency">العملة</label>
-            <select id="f-currency" class="select">
-              ${Object.values(CURRENCIES)
-                .map((c) => `<option value="${c.code}" ${draft.currency === c.code ? 'selected' : ''}>${c.name} — ${c.code} (${c.symbol})</option>`)
+            <label for="f-cash-box">الصندوق / البنك المسدد منه</label>
+            <select id="f-cash-box" class="select">
+              ${cashBoxes
+                .map(
+                  (b) =>
+                    `<option value="${escapeHtml(b.id)}" ${(draft.cashAccountId || cashBoxes[0]?.id) === b.id ? 'selected' : ''}>${escapeHtml(b.name)}</option>`
+                )
                 .join('')}
             </select>
-          </div>
+          </div>`
+              : ''
+          }
         </section>
 
         <!-- Compact Horizontal Line Items Table (matching Quick Cashier, no <form> wrapper) -->
@@ -1565,6 +1594,16 @@ export function renderScanView({
     bindInput('f-inv-num', 'invoiceNumber');
     bindInput('f-date', 'date');
     bindInput('f-currency', 'currency');
+    root.querySelector('#f-payment-type')?.addEventListener('change', (e) => {
+      draft.paymentType = e.target.value || 'unspecified';
+      if (draft.paymentType === 'cash' && !draft.cashAccountId && cashBoxes.length) {
+        draft.cashAccountId = cashBoxes[0].id;
+      }
+      rerender(root.querySelector('#scan-root'));
+    });
+    root.querySelector('#f-cash-box')?.addEventListener('change', (e) => {
+      draft.cashAccountId = e.target.value || '';
+    });
     bindInput('f-discount', 'discount');
     bindInput('f-tax-rate', 'taxRate');
     bindInput('f-stated-tax', 'statedTax');
@@ -1869,6 +1908,11 @@ export function renderScanView({
         invoiceNumber: String(draft.invoiceNumber || '').trim(),
         date: draft.date || todayISO(),
         currency: draft.currency || settings.defaultCurrency || 'YER',
+        paymentType:
+          draft.paymentType === 'credit' || draft.paymentType === 'cash'
+            ? draft.paymentType
+            : 'unspecified',
+        cashAccountId: draft.paymentType === 'cash' ? String(draft.cashAccountId || '') : '',
         discount: Math.max(0, toNumber(draft.discount, 0)),
         taxRate: Math.min(100, Math.max(0, toNumber(draft.taxRate, 0))),
         taxInclusive: Boolean(draft.taxInclusive),

@@ -106,6 +106,7 @@ export function renderHomeView({
   onApplyUpdate,
   onOpenAssistant,
   onOpenCashier,
+  onOpenAccounting,
   onOpenWhatsappOrder,
   onQuickCapture,
 }) {
@@ -179,6 +180,18 @@ export function renderHomeView({
           </button>
         </article>
       </section>
+
+      <!-- 3b. Phase 1 Accounting & Boxes Banner -->
+      <button type="button" class="fc-accounting-banner" id="btn-home-accounting">
+        <span class="fc-acc-banner-left">
+          <span class="fc-acc-banner-icon" aria-hidden="true">${icon('cash')}</span>
+          <span style="min-width:0;">
+            <span class="fc-acc-banner-title" style="display:block;">المحاسبة والصناديق والديون</span>
+            <span class="fc-acc-banner-sub" style="display:block;">سندات قبض وصرف • قيود بسيطة ومركبة • كشوف حساب</span>
+          </span>
+        </span>
+        <span class="fc-acc-banner-cta">فتح ${icon('arrowLeft')}</span>
+      </button>
 
       <!-- 4. Quick Actions (3x2 grid of clean white cards with duotone blue/orange icons) -->
       <section class="fc-section" aria-label="الإجراءات السريعة">
@@ -256,6 +269,7 @@ export function renderHomeView({
 
       root.querySelector('#btn-hero-cashier')?.addEventListener('click', () => onOpenCashier?.());
       root.querySelector('#btn-hero-audit')?.addEventListener('click', () => onQuickCapture?.('image'));
+      root.querySelector('#btn-home-accounting')?.addEventListener('click', () => onOpenAccounting?.('overview'));
 
       root.querySelector('#sc-scan-ai')?.addEventListener('click', () => onQuickCapture?.('image'));
       root.querySelector('#sc-wa-invoice')?.addEventListener('click', () => onOpenWhatsappOrder?.());

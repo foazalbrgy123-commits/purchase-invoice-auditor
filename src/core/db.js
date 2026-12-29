@@ -3,7 +3,7 @@
 import { normalizeArabic, normalizeUnit } from './utils.js';
 
 const DB_NAME = 'purchase_invoice_auditor_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 export const DEFAULT_SETTINGS = {
   storeName: 'مؤسسة النور التجارية',
@@ -21,6 +21,9 @@ export const DEFAULT_SETTINGS = {
   customSuppliers: [],
   customUnits: [],
   lastSaleSeq: 0,
+  lastReceiptSeq: 0,
+  lastPaymentSeq: 0,
+  lastJournalSeq: 0,
 };
 
 export const ARCHIVE_PAGE_SIZE = 30;
@@ -31,6 +34,8 @@ const salesCache = new Map();
 const salePricesCache = new Map();
 const customItemsCache = new Map();
 const itemPacksCache = new Map();
+const accountsCache = new Map();
+const journalEntriesCache = new Map();
 let settingsCache = { ...DEFAULT_SETTINGS };
 let initialized = false;
 let allInvoicesLoaded = false;
@@ -94,6 +99,16 @@ function openDatabase() {
       }
       if (!db.objectStoreNames.contains('itemPacks')) {
         db.createObjectStore('itemPacks', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('accounts')) {
+        const accStore = db.createObjectStore('accounts', { keyPath: 'id' });
+        accStore.createIndex('type', 'type', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('journalEntries')) {
+        const jeStore = db.createObjectStore('journalEntries', { keyPath: 'id' });
+        jeStore.createIndex('date', 'date', { unique: false });
+        jeStore.createIndex('entryType', 'entryType', { unique: false });
+        jeStore.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
     };
     req.onsuccess = () => {
@@ -360,30 +375,52 @@ export async function initDB({ initialInvoiceLimit = ARCHIVE_PAGE_SIZE } = {}) {
   if (initialized) return;
   try {
     const db = await openDatabase();
-    const storeNames = ['invoices', 'settings', 'sales', 'salePrices', 'customItems', 'itemPacks'].filter((n) =>
-      db.objectStoreNames.contains(n)
-    );
+    const storeNames = [
+      'invoices',
+      'settings',
+      'sales',
+      'salePrices',
+      'customItems',
+      'itemPacks',
+      'accounts',
+      'journalEntries',
+    ].filter((n) => db.objectStoreNames.contains(n));
     const tx = db.transaction(storeNames, 'readonly');
     const invStore = tx.objectStore('invoices');
 
-    const [rawInvoices, invCount, rawSettings, rawSales, rawSalePrices, rawCustomItems, rawItemPacks] =
-      await Promise.all([
-        readLatestInvoicesCursor(invStore, initialInvoiceLimit),
-        txRequest(invStore.count()),
-        txRequest(tx.objectStore('settings').getAll()),
-        db.objectStoreNames.contains('sales')
-          ? txRequest(tx.objectStore('sales').getAll())
-          : Promise.resolve([]),
-        db.objectStoreNames.contains('salePrices')
-          ? txRequest(tx.objectStore('salePrices').getAll())
-          : Promise.resolve([]),
-        db.objectStoreNames.contains('customItems')
-          ? txRequest(tx.objectStore('customItems').getAll())
-          : Promise.resolve([]),
-        db.objectStoreNames.contains('itemPacks')
-          ? txRequest(tx.objectStore('itemPacks').getAll())
-          : Promise.resolve([]),
-      ]);
+    const [
+      rawInvoices,
+      invCount,
+      rawSettings,
+      rawSales,
+      rawSalePrices,
+      rawCustomItems,
+      rawItemPacks,
+      rawAccounts,
+      rawJournalEntries,
+    ] = await Promise.all([
+      readLatestInvoicesCursor(invStore, initialInvoiceLimit),
+      txRequest(invStore.count()),
+      txRequest(tx.objectStore('settings').getAll()),
+      db.objectStoreNames.contains('sales')
+        ? txRequest(tx.objectStore('sales').getAll())
+        : Promise.resolve([]),
+      db.objectStoreNames.contains('salePrices')
+        ? txRequest(tx.objectStore('salePrices').getAll())
+        : Promise.resolve([]),
+      db.objectStoreNames.contains('customItems')
+        ? txRequest(tx.objectStore('customItems').getAll())
+        : Promise.resolve([]),
+      db.objectStoreNames.contains('itemPacks')
+        ? txRequest(tx.objectStore('itemPacks').getAll())
+        : Promise.resolve([]),
+      db.objectStoreNames.contains('accounts')
+        ? txRequest(tx.objectStore('accounts').getAll())
+        : Promise.resolve([]),
+      db.objectStoreNames.contains('journalEntries')
+        ? txRequest(tx.objectStore('journalEntries').getAll())
+        : Promise.resolve([]),
+    ]);
 
     invoiceCache.clear();
     for (const inv of rawInvoices || []) {
@@ -410,6 +447,16 @@ export async function initDB({ initialInvoiceLimit = ARCHIVE_PAGE_SIZE } = {}) {
     itemPacksCache.clear();
     for (const row of rawItemPacks || []) {
       if (row?.key) itemPacksCache.set(row.key, row);
+    }
+
+    accountsCache.clear();
+    for (const row of rawAccounts || []) {
+      if (row?.id) accountsCache.set(row.id, row);
+    }
+
+    journalEntriesCache.clear();
+    for (const row of rawJournalEntries || []) {
+      if (row?.id) journalEntriesCache.set(row.id, row);
     }
 
     settingsCache = { ...DEFAULT_SETTINGS };
@@ -476,6 +523,10 @@ export async function initDB({ initialInvoiceLimit = ARCHIVE_PAGE_SIZE } = {}) {
       savedItems.forEach((i) => i?.key && customItemsCache.set(i.key, i));
       const savedPacks = JSON.parse(localStorage.getItem('pia_fallback_item_packs') || '[]');
       savedPacks.forEach((p) => p?.key && itemPacksCache.set(p.key, p));
+      const savedAccounts = JSON.parse(localStorage.getItem('pia_fallback_accounts') || '[]');
+      savedAccounts.forEach((a) => a?.id && accountsCache.set(a.id, a));
+      const savedJournal = JSON.parse(localStorage.getItem('pia_fallback_journal_entries') || '[]');
+      savedJournal.forEach((j) => j?.id && journalEntriesCache.set(j.id, j));
       const savedSet = JSON.parse(localStorage.getItem('pia_fallback_settings') || '{}');
       settingsCache = { ...DEFAULT_SETTINGS, ...savedSet };
     } catch {
@@ -511,6 +562,14 @@ function persistFallback({ replaceInvoices = false } = {}) {
     localStorage.setItem(
       'pia_fallback_item_packs',
       JSON.stringify(Array.from(itemPacksCache.values()))
+    );
+    localStorage.setItem(
+      'pia_fallback_accounts',
+      JSON.stringify(Array.from(accountsCache.values()))
+    );
+    localStorage.setItem(
+      'pia_fallback_journal_entries',
+      JSON.stringify(Array.from(journalEntriesCache.values()))
     );
     localStorage.setItem('pia_fallback_settings', JSON.stringify(settingsCache));
     return true;
@@ -1162,17 +1221,262 @@ export async function deleteItemPack(name) {
 }
 
 // ============================================================================
-// Full Backup & Restore — Atomic export / replace across all 6 IndexedDB stores
+// Accounting Module («الحسابات والصناديق والقيود والسندات»)
 // ============================================================================
 
-const ALL_STORE_NAMES = ['invoices', 'settings', 'sales', 'salePrices', 'customItems', 'itemPacks'];
+export function getAccountsSync() {
+  return Array.from(accountsCache.values()).sort((a, b) => {
+    const typeDiff = String(a.type || '').localeCompare(String(b.type || ''));
+    if (typeDiff !== 0) return typeDiff;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'ar');
+  });
+}
+
+export function getAccountSync(id) {
+  return accountsCache.get(id) || null;
+}
+
+export async function saveAccount(account) {
+  if (!account || typeof account !== 'object' || !String(account.name || '').trim()) {
+    throw new Error('بيانات الحساب غير صالحة.');
+  }
+  const now = Date.now();
+  const id =
+    String(account.id || '').trim() ||
+    `acc_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const prev = accountsCache.get(id) || null;
+  const record = {
+    ...prev,
+    ...account,
+    id,
+    name: String(account.name).trim(),
+    code: String(account.code ?? prev?.code ?? '').trim(),
+    phone: String(account.phone ?? prev?.phone ?? '').trim(),
+    notes: String(account.notes ?? prev?.notes ?? '').trim(),
+    linkedEntityKey: String(account.linkedEntityKey ?? prev?.linkedEntityKey ?? '').trim(),
+    openingBalances:
+      account.openingBalances && typeof account.openingBalances === 'object'
+        ? { ...account.openingBalances }
+        : prev?.openingBalances || {},
+    isSystem: Boolean(prev?.isSystem || account.isSystem),
+    isVirtual: false,
+    createdAt: account.createdAt || prev?.createdAt || now,
+    updatedAt: now,
+  };
+  accountsCache.set(id, record);
+  try {
+    const db = await openDatabase();
+    if (db.objectStoreNames.contains('accounts')) {
+      const tx = db.transaction('accounts', 'readwrite');
+      tx.objectStore('accounts').put(record);
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('تم إلغاء حفظ الحساب'));
+      });
+    } else {
+      persistFallback();
+    }
+  } catch (err) {
+    const fallbackOk = persistFallback();
+    emit();
+    if (!fallbackOk) {
+      if (prev) accountsCache.set(id, prev);
+      else accountsCache.delete(id);
+      throw new Error('تعذر حفظ الحساب في قاعدة البيانات والتخزين الاحتياطي.');
+    }
+    const warning = new Error('حُفظ الحساب في التخزين الاحتياطي المحلي فقط بسبب تعذر الوصول لقاعدة البيانات.');
+    warning.code = 'SAVE_FALLBACK_ONLY';
+    warning.cause = err;
+    throw warning;
+  }
+  emit();
+  return record;
+}
+
+export async function deleteAccount(id) {
+  const existing = accountsCache.get(id);
+  if (existing?.isSystem) {
+    throw new Error('لا يمكن حذف الحسابات الأساسية للنظام.');
+  }
+  accountsCache.delete(id);
+  try {
+    const db = await openDatabase();
+    if (db.objectStoreNames.contains('accounts')) {
+      const tx = db.transaction('accounts', 'readwrite');
+      tx.objectStore('accounts').delete(id);
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+    } else {
+      persistFallback();
+    }
+  } catch {
+    persistFallback();
+  }
+  emit();
+}
+
+export function getJournalEntriesSync() {
+  return Array.from(journalEntriesCache.values()).sort((a, b) => {
+    const dateDiff = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dateDiff !== 0) return dateDiff;
+    const seqDiff = (Number(b.seq) || 0) - (Number(a.seq) || 0);
+    if (seqDiff !== 0) return seqDiff;
+    return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+  });
+}
+
+export function getJournalEntrySync(id) {
+  return journalEntriesCache.get(id) || null;
+}
+
+function accountingSeqKey(entryType) {
+  if (entryType === 'receipt') return 'lastReceiptSeq';
+  if (entryType === 'payment') return 'lastPaymentSeq';
+  return 'lastJournalSeq';
+}
+
+export function getCurrentMaxAccountingSeq(entryType) {
+  const key = accountingSeqKey(entryType);
+  let maxSeq = Number(settingsCache[key]) || 0;
+  for (const je of journalEntriesCache.values()) {
+    const sameBucket =
+      entryType === 'receipt'
+        ? je.entryType === 'receipt'
+        : entryType === 'payment'
+          ? je.entryType === 'payment'
+          : je.entryType !== 'receipt' && je.entryType !== 'payment';
+    if (!sameBucket) continue;
+    const seq = Number(je.seq) || 0;
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  return maxSeq;
+}
+
+export async function getNextAccountingSeq(entryType) {
+  const key = accountingSeqKey(entryType);
+  const nextSeq = getCurrentMaxAccountingSeq(entryType) + 1;
+  await updateSettings({ [key]: nextSeq });
+  return nextSeq;
+}
+
+export async function saveJournalEntry(entry) {
+  if (!entry || typeof entry !== 'object' || !Array.isArray(entry.lines) || entry.lines.length < 2) {
+    throw new Error('بيانات القيد أو السند غير صالحة.');
+  }
+  const now = Date.now();
+  const id =
+    String(entry.id || '').trim() ||
+    `je_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const prev = journalEntriesCache.get(id) || null;
+  const seqKey = accountingSeqKey(entry.entryType);
+  const seq = Number(entry.seq) || Number(prev?.seq) || getCurrentMaxAccountingSeq(entry.entryType) + 1;
+  const record = {
+    ...prev,
+    ...entry,
+    id,
+    seq,
+    createdAt: entry.createdAt || prev?.createdAt || now,
+    updatedAt: now,
+  };
+  journalEntriesCache.set(id, record);
+  const seqVal = Math.max(Number(settingsCache[seqKey]) || 0, seq);
+  settingsCache = { ...settingsCache, [seqKey]: seqVal };
+
+  try {
+    const db = await openDatabase();
+    if (db.objectStoreNames.contains('journalEntries')) {
+      const tx = db.transaction(['journalEntries', 'settings'], 'readwrite');
+      tx.objectStore('journalEntries').put(record);
+      tx.objectStore('settings').put({ key: seqKey, value: seqVal });
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('تم إلغاء حفظ القيد'));
+      });
+    } else {
+      persistFallback();
+    }
+  } catch (err) {
+    const fallbackOk = persistFallback();
+    emit();
+    if (!fallbackOk) {
+      if (prev) journalEntriesCache.set(id, prev);
+      else journalEntriesCache.delete(id);
+      throw new Error('تعذر حفظ السند/القيد في قاعدة البيانات والتخزين الاحتياطي.');
+    }
+    const warning = new Error('حُفظ السند/القيد في التخزين الاحتياطي المحلي فقط بسبب تعذر الوصول لقاعدة البيانات.');
+    warning.code = 'SAVE_FALLBACK_ONLY';
+    warning.cause = err;
+    throw warning;
+  }
+  emit();
+  return record;
+}
+
+export async function deleteJournalEntry(id) {
+  journalEntriesCache.delete(id);
+  try {
+    const db = await openDatabase();
+    if (db.objectStoreNames.contains('journalEntries')) {
+      const tx = db.transaction('journalEntries', 'readwrite');
+      tx.objectStore('journalEntries').delete(id);
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+    } else {
+      persistFallback();
+    }
+  } catch {
+    persistFallback();
+  }
+  emit();
+}
+
+export async function markInvoicesPaymentTypeBulk(invoiceIds = [], paymentType = 'credit', cashAccountId = '') {
+  if (!Array.isArray(invoiceIds) || !invoiceIds.length) return 0;
+  const targets = [];
+  for (const id of invoiceIds) {
+    const inv = invoiceCache.get(id);
+    if (!inv) continue;
+    targets.push({
+      ...inv,
+      paymentType,
+      cashAccountId: paymentType === 'cash' ? String(cashAccountId || '') : '',
+      updatedAt: Date.now(),
+    });
+  }
+  if (!targets.length) return 0;
+  await saveInvoicesBulk(targets);
+  return targets.length;
+}
+
+// ============================================================================
+// Full Backup & Restore — Atomic export / replace across all 8 IndexedDB stores
+// ============================================================================
+
+const ALL_STORE_NAMES = [
+  'invoices',
+  'settings',
+  'sales',
+  'salePrices',
+  'customItems',
+  'itemPacks',
+  'accounts',
+  'journalEntries',
+];
 
 export async function exportAllIndexedDBData() {
   await loadAllInvoicesBackground();
   try {
     const db = await openDatabase();
     const dynamicStores = Array.from(db.objectStoreNames || []);
-    const presentStores = Array.from(new Set([...ALL_STORE_NAMES.filter((n) => dynamicStores.includes(n)), ...dynamicStores]));
+    const presentStores = Array.from(
+      new Set([...ALL_STORE_NAMES.filter((n) => dynamicStores.includes(n)), ...dynamicStores])
+    );
     const tx = db.transaction(presentStores, 'readonly');
     const entries = await Promise.all(
       presentStores.map(async (name) => [name, (await txRequest(tx.objectStore(name).getAll())) || []])
@@ -1184,6 +1488,8 @@ export async function exportAllIndexedDBData() {
       salePrices: [],
       customItems: [],
       itemPacks: [],
+      accounts: [],
+      journalEntries: [],
     };
     for (const [name, rows] of entries) {
       out[name] = rows;
@@ -1197,6 +1503,8 @@ export async function exportAllIndexedDBData() {
       salePrices: Array.from(salePricesCache.values()),
       customItems: Array.from(customItemsCache.values()),
       itemPacks: Array.from(itemPacksCache.values()),
+      accounts: Array.from(accountsCache.values()),
+      journalEntries: Array.from(journalEntriesCache.values()),
     };
   }
 }
@@ -1209,10 +1517,14 @@ export async function replaceAllIndexedDBData(dump = {}) {
     salePrices: Array.isArray(dump.salePrices) ? dump.salePrices.filter((r) => r && r.key) : [],
     customItems: Array.isArray(dump.customItems) ? dump.customItems.filter((r) => r && r.key) : [],
     itemPacks: Array.isArray(dump.itemPacks) ? dump.itemPacks.filter((r) => r && r.key) : [],
+    accounts: Array.isArray(dump.accounts) ? dump.accounts.filter((r) => r && r.id) : [],
+    journalEntries: Array.isArray(dump.journalEntries)
+      ? dump.journalEntries.filter((r) => r && r.id)
+      : [],
   };
 
   // Unknown extra tables in a backup are IGNORED, never restored: only the
-  // six known stores above may be written by a restore.
+  // eight known stores above may be written by a restore.
 
   // Update in-memory caches first (keep backup snapshot in case transaction fails!)
   const prevInvoices = new Map(invoiceCache);
@@ -1220,6 +1532,8 @@ export async function replaceAllIndexedDBData(dump = {}) {
   const prevSalePrices = new Map(salePricesCache);
   const prevCustomItems = new Map(customItemsCache);
   const prevItemPacks = new Map(itemPacksCache);
+  const prevAccounts = new Map(accountsCache);
+  const prevJournalEntries = new Map(journalEntriesCache);
   const prevSettings = { ...settingsCache };
   const prevTotalCount = totalInvoicesCount;
   const prevLoaded = allInvoicesLoaded;
@@ -1240,6 +1554,12 @@ export async function replaceAllIndexedDBData(dump = {}) {
 
   itemPacksCache.clear();
   for (const pk of safeDump.itemPacks) itemPacksCache.set(pk.key, pk);
+
+  accountsCache.clear();
+  for (const acc of safeDump.accounts) accountsCache.set(acc.id, acc);
+
+  journalEntriesCache.clear();
+  for (const je of safeDump.journalEntries) journalEntriesCache.set(je.id, je);
 
   settingsCache = { ...DEFAULT_SETTINGS };
   for (const row of safeDump.settings) settingsCache[row.key] = row.value;
@@ -1282,6 +1602,10 @@ export async function replaceAllIndexedDBData(dump = {}) {
       for (const [k, v] of prevCustomItems) customItemsCache.set(k, v);
       itemPacksCache.clear();
       for (const [k, v] of prevItemPacks) itemPacksCache.set(k, v);
+      accountsCache.clear();
+      for (const [k, v] of prevAccounts) accountsCache.set(k, v);
+      journalEntriesCache.clear();
+      for (const [k, v] of prevJournalEntries) journalEntriesCache.set(k, v);
       settingsCache = prevSettings;
       totalInvoicesCount = prevTotalCount;
       allInvoicesLoaded = prevLoaded;
@@ -1298,6 +1622,8 @@ export async function replaceAllIndexedDBData(dump = {}) {
     salePrices: safeDump.salePrices.length,
     customItems: safeDump.customItems.length,
     itemPacks: safeDump.itemPacks.length,
+    accounts: safeDump.accounts.length,
+    journalEntries: safeDump.journalEntries.length,
   };
 }
 

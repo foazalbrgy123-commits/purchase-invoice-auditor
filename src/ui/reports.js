@@ -12,7 +12,7 @@ import {
 } from '../core/utils.js';
 import { showToast } from './modals.js';
 
-export function renderReportsView({ invoices, settings, onOpenInvoice, onImportBackup }) {
+export function renderReportsView({ invoices, settings, onOpenInvoice, onOpenAccounting, onImportBackup }) {
   const defaultCur = settings.defaultCurrency || 'YER';
   const primaryInvs = invoices.filter((i) => (i.currency || defaultCur) === defaultCur);
   const totalCount = invoices.length;
@@ -69,14 +69,19 @@ export function renderReportsView({ invoices, settings, onOpenInvoice, onImportB
 
   const html = `
     <div class="stack view-enter">
-      <div class="row-between">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px;">
         <div>
           <h2 class="section-title" style="font-size:1.08rem;">التقارير وتحليل الموردين</h2>
           <p class="text-xs text-muted" style="margin:2px 0 0;">إحصاءات فورية محسوبة محلياً بالعملة الافتراضية (${defaultCur})</p>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-rep-csv">
-          ${icon('download')} CSV
-        </button>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-rep-accounting">
+            ${icon('cash')} الحسابات
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-rep-csv">
+            ${icon('download')} CSV
+          </button>
+        </div>
       </div>
 
       <!-- Moved KPI Statistics Strip -->
@@ -210,6 +215,7 @@ export function renderReportsView({ invoices, settings, onOpenInvoice, onImportB
   return {
     html,
     bind(root) {
+      root.querySelector('#btn-rep-accounting')?.addEventListener('click', () => onOpenAccounting?.('overview'));
       root.querySelector('#btn-rep-csv')?.addEventListener('click', () => {
         if (!invoices.length) {
           showToast('لا توجد بيانات للتصدير', 'warn');
