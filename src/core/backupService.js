@@ -1,4 +1,4 @@
-// Professional Backup, Safe Restore, Native Documents Storage, Excel Report & Email Sharing Service
+// Professional Backup, Safe Restore, Native Documents Storage, Excel Report & Google Drive Sharing Service
 // Works identically across Android APK (Capacitor Filesystem + Share) and Chrome/Web/OTA (with safe dynamic fallback).
 import { Capacitor } from '@capacitor/core';
 import * as XLSX from 'xlsx';
@@ -12,18 +12,18 @@ export const BACKUP_APP_ID = 'altaawon-invoice-auditor';
 export const BACKUP_SCHEMA_VERSION = 2;
 
 export const LAST_BACKUP_AT_KEY = 'pia_last_backup_at';
-export const BACKUP_EMAIL_KEY = 'pia_backup_email';
+export const LAST_DRIVE_BACKUP_AT_KEY = 'pia_last_drive_backup_at';
 export const BACKUP_INCLUDE_API_KEY = 'pia_backup_include_api_key';
 
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
-const PRESERVED_META_LS_KEYS = new Set([LAST_BACKUP_AT_KEY, BACKUP_EMAIL_KEY, BACKUP_INCLUDE_API_KEY]);
+const PRESERVED_META_LS_KEYS = new Set([LAST_BACKUP_AT_KEY, LAST_DRIVE_BACKUP_AT_KEY, BACKUP_INCLUDE_API_KEY]);
 const SECRET_KEY_PATTERN = /(api[_-]?key|secret|access[_-]?token|geminiApiKey)/i;
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.0.0';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.0.1';
   } catch {
-    return '2.0.0';
+    return '2.0.1';
   }
 }
 
@@ -193,14 +193,8 @@ export async function computeSha256Hex(text, { forceFallback = false } = {}) {
 }
 
 // ============================================================================
-// Preferences: Last Backup Timestamp, Email, & API Key Inclusion
+// Preferences: Last Backup / Drive Upload Timestamps & API Key Inclusion
 // ============================================================================
-export function isValidEmail(email) {
-  const clean = String(email || '').trim();
-  if (!clean) return false;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
-}
-
 export function getLastBackupAt() {
   try {
     return localStorage.getItem(LAST_BACKUP_AT_KEY) || '';
@@ -217,23 +211,27 @@ export function setLastBackupAt(iso = new Date().toISOString()) {
   }
 }
 
-export function getBackupEmail() {
+export function getLastDriveBackupAt() {
   try {
-    return localStorage.getItem(BACKUP_EMAIL_KEY) || '';
+    return localStorage.getItem(LAST_DRIVE_BACKUP_AT_KEY) || '';
   } catch {
     return '';
   }
 }
 
-export function setBackupEmail(email) {
-  const clean = String(email || '').trim();
+export function setLastDriveBackupAt(iso = new Date().toISOString()) {
   try {
-    if (clean) localStorage.setItem(BACKUP_EMAIL_KEY, clean);
-    else localStorage.removeItem(BACKUP_EMAIL_KEY);
+    localStorage.setItem(LAST_DRIVE_BACKUP_AT_KEY, String(iso));
   } catch {
     // ignore
   }
-  return clean;
+}
+
+export function formatLastDriveBackupDisplay(iso = getLastDriveBackupAt()) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return 'لم يتم الرفع بعد';
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 export function getIncludeApiKeyPref() {
@@ -744,7 +742,7 @@ export async function pruneAutoSafetyBackups({ keep = AUTO_SAFETY_KEEP_COUNT } =
   return { ok: true, available: true, deleted, kept: safetyCount - deleted.length };
 }
 
-export async function shareSavedBackupFile(filename, { email = '' } = {}) {
+export async function shareSavedBackupFile(filename) {
   const fsMod = await loadFilesystemPlugin();
   const shareMod = await loadSharePlugin();
   if (!fsMod?.Filesystem || !fsMod?.Directory || !shareMod?.Share) {
@@ -758,7 +756,6 @@ export async function shareSavedBackupFile(filename, { email = '' } = {}) {
   const { datePart } = formatLocalStamp();
   const title = `نسخة احتياطية - تموينات التعاون (${datePart})`;
   const textLines = [`نسخة احتياطية من تطبيق مدقق فواتير تموينات التعاون`, `الملف: ${filename}`];
-  if (email) textLines.push(`البريد المخصّص: ${email}`);
 
   await shareMod.Share.share({
     title,
@@ -934,39 +931,34 @@ export async function exportExcelReportFile() {
 }
 
 // ============================================================================
-// Email Backup Sharing (JSON or Excel via Share Sheet or mailto fallback)
+// Google Drive Backup Saving (JSON or Excel via the native share sheet —
+// the user picks "Save to Drive" there; no Drive API/OAuth in the app)
 // ============================================================================
-export function buildBackupEmailSummary({ meta, filename, email = '' }) {
+export function buildDriveBackupSummary({ meta, filename }) {
   const { datePart } = formatLocalStamp();
-  const subject = `نسخة احتياطية - تموينات التعاون (${datePart})`;
-  const bodyLines = [
-    `السلام عليكم،`,
-    `مرفق نسخة احتياطية من تطبيق مدقق فواتير تموينات التعاون.`,
-    ``,
-    `• الملف: ${filename}`,
-    `• التاريخ: ${datePart}`,
-    `• فواتير المشتريات: ${meta.counts.purchaseInvoices} (إجمالي: ${meta.totals.totalPurchases})`,
-    `• بنود المشتريات: ${meta.counts.purchaseItems}`,
-    `• المبيعات: ${meta.counts.sales} (إجمالي: ${meta.totals.totalSales})`,
-    `• حسابات الآجل والديون: ${meta.counts.debts} (إجمالي: ${meta.totals.totalDebts})`,
-    `• الأصناف المخصصة: ${meta.counts.customItems} | تعبئات الأصناف: ${meta.counts.itemPacks}`,
-  ];
-  if (email) {
-    bodyLines.push(`• البريد المخصّص للنسخ: ${email}`);
-  }
-  return { subject, body: bodyLines.join('\n') };
+  const title = `نسخة احتياطية - تموينات التعاون (${datePart})`;
+  const text = [
+    `نسخة احتياطية من تطبيق مدقق فواتير تموينات التعاون`,
+    `الملف: ${filename}`,
+    `فواتير المشتريات: ${meta.counts.purchaseInvoices} | المبيعات: ${meta.counts.sales} | حسابات الآجل: ${meta.counts.debts}`,
+    `اختر «حفظ في Drive / Save to Drive» لحفظها في حسابك السحابي.`,
+  ].join('\n');
+  return { title, text };
 }
 
-export async function sendBackupToEmail({
+/**
+ * Generates the requested backup file, saves it locally (Documents/
+ * Taawon_Backups on Android, Downloads on web), then opens the native
+ * share sheet with the file attached so the user can choose
+ * "Save to Drive". Returns mode: 'native-share' | 'web-share' |
+ * 'cancelled' | 'downloaded' (share unavailable; file saved locally for
+ * manual upload). The last-Drive-upload timestamp is recorded only when
+ * the share sheet actually completed.
+ */
+export async function shareBackupToDrive({
   format = 'json',
-  email = getBackupEmail(),
   includeApiKey = getIncludeApiKeyPref(),
 } = {}) {
-  const cleanEmail = String(email || '').trim();
-  if (cleanEmail && !isValidEmail(cleanEmail)) {
-    throw new Error('يرجى إدخال صيغة بريد إلكتروني صحيحة.');
-  }
-
   let saved;
   let meta;
   let mimeType;
@@ -995,59 +987,55 @@ export async function sendBackupToEmail({
     setLastBackupAt(meta.createdAtISO);
   }
 
-  const { subject, body } = buildBackupEmailSummary({ meta, filename: saved.filename, email: cleanEmail });
+  const { title, text } = buildDriveBackupSummary({ meta, filename: saved.filename });
+  const recordDriveUpload = () => setLastDriveBackupAt(new Date().toISOString());
 
-  // 1) Native Capacitor Share with file attachment (direct Gmail attachment on Android!)
+  // 1) Native Capacitor Share with file attachment (Android share sheet,
+  //    where Google Drive offers "Save to Drive").
   const shareMod = await loadSharePlugin();
   if (shareMod?.Share && saved.uri) {
     try {
       await shareMod.Share.share({
-        title: subject,
-        text: body,
+        title,
+        text,
         files: [saved.uri],
-        dialogTitle: 'إرسال النسخة إلى البريد الإلكتروني',
+        dialogTitle: 'حفظ النسخة في Google Drive',
       });
+      recordDriveUpload();
       return { ok: true, mode: 'native-share', filename: saved.filename, path: saved.path };
     } catch (err) {
       const m = String(err?.message || '').toLowerCase();
       if (m.includes('cancel')) {
         return { ok: true, mode: 'cancelled', filename: saved.filename, path: saved.path };
       }
-      // continue to web share / mailto fallback
+      // continue to web share fallback
     }
   }
 
-  // 2) Web Share API with files support
+  // 2) Web Share API with files support.
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File !== 'undefined' && binaryBytes) {
     try {
       const fileObj = new File([binaryBytes], saved.filename, { type: mimeType });
       if (!navigator.canShare || navigator.canShare({ files: [fileObj] })) {
-        await navigator.share({ title: subject, text: body, files: [fileObj] });
+        await navigator.share({ title, text, files: [fileObj] });
+        recordDriveUpload();
         return { ok: true, mode: 'web-share', filename: saved.filename, path: saved.path };
       }
     } catch (err) {
       if (err?.name === 'AbortError') {
         return { ok: true, mode: 'cancelled', filename: saved.filename, path: saved.path };
       }
-      // fall through to mailto
+      // fall through to downloaded fallback
     }
   }
 
-  // 3) Guaranteed fallback: open mailto with prefilled subject & summary + saved file already downloaded
-  const mailtoUrl = `mailto:${encodeURIComponent(cleanEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  try {
-    if (typeof window !== 'undefined') {
-      window.open(mailtoUrl, '_blank', 'noopener,noreferrer') || (window.location.href = mailtoUrl);
-    }
-  } catch {
-    // ignore popup blockers
-  }
+  // 3) No share sheet available: the file is already saved locally
+  //    (Downloads / Documents) for manual upload to Drive.
   return {
     ok: true,
-    mode: 'mailto',
+    mode: 'downloaded',
     filename: saved.filename,
     path: saved.path,
-    mailtoUrl,
   };
 }
 

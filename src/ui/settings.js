@@ -9,20 +9,18 @@ import {
   createAndSaveBackup,
   deleteSavedBackupFile,
   exportExcelReportFile,
-  getBackupEmail,
+  formatLastDriveBackupDisplay,
   getBackupStatusInfo,
   getCurrentStoreSummary,
   getIncludeApiKeyPref,
   isNativeFilesystemAvailable,
-  isValidEmail,
   listSavedBackups,
   pruneAutoSafetyBackups,
   readSavedBackupJson,
   safeRestoreBackup,
-  sendBackupToEmail,
-  setBackupEmail,
   setIncludeApiKeyPref,
   setLastBackupAt,
+  shareBackupToDrive,
   shareSavedBackupFile,
   validateAndParseBackup,
 } from '../core/backupService.js';
@@ -43,13 +41,6 @@ import {
 import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
 import { CURRENCIES, copyToClipboard, escapeHtml, formatBytes, toNumber } from '../core/utils.js';
-import {
-  clearAssistantAvatarUrl,
-  compressAssistantAvatarFile,
-  getAssistantAvatarUrl,
-  hasCustomAssistantAvatar,
-  setAssistantAvatarUrl,
-} from './assistantOverlay.js';
 import {
   closeModal,
   openClassicPrinterPickerModal,
@@ -91,7 +82,7 @@ export function renderSettingsView({
       : 1;
 
   const bkStatus = getBackupStatusInfo();
-  const bkEmail = getBackupEmail();
+  const bkDriveLastDisplay = formatLastDriveBackupDisplay();
   const bkIncludeApiKey = getIncludeApiKeyPref();
   const hasNativeBackupFs = isNativeFilesystemAvailable();
 
@@ -99,8 +90,259 @@ export function renderSettingsView({
     <div class="stack view-enter">
       <div>
         <h2 class="section-title" style="font-size:1.08rem;">الإعدادات والتحديثات</h2>
-        <p class="text-xs text-muted" style="margin:2px 0 0;">إدارة الذكاء الاصطناعي، قواعد التدقيق، الطباعة الحرارية، والتخزين المحلي</p>
+        <p class="text-xs text-muted" style="margin:2px 0 0;">قواعد التدقيق والنسخ الاحتياطي أولاً، ثم الطباعة والذكاء الاصطناعي والصيانة</p>
       </div>
+
+      <!-- Store & Audit Rules -->
+      <section class="card stack-sm" data-acc="audit" data-acc-open="true">
+        <h3 class="section-title">${icon('shield')} قواعد التدقيق الافتراضية والمنشأة</h3>
+        <div class="field">
+          <label for="s-store">اسم المنشأة / المتجر (يظهر في رسائل الموردين)</label>
+          <input id="s-store" class="input" value="${escapeHtml(settings.storeName || '')}" />
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="s-currency">العملة الافتراضية</label>
+            <select id="s-currency" class="select">
+              ${Object.values(CURRENCIES)
+                .map((c) => `<option value="${c.code}" ${settings.defaultCurrency === c.code ? 'selected' : ''}>${c.name} (${c.symbol})</option>`)
+                .join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="s-tax">الضريبة الافتراضية %</label>
+            <input id="s-tax" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="الضريبة الافتراضية" class="input num" value="${escapeHtml(settings.defaultTaxRate ?? 0)}" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="s-tol">هامش التقريب المسموح</label>
+            <input id="s-tol" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="هامش التقريب" class="input num" value="${escapeHtml(settings.roundingTolerance ?? 5)}" />
+          </div>
+          <div class="field">
+            <label for="s-spike">تنبيه ارتفاع السعر (%)</label>
+            <input id="s-spike" type="text" inputmode="decimal" enterkeyhint="done" data-kb-label="نسبة ارتفاع السعر" class="input num" value="${escapeHtml(settings.priceSpikeThreshold ?? 10)}" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="s-theme">المظهر</label>
+          <select id="s-theme" class="select">
+            <option value="light" ${settings.theme === 'light' ? 'selected' : ''}>نهاري واضح (موصى به)</option>
+            <option value="dark" ${settings.theme === 'dark' ? 'selected' : ''}>ليلي مريح للعين</option>
+            <option value="auto" ${settings.theme === 'auto' ? 'selected' : ''}>تلقائي حسب الجهاز</option>
+          </select>
+        </div>
+        <button type="button" class="btn btn-primary btn-block mt-1" id="btn-save-settings">
+          ${icon('checkCircle')} حفظ الإعدادات
+        </button>
+      </section>
+
+      <!-- Professional Backup & Restore (Schema v2 + SHA-256 + Documents/Taawon_Backups + Excel + Google Drive) -->
+      <section class="card stack-sm" id="backup-restore-card" data-acc="backup" data-acc-open="true">
+        <div class="row-between wrap" style="gap:6px;">
+          <h3 class="section-title">${icon('shield')} النسخ الاحتياطي والاستعادة</h3>
+          <span class="bk-status-badge ${bkStatus.badgeClass}" id="bk-status-badge">${escapeHtml(bkStatus.badgeText)}</span>
+        </div>
+
+        <div class="bk-meta-strip">
+          <span>آخر نسخة: <strong class="num" id="bk-last-display">${escapeHtml(bkStatus.display)}</strong></span>
+          <span class="text-xs text-muted">SHA-256 • v2</span>
+        </div>
+
+        <p class="text-xs text-muted" style="margin:0;">
+          يحفظ جميع جداول <strong>IndexedDB</strong> (فواتير المشتريات، البنود، الأصناف، <code>itemPacks</code>، <code>customItems</code>، المبيعات، العملاء والديون) مع إعدادات التطبيق. يتم استبعاد مفتاح API افتراضياً لحماية خصوصيتك.
+        </p>
+
+        <!-- 1) Create a backup -->
+        <div class="bk-section">
+          <h4 class="bk-section-title">١ · إنشاء نسخة احتياطية</h4>
+          <label class="bk-api-toggle">
+            <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
+            <span>تضمين مفتاح Gemini API داخل ملف النسخة (اختياري)</span>
+          </label>
+          <div class="form-grid-2">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-backup-export-file">
+              ${icon('download')} حفظ نسخة (.json)
+            </button>
+            <button type="button" class="btn btn-soft btn-sm" id="btn-backup-export-excel">
+              ${icon('fileSpreadsheet')} تصدير Excel (.xlsx)
+            </button>
+          </div>
+          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-copy-text">
+            ${icon('copy')} نسخ النسخة كنص (للحافظة)
+          </button>
+        </div>
+
+        <!-- 2) Restore a backup -->
+        <div class="bk-section">
+          <h4 class="bk-section-title">٢ · استعادة نسخة</h4>
+          <p class="text-xs text-muted" style="margin:0;">
+            يدعم النسخ الحالية (v2 مع بصمة SHA-256) والنسخ القديمة (v1) على حد سواء. قبل أي استعادة تُحفظ نسخة أمان من بياناتك الحالية، وتتوقف العملية إن تعذّر حفظها.
+          </p>
+          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-import-file">
+            ${icon('upload')} اختيار ملف نسخة (.json) واستعادته
+          </button>
+          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
+          <details>
+            <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص JSON</summary>
+            <div class="stack-sm mt-1">
+              <textarea
+                id="backup-paste-input"
+                class="textarea"
+                dir="ltr"
+                placeholder='{"meta":{"schemaVersion":2,...},"data":{...},"integrity":{"sha256":"..."}}'
+                style="min-height:76px;font-size:0.74rem;font-family:monospace;"
+              ></textarea>
+              <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
+                ${icon('checkCircle')} فحص واستعادة النص
+              </button>
+            </div>
+          </details>
+        </div>
+
+        <!-- 3) Save a backup to Google Drive (native share sheet) -->
+        <div class="bk-section">
+          <h4 class="bk-section-title">٣ · الحفظ على Google Drive</h4>
+          <div class="bk-drive-box">
+            <div class="bk-format-seg" role="group" aria-label="نوع الملف المراد رفعه إلى Drive">
+              <button type="button" class="bk-format-pill active" data-bk-drive-fmt="json">ملف استعادة (.json)</button>
+              <button type="button" class="bk-format-pill" data-bk-drive-fmt="xlsx">تقرير Excel (.xlsx)</button>
+            </div>
+            <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-backup-save-drive">
+              ${icon('cloudUpload')} حفظ النسخة في Google Drive
+            </button>
+            <p class="text-xs text-muted" style="margin:0;">اختر «حفظ في Drive / Save to Drive» من القائمة لحفظ النسخة في حسابك السحابي.</p>
+            <p class="text-xs text-muted" style="margin:0;">آخر رفع إلى Drive: <strong class="num" id="bk-drive-last-display">${escapeHtml(bkDriveLastDisplay)}</strong></p>
+          </div>
+        </div>
+
+        <!-- 4) Saved backups folder (Android Documents/Taawon_Backups) -->
+        <div class="bk-section">
+          <div class="row-between wrap" style="gap:6px;">
+            <h4 class="bk-section-title" style="margin:0;">٤ · النسخ المحفوظة (<code dir="ltr" style="font-size:0.7rem;">Documents/${BACKUP_DIR}/</code>)</h4>
+            ${
+              hasNativeBackupFs
+                ? `<span class="row" style="gap:6px;">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-prune-safety" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('trash')} تنظيف نسخ الأمان</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-refresh-folder" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('refresh')} تحديث</button>
+                  </span>`
+                : ''
+            }
+          </div>
+          <div id="bk-folder-list" class="bk-folder-list">
+            ${
+              hasNativeBackupFs
+                ? `<div class="text-xs text-muted">جاري قراءة النسخ المحفوظة...</div>`
+                : `<div class="text-xs text-muted">على المتصفح تُحفظ الملفات مباشرة في مجلد <strong>Downloads</strong>. تظهر قائمة المجلد الداخلي وإدارتها (مشاركة / استعادة / حذف) تلقائياً داخل تطبيق أندرويد.</div>`
+            }
+          </div>
+        </div>
+      </section>
+
+      <!-- Classic Bluetooth SPP Printer (APK Mode) / Auto-Switch Status -->
+      ${(() => {
+        const isApk = isClassicSppAvailable();
+        const savedPrinter = getSavedClassicPrinterLocal();
+        return `
+      <section class="card stack-sm" id="classic-bt-settings-card" data-acc="bluetooth-printer">
+        <div class="row-between">
+          <h3 class="section-title">${icon('printer')} طابعة البلوتوث الكلاسيكي (SPP)</h3>
+          <span class="badge ${isApk ? 'badge-ok' : 'badge-neutral'}">${isApk ? 'وضع APK — فائق السرعة' : 'وضع المتصفح — Web BLE'}</span>
+        </div>
+        <div class="card-subtle stack-sm text-xs">
+          <div class="row-between">
+            <span class="text-muted">محرك الطباعة النشط تلقائياً</span>
+            <strong>${isApk ? 'Classic Bluetooth SPP (2048B / خيط خلفي)' : 'Web Bluetooth (100B / 20ms مؤكّد)'}</strong>
+          </div>
+          <div class="row-between">
+            <span class="text-muted">الطابعة الافتراضية</span>
+            <strong id="classic-bt-saved-label" dir="auto">${savedPrinter ? `${escapeHtml(savedPrinter.name)} (${escapeHtml(savedPrinter.address)})` : 'غير محددة بعد'}</strong>
+          </div>
+        </div>
+        ${
+          isApk
+            ? `<div class="form-grid-2">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-pick-classic-bt">
+                  ${icon('printer')} ${savedPrinter ? 'تغيير الطابعة المقترنة' : 'اختيار الطابعة المقترنة'}
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-classic-bt" ${savedPrinter ? '' : 'disabled'}>
+                  ${icon('trash')} مسح الافتراضية
+                </button>
+              </div>`
+            : `<p class="text-xs text-muted" style="margin:0;">
+                عند فتح التطبيق كـ <strong>APK</strong> مثبّت، يتحوّل زر «طباعة» تلقائياً للبلوتوث الكلاسيكي المباشر (SPP) مع خدمة أمامية و<code>PARTIAL_WAKE_LOCK</code> لطباعة الفاتورة في 1–2 ثانية حتى عند إطفاء الشاشة.
+              </p>`
+        }
+      </section>`;
+      })()}
+
+      <!-- Document Design & Preview Entry Card -->
+      <section class="card stack-sm" id="thermal-settings-card" data-acc="document-design">
+        <div class="row-between">
+          <h3 class="section-title">${icon('printer')} تصميم المستندات والمعاينة</h3>
+          <span class="badge badge-neutral" id="th-settings-badge" dir="ltr">${thermalPrefs.paperSize === 'a4' ? 'A4' : `${thermalPrefs.paperSize}mm`} • ${escapeHtml(bodyFontLabel)}</span>
+        </div>
+        <p class="text-xs text-muted" style="margin:0;">
+          تحكم كامل بقالب البكرة، شكل الخلايا، التخطيط، إطار الصفحة، الشعار، الخطوط الـ 9، عرض البيانات، الكلمات الدلالية والتواقيع لـ <strong>فاتورة المبيعات</strong> و<strong>سند مدقق المشتريات</strong>.
+        </p>
+        <div class="card-subtle row-between text-xs" style="gap:8px;flex-wrap:wrap;">
+          <span>القالب: <strong>${tplLabel}</strong></span>
+          <span>التخطيط: <strong>${layoutLabels[thermalPrefs.docLayout] || 'عمودان'}</strong></span>
+          <span>الخط: <strong>${escapeHtml(bodyFontLabel)}</strong></span>
+          <span>الشعار: <strong>${thermalPrefs.logoBase64 ? 'مرفوع' : 'بدون'}</strong></span>
+        </div>
+        <div class="form-grid-2 mt-1">
+          <button type="button" class="btn btn-primary" id="btn-open-print-designer">
+            ${icon('edit')} فتح تصميم المستندات
+          </button>
+          <button type="button" class="btn btn-soft" id="btn-th-quick-preview">
+            ${icon('eye')} معاينة سريعة
+          </button>
+        </div>
+      </section>
+
+      <!-- AI Configuration -->
+      <section class="card stack-sm" data-acc="ai">
+        <h3 class="section-title">${icon('sparkles')} تكامل الذكاء الاصطناعي (Gemini Vision)</h3>
+        <div class="field">
+          <label for="s-ai-mode">وضع التحليل الذكي</label>
+          <select id="s-ai-mode" class="select">
+            <option value="auto" ${settings.aiMode === 'auto' ? 'selected' : ''}>تلقائي ذكي (مفتاح الجهاز / Netlify / محلل محلي)</option>
+            <option value="netlify" ${settings.aiMode === 'netlify' ? 'selected' : ''}>خادم Netlify الآمن (GEMINI_API_KEY)</option>
+            <option value="direct" ${settings.aiMode === 'direct' ? 'selected' : ''}>مفتاح Gemini مباشر على هذا الجهاز</option>
+            <option value="local" ${settings.aiMode === 'local' ? 'selected' : ''}>محلي 100% دون إنترنت (نص / يدوي)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="s-gemini-key">مفتاح Gemini API (اختياري — يُحفظ محلياً فقط)</label>
+          <input
+            type="password"
+            id="s-gemini-key"
+            class="input"
+            dir="ltr"
+            placeholder="AIzaSy..."
+            value="${escapeHtml(settings.geminiApiKey || '')}"
+          />
+          <span class="text-xs text-muted">يعمل التطبيق مباشرة على النموذج السريع والمستقر <code dir="ltr">gemini-3.5-flash-lite</code> مع بديل طوارئ واحد فقط <code dir="ltr">gemini-3.8-flash</code> ومهلة 20 ثانية. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
+        </div>
+        <div class="field">
+          <label for="s-ai-model-pref">نموذج الذكاء الاصطناعي</label>
+          <select id="s-ai-model-pref" class="select">
+            <option value="auto" ${(settings.aiModelPreference || 'auto') === 'auto' ? 'selected' : ''}>تلقائي — سريع ومستقر (gemini-3.5-flash-lite)</option>
+            <option value="flash" ${settings.aiModelPreference === 'flash' ? 'selected' : ''}>سريع (Flash) — الأفضل للكاشير والشات الفوري</option>
+            <option value="pro" ${settings.aiModelPreference === 'pro' ? 'selected' : ''}>احترافي (Pro) — لتدقيق الفواتير المعقدة</option>
+          </select>
+          <div class="row-between" style="gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap;">
+            <span class="text-xs text-muted">
+              النموذج النشط حالياً:
+              <code id="s-active-model-name" dir="ltr" style="font-weight:700;color:var(--primary);">${escapeHtml(settings.aiModelPreference === 'pro' ? 'gemini-2.5-pro' : 'gemini-3.5-flash-lite')}</code>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Maintenance: OTA updates + local storage -->
+      <h3 class="settings-group-title">الصيانة</h3>
 
       <!-- App Updates (Self-Hosted Live OTA for APK + Instant SW for PWA) -->
       ${(() => {
@@ -124,7 +366,7 @@ export function renderSettingsView({
               ? 'جاري التحقق من وجود تحديثات...'
               : 'التطبيق يعمل بأحدث نسخة';
         return `
-      <section class="card stack-sm" id="ota-updates-card">
+      <section class="card stack-sm" id="ota-updates-card" data-acc="ota-updates">
         <div class="row-between">
           <h3 class="section-title">${icon('smartphone')} تطبيق الأندرويد والتحديثات المباشرة (OTA)</h3>
           <span class="badge ${updater.online ? 'badge-ok' : 'badge-warn'}">${updater.online ? 'متصل' : 'دون اتصال'}</span>
@@ -191,292 +433,8 @@ export function renderSettingsView({
       </section>`;
       })()}
 
-      <!-- AI Configuration -->
-      <section class="card stack-sm">
-        <h3 class="section-title">${icon('sparkles')} تكامل الذكاء الاصطناعي (Gemini Vision)</h3>
-        <div class="field">
-          <label for="s-ai-mode">وضع التحليل الذكي</label>
-          <select id="s-ai-mode" class="select">
-            <option value="auto" ${settings.aiMode === 'auto' ? 'selected' : ''}>تلقائي ذكي (مفتاح الجهاز / Netlify / محلل محلي)</option>
-            <option value="netlify" ${settings.aiMode === 'netlify' ? 'selected' : ''}>خادم Netlify الآمن (GEMINI_API_KEY)</option>
-            <option value="direct" ${settings.aiMode === 'direct' ? 'selected' : ''}>مفتاح Gemini مباشر على هذا الجهاز</option>
-            <option value="local" ${settings.aiMode === 'local' ? 'selected' : ''}>محلي 100% دون إنترنت (نص / يدوي)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="s-gemini-key">مفتاح Gemini API (اختياري — يُحفظ محلياً فقط)</label>
-          <input
-            type="password"
-            id="s-gemini-key"
-            class="input"
-            dir="ltr"
-            placeholder="AIzaSy..."
-            value="${escapeHtml(settings.geminiApiKey || '')}"
-          />
-          <span class="text-xs text-muted">يعمل التطبيق مباشرة على النموذج السريع والمستقر <code dir="ltr">gemini-3.5-flash-lite</code> مع بديل طوارئ واحد فقط <code dir="ltr">gemini-3.8-flash</code> ومهلة 20 ثانية. عند النشر على Netlify يفضّل ضبط <code dir="ltr">GEMINI_API_KEY</code> في متغيرات البيئة.</span>
-        </div>
-        <div class="field">
-          <label for="s-ai-model-pref">نموذج الذكاء الاصطناعي</label>
-          <select id="s-ai-model-pref" class="select">
-            <option value="auto" ${(settings.aiModelPreference || 'auto') === 'auto' ? 'selected' : ''}>تلقائي — سريع ومستقر (gemini-3.5-flash-lite)</option>
-            <option value="flash" ${settings.aiModelPreference === 'flash' ? 'selected' : ''}>سريع (Flash) — الأفضل للكاشير والشات الفوري</option>
-            <option value="pro" ${settings.aiModelPreference === 'pro' ? 'selected' : ''}>احترافي (Pro) — لتدقيق الفواتير المعقدة</option>
-          </select>
-          <div class="row-between" style="gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap;">
-            <span class="text-xs text-muted">
-              النموذج النشط حالياً:
-              <code id="s-active-model-name" dir="ltr" style="font-weight:700;color:var(--primary);">${escapeHtml(settings.aiModelPreference === 'pro' ? 'gemini-2.5-pro' : 'gemini-3.5-flash-lite')}</code>
-            </span>
-          </div>
-        </div>
-        <div class="divider"></div>
-        <div class="row-between wrap" style="gap:10px;align-items:center;">
-          <div class="row" style="gap:10px;align-items:center;min-width:0;">
-            <img
-              id="s-ai-avatar-preview"
-              src="${escapeHtml(getAssistantAvatarUrl())}"
-              alt="صورة المساعد"
-              style="width:44px;height:44px;border-radius:999px;object-fit:cover;border:2px solid #0d3b94;box-shadow:0 0 0 2px rgba(229,125,0,0.4);flex-shrink:0;background:#fff;"
-            />
-            <div style="min-width:0;">
-              <div class="text-sm fw-bold">صورة الأيقونة العائمة</div>
-              <div class="text-xs text-muted">غيّر صورة المساعد الذكي من معرض هاتفك</div>
-            </div>
-          </div>
-          <div class="row" style="gap:8px;">
-            <button type="button" class="btn btn-soft btn-sm" id="btn-pick-ai-avatar">
-              ${icon('image')} تغيير الصورة
-            </button>
-            <button type="button" class="btn btn-outlined btn-sm" id="btn-reset-ai-avatar" style="${hasCustomAssistantAvatar() ? '' : 'display:none;'}">
-              افتراضي
-            </button>
-            <input type="file" id="input-ai-avatar-file" accept="image/*" class="sr-only" />
-          </div>
-        </div>
-      </section>
-
-      <!-- Document Design & Preview Entry Card -->
-      <section class="card stack-sm" id="thermal-settings-card">
-        <div class="row-between">
-          <h3 class="section-title">${icon('printer')} تصميم المستندات والمعاينة</h3>
-          <span class="badge badge-neutral" id="th-settings-badge" dir="ltr">${thermalPrefs.paperSize === 'a4' ? 'A4' : `${thermalPrefs.paperSize}mm`} • ${escapeHtml(bodyFontLabel)}</span>
-        </div>
-        <p class="text-xs text-muted" style="margin:0;">
-          تحكم كامل بقالب البكرة، شكل الخلايا، التخطيط، إطار الصفحة، الشعار، الخطوط الـ 9، عرض البيانات، الكلمات الدلالية والتواقيع لـ <strong>فاتورة المبيعات</strong> و<strong>سند مدقق المشتريات</strong>.
-        </p>
-        <div class="card-subtle row-between text-xs" style="gap:8px;flex-wrap:wrap;">
-          <span>القالب: <strong>${tplLabel}</strong></span>
-          <span>التخطيط: <strong>${layoutLabels[thermalPrefs.docLayout] || 'عمودان'}</strong></span>
-          <span>الخط: <strong>${escapeHtml(bodyFontLabel)}</strong></span>
-          <span>الشعار: <strong>${thermalPrefs.logoBase64 ? 'مرفوع' : 'بدون'}</strong></span>
-        </div>
-        <div class="form-grid-2 mt-1">
-          <button type="button" class="btn btn-primary" id="btn-open-print-designer">
-            ${icon('edit')} فتح تصميم المستندات
-          </button>
-          <button type="button" class="btn btn-soft" id="btn-th-quick-preview">
-            ${icon('eye')} معاينة سريعة
-          </button>
-        </div>
-      </section>
-
-      <!-- Classic Bluetooth SPP Printer (APK Mode) / Auto-Switch Status -->
-      ${(() => {
-        const isApk = isClassicSppAvailable();
-        const savedPrinter = getSavedClassicPrinterLocal();
-        return `
-      <section class="card stack-sm" id="classic-bt-settings-card">
-        <div class="row-between">
-          <h3 class="section-title">${icon('printer')} طابعة البلوتوث الكلاسيكي (SPP)</h3>
-          <span class="badge ${isApk ? 'badge-ok' : 'badge-neutral'}">${isApk ? 'وضع APK — فائق السرعة' : 'وضع المتصفح — Web BLE'}</span>
-        </div>
-        <div class="card-subtle stack-sm text-xs">
-          <div class="row-between">
-            <span class="text-muted">محرك الطباعة النشط تلقائياً</span>
-            <strong>${isApk ? 'Classic Bluetooth SPP (2048B / خيط خلفي)' : 'Web Bluetooth (100B / 20ms مؤكّد)'}</strong>
-          </div>
-          <div class="row-between">
-            <span class="text-muted">الطابعة الافتراضية</span>
-            <strong id="classic-bt-saved-label" dir="auto">${savedPrinter ? `${escapeHtml(savedPrinter.name)} (${escapeHtml(savedPrinter.address)})` : 'غير محددة بعد'}</strong>
-          </div>
-        </div>
-        ${
-          isApk
-            ? `<div class="form-grid-2">
-                <button type="button" class="btn btn-primary btn-sm" id="btn-pick-classic-bt">
-                  ${icon('printer')} ${savedPrinter ? 'تغيير الطابعة المقترنة' : 'اختيار الطابعة المقترنة'}
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-classic-bt" ${savedPrinter ? '' : 'disabled'}>
-                  ${icon('trash')} مسح الافتراضية
-                </button>
-              </div>`
-            : `<p class="text-xs text-muted" style="margin:0;">
-                عند فتح التطبيق كـ <strong>APK</strong> مثبّت، يتحوّل زر «طباعة» تلقائياً للبلوتوث الكلاسيكي المباشر (SPP) مع خدمة أمامية و<code>PARTIAL_WAKE_LOCK</code> لطباعة الفاتورة في 1–2 ثانية حتى عند إطفاء الشاشة.
-              </p>`
-        }
-      </section>`;
-      })()}
-
-      <!-- Store & Audit Rules -->
-      <section class="card stack-sm">
-        <h3 class="section-title">${icon('shield')} قواعد التدقيق الافتراضية</h3>
-        <div class="field">
-          <label for="s-store">اسم المنشأة / المتجر (يظهر في رسائل الموردين)</label>
-          <input id="s-store" class="input" value="${escapeHtml(settings.storeName || '')}" />
-        </div>
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="s-currency">العملة الافتراضية</label>
-            <select id="s-currency" class="select">
-              ${Object.values(CURRENCIES)
-                .map((c) => `<option value="${c.code}" ${settings.defaultCurrency === c.code ? 'selected' : ''}>${c.name} (${c.symbol})</option>`)
-                .join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="s-tax">الضريبة الافتراضية %</label>
-            <input id="s-tax" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="الضريبة الافتراضية" class="input num" value="${escapeHtml(settings.defaultTaxRate ?? 0)}" />
-          </div>
-        </div>
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="s-tol">هامش التقريب المسموح</label>
-            <input id="s-tol" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="هامش التقريب" class="input num" value="${escapeHtml(settings.roundingTolerance ?? 5)}" />
-          </div>
-          <div class="field">
-            <label for="s-spike">تنبيه ارتفاع السعر (%)</label>
-            <input id="s-spike" type="text" inputmode="decimal" enterkeyhint="done" data-kb-label="نسبة ارتفاع السعر" class="input num" value="${escapeHtml(settings.priceSpikeThreshold ?? 10)}" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="s-theme">المظهر</label>
-          <select id="s-theme" class="select">
-            <option value="light" ${settings.theme === 'light' ? 'selected' : ''}>نهاري واضح (موصى به)</option>
-            <option value="dark" ${settings.theme === 'dark' ? 'selected' : ''}>ليلي مريح للعين</option>
-            <option value="auto" ${settings.theme === 'auto' ? 'selected' : ''}>تلقائي حسب الجهاز</option>
-          </select>
-        </div>
-        <button type="button" class="btn btn-primary btn-block mt-1" id="btn-save-settings">
-          ${icon('checkCircle')} حفظ الإعدادات
-        </button>
-      </section>
-
-      <!-- Professional Backup & Restore (Schema v2 + SHA-256 + Documents/Taawon_Backups + Excel + Email) -->
-      <section class="card stack-sm" id="backup-restore-card">
-        <div class="row-between wrap" style="gap:6px;">
-          <h3 class="section-title">${icon('shield')} النسخ الاحتياطي والاستعادة</h3>
-          <span class="bk-status-badge ${bkStatus.badgeClass}" id="bk-status-badge">${escapeHtml(bkStatus.badgeText)}</span>
-        </div>
-
-        <div class="bk-meta-strip">
-          <span>آخر نسخة: <strong class="num" id="bk-last-display">${escapeHtml(bkStatus.display)}</strong></span>
-          <span class="text-xs text-muted">SHA-256 • v2</span>
-        </div>
-
-        <p class="text-xs text-muted" style="margin:0;">
-          يحفظ جميع جداول <strong>IndexedDB</strong> (فواتير المشتريات، البنود، الأصناف، <code>itemPacks</code>، <code>customItems</code>، المبيعات، العملاء والديون) مع إعدادات التطبيق. يتم استبعاد مفتاح API افتراضياً لحماية خصوصيتك.
-        </p>
-
-        <!-- 1) Create a backup -->
-        <div class="bk-section">
-          <h4 class="bk-section-title">١ · إنشاء نسخة احتياطية</h4>
-          <label class="bk-api-toggle">
-            <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
-            <span>تضمين مفتاح Gemini API داخل ملف النسخة (اختياري)</span>
-          </label>
-          <div class="form-grid-2">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-backup-export-file">
-              ${icon('download')} حفظ نسخة (.json)
-            </button>
-            <button type="button" class="btn btn-soft btn-sm" id="btn-backup-export-excel">
-              ${icon('fileSpreadsheet')} تصدير Excel (.xlsx)
-            </button>
-          </div>
-          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-copy-text">
-            ${icon('copy')} نسخ النسخة كنص (للحافظة)
-          </button>
-        </div>
-
-        <!-- 2) Restore a backup -->
-        <div class="bk-section">
-          <h4 class="bk-section-title">٢ · استعادة نسخة</h4>
-          <p class="text-xs text-muted" style="margin:0;">
-            يدعم النسخ الحالية (v2 مع بصمة SHA-256) والنسخ القديمة (v1) على حد سواء. قبل أي استعادة تُحفظ نسخة أمان من بياناتك الحالية، وتتوقف العملية إن تعذّر حفظها.
-          </p>
-          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-import-file">
-            ${icon('upload')} اختيار ملف نسخة (.json) واستعادته
-          </button>
-          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
-          <details>
-            <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص JSON</summary>
-            <div class="stack-sm mt-1">
-              <textarea
-                id="backup-paste-input"
-                class="textarea"
-                dir="ltr"
-                placeholder='{"meta":{"schemaVersion":2,...},"data":{...},"integrity":{"sha256":"..."}}'
-                style="min-height:76px;font-size:0.74rem;font-family:monospace;"
-              ></textarea>
-              <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
-                ${icon('checkCircle')} فحص واستعادة النص
-              </button>
-            </div>
-          </details>
-        </div>
-
-        <!-- 3) Email a backup -->
-        <div class="bk-section">
-          <h4 class="bk-section-title">٣ · إرسال النسخة للبريد الإلكتروني</h4>
-          <div class="bk-email-box">
-            <div style="display:flex;gap:6px;align-items:center;">
-              <input
-                type="email"
-                id="s-backup-email"
-                class="input flex-1"
-                dir="ltr"
-                placeholder="example@gmail.com"
-                value="${escapeHtml(bkEmail)}"
-                style="min-height:38px;font-size:0.82rem;"
-              />
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-save-backup-email" style="flex-shrink:0;min-height:38px;">
-                حفظ
-              </button>
-            </div>
-            <div class="bk-format-seg" role="group" aria-label="صيغة الإرسال للبريد">
-              <button type="button" class="bk-format-pill active" data-bk-mail-fmt="json">ملف استعادة (.json)</button>
-              <button type="button" class="bk-format-pill" data-bk-mail-fmt="xlsx">تقرير Excel (.xlsx)</button>
-            </div>
-            <button type="button" class="btn bk-email-btn btn-block btn-sm" id="btn-backup-send-email">
-              ${icon('mail')} إرسال النسخة للبريد الإلكتروني
-            </button>
-          </div>
-        </div>
-
-        <!-- 4) Saved backups folder (Android Documents/Taawon_Backups) -->
-        <div class="bk-section">
-          <div class="row-between wrap" style="gap:6px;">
-            <h4 class="bk-section-title" style="margin:0;">٤ · النسخ المحفوظة (<code dir="ltr" style="font-size:0.7rem;">Documents/${BACKUP_DIR}/</code>)</h4>
-            ${
-              hasNativeBackupFs
-                ? `<span class="row" style="gap:6px;">
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-prune-safety" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('trash')} تنظيف نسخ الأمان</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-refresh-folder" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('refresh')} تحديث</button>
-                  </span>`
-                : ''
-            }
-          </div>
-          <div id="bk-folder-list" class="bk-folder-list">
-            ${
-              hasNativeBackupFs
-                ? `<div class="text-xs text-muted">جاري قراءة النسخ المحفوظة...</div>`
-                : `<div class="text-xs text-muted">على المتصفح تُحفظ الملفات مباشرة في مجلد <strong>Downloads</strong>. تظهر قائمة المجلد الداخلي وإدارتها (مشاركة / استعادة / حذف) تلقائياً داخل تطبيق أندرويد.</div>`
-            }
-          </div>
-        </div>
-      </section>
-
       <!-- Ultra-fast Local Storage Meter -->
-      <section class="card stack-sm">
+      <section class="card stack-sm" data-acc="local-storage">
         <div class="row-between">
           <h3 class="section-title">${icon('database')} التخزين المحلي (IndexedDB)</h3>
           <span class="badge badge-neutral"><span class="num">${storageStats.count}</span> فاتورة</span>
@@ -497,6 +455,69 @@ export function renderSettingsView({
   return {
     html,
     bind(root) {
+      // Accordion cards: header row toggles the body with a smooth height
+      // animation. Audit rules and backup start open; the rest start folded.
+      root.querySelectorAll('section.card[data-acc]').forEach((card) => {
+        if (card.dataset.accBound) return;
+        card.dataset.accBound = '1';
+        const head = card.firstElementChild;
+        if (!head) return;
+        const body = document.createElement('div');
+        body.className = 'acc-body';
+        while (head.nextSibling) body.appendChild(head.nextSibling);
+        card.appendChild(body);
+
+        const chevron = document.createElement('span');
+        chevron.className = 'acc-chevron';
+        chevron.setAttribute('aria-hidden', 'true');
+        chevron.innerHTML = icon('chevronDown');
+        head.appendChild(chevron);
+        head.classList.add('acc-head');
+        head.setAttribute('role', 'button');
+        head.setAttribute('tabindex', '0');
+
+        const setOpen = (open, animate = true) => {
+          card.classList.toggle('is-open', open);
+          head.setAttribute('aria-expanded', open ? 'true' : 'false');
+          if (!animate) {
+            body.style.maxHeight = open ? 'none' : '0px';
+            body.style.opacity = open ? '1' : '0';
+            body.style.visibility = open ? 'visible' : 'hidden';
+            return;
+          }
+          if (open) {
+            body.style.visibility = 'visible';
+            body.style.opacity = '1';
+            body.style.maxHeight = `${body.scrollHeight}px`;
+            body.addEventListener('transitionend', function done(ev) {
+              if (ev.propertyName !== 'max-height') return;
+              body.removeEventListener('transitionend', done);
+              if (card.classList.contains('is-open')) body.style.maxHeight = 'none';
+            });
+          } else {
+            body.style.maxHeight = `${body.scrollHeight}px`;
+            requestAnimationFrame(() => {
+              body.style.maxHeight = '0px';
+              body.style.opacity = '0';
+              body.style.visibility = 'hidden';
+            });
+          }
+        };
+        setOpen(card.dataset.accOpen === 'true', false);
+
+        const toggle = () => setOpen(!card.classList.contains('is-open'));
+        head.addEventListener('click', (ev) => {
+          if (ev.target.closest('button, a, input, select, textarea, label')) return;
+          toggle();
+        });
+        head.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            toggle();
+          }
+        });
+      });
+
       root.querySelector('#btn-open-print-designer')?.addEventListener('click', () => {
         onOpenPrintDesigner?.();
       });
@@ -531,7 +552,7 @@ export function renderSettingsView({
       });
 
       // ===== Professional Backup & Restore Handlers (Schema v2 + SHA-256 + Excel + Email + Native Folder) =====
-      let selectedMailFormat = 'json';
+      let selectedDriveFormat = 'json';
 
       const refreshBackupStatusUi = () => {
         const st = getBackupStatusInfo();
@@ -608,7 +629,7 @@ export function renderSettingsView({
             if (!fileName) return;
             if (act === 'share') {
               try {
-                const res = await shareSavedBackupFile(fileName, { email: getBackupEmail() });
+                const res = await shareSavedBackupFile(fileName);
                 if (!res.ok) showToast(res.error || 'تعذرت المشاركة', 'warn');
               } catch (err) {
                 const msg = String(err?.message || '').toLowerCase();
@@ -780,53 +801,37 @@ export function renderSettingsView({
         }
       });
 
-      root.querySelector('#btn-save-backup-email')?.addEventListener('click', () => {
-        const raw = String(root.querySelector('#s-backup-email')?.value || '').trim();
-        if (raw && !isValidEmail(raw)) {
-          showToast('يرجى إدخال صيغة بريد إلكتروني صحيحة (مثل name@gmail.com)', 'warn', 3400);
-          root.querySelector('#s-backup-email')?.focus();
-          return;
-        }
-        setBackupEmail(raw);
-        showToast(raw ? `تم حفظ بريد النسخ: ${raw}` : 'تم مسح بريد النسخ المحفوظ', 'ok');
-      });
-
-      root.querySelectorAll('[data-bk-mail-fmt]').forEach((pill) => {
+      root.querySelectorAll('[data-bk-drive-fmt]').forEach((pill) => {
         pill.addEventListener('click', () => {
-          selectedMailFormat = pill.dataset.bkMailFmt === 'xlsx' ? 'xlsx' : 'json';
-          root.querySelectorAll('[data-bk-mail-fmt]').forEach((p) => {
-            p.classList.toggle('active', p.dataset.bkMailFmt === selectedMailFormat);
+          selectedDriveFormat = pill.dataset.bkDriveFmt === 'xlsx' ? 'xlsx' : 'json';
+          root.querySelectorAll('[data-bk-drive-fmt]').forEach((p) => {
+            p.classList.toggle('active', p.dataset.bkDriveFmt === selectedDriveFormat);
           });
         });
       });
 
-      root.querySelector('#btn-backup-send-email')?.addEventListener('click', async (ev) => {
+      root.querySelector('#btn-backup-save-drive')?.addEventListener('click', async (ev) => {
         const btn = ev.currentTarget;
-        const rawEmail = String(root.querySelector('#s-backup-email')?.value || '').trim();
-        if (rawEmail && !isValidEmail(rawEmail)) {
-          showToast('يرجى إدخال صيغة بريد إلكتروني صحيحة قبل الإرسال', 'warn', 3400);
-          root.querySelector('#s-backup-email')?.focus();
-          return;
-        }
-        if (rawEmail) setBackupEmail(rawEmail);
-
         btn.disabled = true;
         try {
           const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
-          const res = await sendBackupToEmail({
-            format: selectedMailFormat,
-            email: rawEmail,
+          const res = await shareBackupToDrive({
+            format: selectedDriveFormat,
             includeApiKey,
           });
           refreshBackupStatusUi();
           await renderSavedBackupsFolder();
-          if (res.mode === 'mailto') {
-            showToast(`تم تنزيل ${res.filename} — أرفقه في رسالة البريد المفتوحة`, 'ok', 4800);
-          } else if (res.mode === 'native-share' || res.mode === 'web-share') {
-            showToast(`تم تجهيز الملف (${res.filename}) للمشاركة عبر البريد`, 'ok', 3600);
+          const driveLastEl = root.querySelector('#bk-drive-last-display');
+          if (driveLastEl) driveLastEl.textContent = formatLastDriveBackupDisplay();
+          if (res.mode === 'cancelled') {
+            showToast('أُلغيت المشاركة — لم تُرفع النسخة إلى Drive', 'warn', 3400);
+          } else if (res.mode === 'downloaded') {
+            showToast(`تم تنزيل ${res.filename} — ارفعه يدوياً إلى Google Drive`, 'ok', 4800);
+          } else {
+            showToast('اختر «حفظ في Drive» من القائمة لإتمام الحفظ في حسابك', 'ok', 4200);
           }
         } catch (err) {
-          showToast(err?.message || 'تعذر تجهيز النسخة للبريد الإلكتروني', 'danger');
+          showToast(err?.message || 'تعذر تجهيز النسخة للحفظ على Google Drive', 'danger');
         } finally {
           btn.disabled = false;
         }
@@ -988,34 +993,6 @@ export function renderSettingsView({
             }
           }, 30);
         });
-      });
-
-      // Floating Smart Assistant avatar picker
-      const aiAvatarInput = root.querySelector('#input-ai-avatar-file');
-      const aiAvatarPreview = root.querySelector('#s-ai-avatar-preview');
-      const aiAvatarResetBtn = root.querySelector('#btn-reset-ai-avatar');
-      root.querySelector('#btn-pick-ai-avatar')?.addEventListener('click', () => {
-        aiAvatarInput?.click();
-      });
-      aiAvatarInput?.addEventListener('change', async (e) => {
-        const file = e.target.files?.[0];
-        e.target.value = '';
-        if (!file) return;
-        try {
-          const dataUrl = await compressAssistantAvatarFile(file);
-          setAssistantAvatarUrl(dataUrl);
-          if (aiAvatarPreview) aiAvatarPreview.src = dataUrl;
-          if (aiAvatarResetBtn) aiAvatarResetBtn.style.display = '';
-          showToast('تم تحديث صورة المساعد العائم', 'ok');
-        } catch (err) {
-          showToast(err?.message || 'تعذر تحديث الصورة', 'danger');
-        }
-      });
-      aiAvatarResetBtn?.addEventListener('click', () => {
-        clearAssistantAvatarUrl();
-        if (aiAvatarPreview) aiAvatarPreview.src = getAssistantAvatarUrl();
-        aiAvatarResetBtn.style.display = 'none';
-        showToast('تمت استعادة الصورة الافتراضية', 'ok');
       });
 
       const modelPrefSelect = root.querySelector('#s-ai-model-pref');

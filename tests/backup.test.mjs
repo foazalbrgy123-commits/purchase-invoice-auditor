@@ -3,8 +3,10 @@ import test from 'node:test';
 
 import {
   BACKUP_APP_ID,
+  buildDriveBackupSummary,
   classifySavedBackupFile,
   computeSha256Hex,
+  formatLastDriveBackupDisplay,
   getAutoSafetyFilename,
   getBackupFilename,
   selectAutoSafetyFilesToPrune,
@@ -182,4 +184,21 @@ test('rows without identity and duplicates are normalized before preview counts'
   assert.equal(result.meta.counts.purchaseInvoices, 1);
   assert.equal(result.meta.totals.totalPurchases, 300);
   assert.equal(result.payload.data.settings.length, 1);
+});
+
+test('Google Drive backup summary and last-upload display', () => {
+  const { title, text } = buildDriveBackupSummary({
+    filename: 'Taawon_Backup_2026-12-29_10-00-00.json',
+    meta: { counts: { purchaseInvoices: 3, sales: 5, debts: 2 } },
+  });
+  assert.match(title, /تموينات التعاون/);
+  assert.match(text, /Taawon_Backup_2026-12-29_10-00-00\.json/);
+  assert.match(text, /Save to Drive/);
+
+  assert.equal(formatLastDriveBackupDisplay(''), 'لم يتم الرفع بعد');
+  assert.equal(formatLastDriveBackupDisplay('not-a-date'), 'لم يتم الرفع بعد');
+  assert.match(
+    formatLastDriveBackupDisplay(new Date(2026, 11, 29, 10, 5).toISOString()),
+    /^2026-12-29 10:05$/
+  );
 });
