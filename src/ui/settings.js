@@ -25,6 +25,16 @@ import {
   shareSavedBackupFile,
   validateAndParseBackup,
 } from '../core/backupService.js';
+import {
+  connectGoogleDrive,
+  disconnectGoogleDrive,
+  isDriveAutoEnabled,
+  isDriveAutoSupported,
+  isDriveConnected,
+  maybeAutoUploadToDrive,
+  setDriveAutoEnabled,
+  uploadBackupToDriveAuto,
+} from '../core/googleDrive.js';
 import { icon } from '../core/icons.js';
 import {
   checkAndApplyLiveUpdate,
@@ -84,6 +94,9 @@ export function renderSettingsView({
 
   const bkStatus = getBackupStatusInfo();
   const bkDriveLastDisplay = formatLastDriveBackupDisplay();
+  const driveAutoSupported = isDriveAutoSupported();
+  const driveConnected = isDriveConnected();
+  const driveAutoOn = isDriveAutoEnabled();
   const bkIncludeApiKey = getIncludeApiKeyPref();
   const hasNativeBackupFs = isNativeFilesystemAvailable();
 
@@ -201,10 +214,32 @@ export function renderSettingsView({
           </details>
         </div>
 
-        <!-- 3) Save a backup to Google Drive (native share sheet) -->
+        <!-- 3) Google Drive: automatic upload (native OAuth) + share-sheet fallback -->
         <div class="bk-section">
           <h4 class="bk-section-title">٣ · الحفظ على Google Drive</h4>
           <div class="bk-drive-box">
+            ${
+              driveAutoSupported
+                ? `<p class="text-xs text-muted" style="margin:0;" id="bk-drive-auto-status">${
+                    driveConnected
+                      ? 'حساب Google Drive مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة.'
+                      : 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى Drive تلقائياً دون أي خطوة يدوية.'
+                  }</p>
+            <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-drive-connect">
+              ${icon('cloudUpload')} ${driveConnected ? 'رفع نسخة الآن إلى Drive تلقائياً' : 'ربط حساب Google Drive'}
+            </button>
+            <label class="row" style="gap:8px;align-items:center;font-size:0.8rem;">
+              <input type="checkbox" id="chk-drive-auto" ${driveAutoOn ? 'checked' : ''} ${driveConnected ? '' : 'disabled'} />
+              رفع تلقائي عند إنشاء نسخة احتياطية
+            </label>
+            ${
+              driveConnected
+                ? `<button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-drive-disconnect">إلغاء ربط Google Drive</button>`
+                : ''
+            }
+            <p class="text-xs text-muted" style="margin:0;">أو احفظ يدوياً عبر نافذة المشاركة:</p>`
+                : `<p class="text-xs text-muted" style="margin:0;">الرفع التلقائي إلى Drive يتطلب تثبيت APK الجديد. حتى ذلك الحين يمكنك الحفظ يدوياً عبر نافذة المشاركة:</p>`
+            }
             <div class="bk-format-seg" role="group" aria-label="نوع الملف المراد رفعه إلى Drive">
               <button type="button" class="bk-format-pill active" data-bk-drive-fmt="json">ملف استعادة (.json)</button>
               <button type="button" class="bk-format-pill" data-bk-drive-fmt="xlsx">تقرير Excel (.xlsx)</button>
@@ -764,6 +799,14 @@ export function renderSettingsView({
             'ok',
             5200
           );
+          const autoRes = await maybeAutoUploadToDrive();
+          if (autoRes?.ok) {
+            const lastEl = root.querySelector('#bk-drive-last-display');
+            if (lastEl) lastEl.textContent = formatLastDriveBackupDisplay();
+            showToast(`ورُفعت النسخة تلقائياً إلى Google Drive (${autoRes.filename})`, 'ok', 4600);
+          } else if (autoRes && !autoRes.skipped && autoRes.error) {
+            showToast(`حُفظت النسخة محلياً، لكن تعذّر الرفع التلقائي إلى Drive: ${autoRes.error}`, 'danger', 5200);
+          }
         } catch (err) {
           showToast(err?.message || 'تعذر حفظ النسخة الاحتياطية', 'danger');
         } finally {
@@ -812,6 +855,54 @@ export function renderSettingsView({
           btn.disabled = false;
         }
       });
+
+      // Google Drive automatic upload: connect once, then silent uploads.
+      const btnDriveConnect = root.querySelector('#btn-drive-connect');
+      if (btnDriveConnect) {
+        btnDriveConnect.addEventListener('click', async () => {
+          btnDriveConnect.disabled = true;
+          try {
+            const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
+            if (!isDriveConnected()) {
+              await connectGoogleDrive();
+              const statusEl = root.querySelector('#bk-drive-auto-status');
+              if (statusEl) statusEl.textContent = 'حساب Google Drive مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة.';
+              btnDriveConnect.innerHTML = `${icon('cloudUpload')} رفع نسخة الآن إلى Drive تلقائياً`;
+              const chk = root.querySelector('#chk-drive-auto');
+              if (chk) { chk.disabled = false; chk.checked = true; }
+              showToast('تم ربط حساب Google Drive. جارٍ رفع أول نسخة تلقائياً…', 'ok', 4600);
+            }
+            const res = await uploadBackupToDriveAuto({ format: selectedDriveFormat, includeApiKey });
+            const lastEl = root.querySelector('#bk-drive-last-display');
+            if (lastEl) lastEl.textContent = formatLastDriveBackupDisplay();
+            refreshBackupStatusUi();
+            showToast(`تم رفع النسخة تلقائياً إلى Google Drive (${res.filename})`, 'ok', 4600);
+          } catch (err) {
+            showToast(err?.message || 'تعذّر الرفع إلى Google Drive', 'danger', 5200);
+          } finally {
+            btnDriveConnect.disabled = false;
+          }
+        });
+      }
+      const chkDriveAuto = root.querySelector('#chk-drive-auto');
+      if (chkDriveAuto) {
+        chkDriveAuto.addEventListener('change', () => {
+          setDriveAutoEnabled(Boolean(chkDriveAuto.checked));
+          showToast(chkDriveAuto.checked ? 'تم تفعيل الرفع التلقائي إلى Drive' : 'تم إيقاف الرفع التلقائي إلى Drive', 'ok');
+        });
+      }
+      const btnDriveDisconnect = root.querySelector('#btn-drive-disconnect');
+      if (btnDriveDisconnect) {
+        btnDriveDisconnect.addEventListener('click', () => {
+          disconnectGoogleDrive();
+          const statusEl = root.querySelector('#bk-drive-auto-status');
+          if (statusEl) statusEl.textContent = 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى Drive تلقائياً دون أي خطوة يدوية.';
+          if (btnDriveConnect) btnDriveConnect.innerHTML = `${icon('cloudUpload')} ربط حساب Google Drive`;
+          if (chkDriveAuto) { chkDriveAuto.checked = false; chkDriveAuto.disabled = true; }
+          btnDriveDisconnect.remove();
+          showToast('تم إلغاء ربط Google Drive', 'ok');
+        });
+      }
 
       root.querySelectorAll('[data-bk-drive-fmt]').forEach((pill) => {
         pill.addEventListener('click', () => {

@@ -27,9 +27,9 @@ const SECRET_KEY_PATTERN = /(api[_-]?key|secret|access[_-]?token|geminiApiKey)/i
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.0.2';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.1.0';
   } catch {
-    return '2.0.2';
+    return '2.1.0';
   }
 }
 
