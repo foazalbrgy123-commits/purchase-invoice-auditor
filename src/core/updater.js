@@ -1,4 +1,5 @@
 // Instant PWA Update Engine & Android Install Prompt Manager
+import { isAppBusy } from './leaveGuard.js';
 
 const CURRENT_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev';
 const BUILT_AT = typeof __APP_BUILD_DATE__ !== 'undefined' ? __APP_BUILD_DATE__ : new Date().toISOString();
@@ -8,6 +9,21 @@ let waitingWorker = null;
 let deferredInstallPrompt = null;
 let updateAvailableInfo = null;
 let checking = false;
+let toastFn = () => {};
+let pendingApply = false; // تحديث جاهز مؤجل لأن المستخدم مشغول بالتحرير
+
+function deferApplyIfBusy() {
+  if (!isAppBusy()) return false;
+  pendingApply = true;
+  toastFn('التحديث جاهز وسيُطبق تلقائياً بعد حفظ عملك الحالي.', 'warn', 3400);
+  return true;
+}
+
+async function applyPendingIfIdle() {
+  if (!pendingApply || isAppBusy()) return;
+  pendingApply = false;
+  await applyInstantUpdate();
+}
 const statusListeners = new Set();
 
 function notify() {
@@ -52,6 +68,9 @@ export async function triggerInstallPrompt() {
 }
 
 export async function applyInstantUpdate() {
+  // حتى التطبيق اليدوي لا يعيد التحميل أثناء تحرير/طباعة؛ يُؤجل ويُطبق لاحقاً.
+  if (deferApplyIfBusy()) return;
+  pendingApply = false;
   // Ask waiting service worker to skip waiting immediately
   if (waitingWorker) {
     waitingWorker.postMessage({ type: 'SKIP_WAITING' });
@@ -94,7 +113,7 @@ export async function checkForUpdates({ manual = false, autoApply = false } = {}
       if (data?.version && CURRENT_VERSION !== 'dev' && data.version !== CURRENT_VERSION) {
         updateAvailableInfo = data;
         notify();
-        if (autoApply && waitingWorker) {
+        if (autoApply && waitingWorker && !deferApplyIfBusy()) {
           waitingWorker.postMessage({ type: 'SKIP_WAITING' });
         }
         return { status: 'update_available', version: data.version };
@@ -110,6 +129,14 @@ export async function checkForUpdates({ manual = false, autoApply = false } = {}
 }
 
 export function initPWAUpdater({ getAutoUpdate = () => true, onToast = () => {} } = {}) {
+  toastFn = onToast;
+  // إعادة محاولة تطبيق تحديث مؤجل عند عودة الواجهة أو دورياً متى أصبح المستخدم حراً.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') applyPendingIfIdle();
+  });
+  setInterval(() => {
+    if (document.visibilityState === 'visible') applyPendingIfIdle();
+  }, 60 * 1000);
   // Capture Android beforeinstallprompt
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
@@ -169,8 +196,14 @@ export function initPWAUpdater({ getAutoUpdate = () => true, onToast = () => {} 
             updateAvailableInfo = updateAvailableInfo || { version: 'new' };
             notify();
             if (getAutoUpdate()) {
-              onToast('جاري تطبيق تحديث جديد تلقائياً...', 'ok');
-              setTimeout(() => newWorker.postMessage({ type: 'SKIP_WAITING' }), 900);
+              if (deferApplyIfBusy()) {
+                // سيُطبق عند أول لحظة حرية عبر applyPendingIfIdle.
+              } else {
+                onToast('جاري تطبيق تحديث جديد تلقائياً...', 'ok');
+                setTimeout(() => {
+                  if (!deferApplyIfBusy()) newWorker.postMessage({ type: 'SKIP_WAITING' });
+                }, 900);
+              }
             }
           }
         });

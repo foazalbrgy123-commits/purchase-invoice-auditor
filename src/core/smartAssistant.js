@@ -875,7 +875,10 @@ export async function executeConfirmedAction(preview, { onOpenCashierDraft } = {
       })),
     };
     if (typeof onOpenCashierDraft === 'function') {
-      onOpenCashierDraft(draftPayload);
+      // حارس المغادرة قد يرفض استبدال مسودة كاشير غير محفوظة.
+      if ((await onOpenCashierDraft(draftPayload)) === false) {
+        return { ok: false, message: 'أُلغي النقل حفاظاً على مسودة الكاشير الحالية غير المحفوظة.' };
+      }
     }
     return {
       ok: true,

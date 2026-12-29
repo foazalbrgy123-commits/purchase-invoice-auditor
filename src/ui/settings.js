@@ -760,6 +760,7 @@ export function renderSettingsView({
               const btn = ev.currentTarget;
               btn.disabled = true;
               btn.innerHTML = '<span class="spinner"></span> جاري حفظ نسخة الأمان والاستعادة...';
+              window.__piaRestoreInProgress = true; // يؤجل OTA حتى تنتهي الاستعادة
               try {
                 const res = await safeRestoreBackup(check, { saveSafetySnapshot: true });
                 closeModal();
@@ -771,6 +772,7 @@ export function renderSettingsView({
                   window.location.reload();
                 }, 650);
               } catch (err) {
+                window.__piaRestoreInProgress = false;
                 btn.disabled = false;
                 btn.innerHTML = `${icon('checkCircle')} تأكيد الاستعادة الآمنة`;
                 showToast(err?.message || 'حدث خطأ أثناء الاستعادة', 'danger', 4500);

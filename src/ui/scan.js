@@ -108,6 +108,7 @@ export function renderScanView({
   onSave,
   onChangeMode,
   onResetDraft,
+  onBack,
 }) {
   let activeUnits = [...COMMON_UNITS];
   for (const u of customUnits || []) {
@@ -527,9 +528,14 @@ export function renderScanView({
       <div class="stack view-enter" id="scan-root">
 
         <div class="row-between">
-          <div>
+          <div class="row" style="gap:8px;min-width:0;align-items:flex-start;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-scan-back" aria-label="رجوع" style="flex-shrink:0;">
+              ${icon('arrowRight')} رجوع
+            </button>
+            <div style="min-width:0;">
             <h2 class="section-title" style="font-size:1.08rem;">${draft.isEditing ? 'تعديل وتدقيق فاتورة' : 'تدقيق فاتورة جديدة'}</h2>
             <p class="text-xs text-muted" style="margin:2px 0 0;">يتحقق المحرك المحلي فوراً من كل رقم وضريبة وأي ارتفاع في السعر لنفس الصنف والوحدة.</p>
+            </div>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-draft">
             ${icon('refresh')} تفريغ
@@ -1243,6 +1249,12 @@ export function renderScanView({
         onChangeMode?.(activeMode);
         rerender(root.querySelector('#scan-root'));
       });
+    });
+
+    root.querySelector('#btn-scan-back')?.addEventListener('click', () => {
+      closeAllAc(root);
+      closeFloatingPopover(root);
+      onBack?.();
     });
 
     root.querySelector('#btn-reset-draft')?.addEventListener('click', () => {

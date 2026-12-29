@@ -20,6 +20,7 @@ import {
   resolveItemPackInfo,
 } from '../core/packUtils.js';
 import { icon } from '../core/icons.js';
+import { confirmLeaveIfDirty, isCashierDirty, snapshotSale } from '../core/leaveGuard.js';
 import {
   bindInvoiceSearch,
   renderInvoiceSearchBarHtml,
@@ -301,6 +302,7 @@ export function renderCashierView({
   onChangeLogDate,
   onReplaceDraft,
   onSaleSaved,
+  onBack,
 }) {
   const cur = saleDraft.currency || settings.defaultCurrency || 'YER';
   const activeLogDate = logDate || todayISO();
@@ -367,6 +369,9 @@ export function renderCashierView({
   function renderSubTabsHtml() {
     return `
       <div class="cashier-top-bar">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-cashier-back" aria-label="رجوع" style="flex-shrink:0;">
+          ${icon('arrowRight')} رجوع
+        </button>
         <div class="cashier-subtabs" role="tablist" aria-label="أقسام الكاشير السريع">
           <button
             type="button"
@@ -1555,6 +1560,8 @@ export function renderCashierView({
   }
 
   function bind(root) {
+    root.querySelector('#btn-cashier-back')?.addEventListener('click', () => onBack?.());
+
     // Inner 2-tab switch
     root.querySelectorAll('[data-cashier-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1581,11 +1588,17 @@ export function renderCashierView({
       });
 
       root.querySelectorAll('[data-edit-sale]').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.editSale);
           if (!sale) return;
+          // فتح بيع للتعديل يستبدل مسودة الكاشير الحالية؛ أكّد إن كانت غير محفوظة.
+          const proceed = await confirmLeaveIfDirty(
+            () => isCashierDirty(saleDraft),
+            'لديك مسودة بيع غير محفوظة في الكاشير. فتح هذه الفاتورة للتعديل سيمسح المسودة الحالية. متابعة؟'
+          );
+          if (!proceed) return;
           const cloned = JSON.parse(JSON.stringify(sale));
-          onReplaceDraft?.({
+          const nextDraft = {
             ...cloned,
             customerName:
               cloned.customerName && cloned.customerName !== 'عميل نقدي'
@@ -1593,7 +1606,9 @@ export function renderCashierView({
                 : '',
             previousBalance: Number(cloned.previousBalance) > 0 ? cloned.previousBalance : '',
             isEditing: true,
-          });
+          };
+          nextDraft._baseline = snapshotSale(nextDraft);
+          onReplaceDraft?.(nextDraft);
           onChangeSubTab?.('new');
           showToast(`تم فتح الفاتورة #${sale.invoiceNumber} للتعديل`, 'default');
         });
@@ -1629,7 +1644,12 @@ export function renderCashierView({
     }
 
     // ----- New Sale View bindings -----
-    root.querySelector('#btn-cancel-sale-edit')?.addEventListener('click', () => {
+    root.querySelector('#btn-cancel-sale-edit')?.addEventListener('click', async () => {
+      const proceed = await confirmLeaveIfDirty(
+        () => isCashierDirty(saleDraft),
+        'لديك تعديلات غير محفوظة على هذه الفاتورة. إلغاء التعديل وفقدانها؟'
+      );
+      if (!proceed) return;
       onReplaceDraft?.(createEmptySaleDraft(settings));
       onChangeSubTab?.('new');
       showToast('تم إلغاء التعديل وبدء فاتورة جديدة', 'default');

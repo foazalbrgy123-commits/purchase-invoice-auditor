@@ -4,6 +4,7 @@
 // Never touches Classic Bluetooth SPP or IndexedDB local data.
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
+import { isAppBusy } from './leaveGuard.js';
 
 export const DEFAULT_GITHUB_RELEASE_API =
   'https://api.github.com/repos/foazalbrgy123-commits/purchase-invoice-auditor/releases/tags/live-latest';
@@ -26,6 +27,21 @@ let state = {
 };
 
 let checkInFlight = null;
+let pendingBundle = null; // { id, version } حُمّلت وبانتظار لحظة غير مشغولة للتطبيق
+let pendingToast = () => {};
+
+// تطبيق حزمة محمّلة سابقاً إذا لم يعد المستخدم مشغولاً بالتحرير/الطباعة.
+async function applyPendingBundleIfIdle() {
+  if (!pendingBundle || isAppBusy()) return false;
+  const bundle = pendingBundle;
+  pendingBundle = null;
+  state = { ...state, status: 'applying', statusText: 'جاري تطبيق التحديث وإعادة تشغيل الواجهة...', progress: 100 };
+  emit();
+  pendingToast('اكتمل تحميل التحديث — جاري تطبيقه الآن...', 'ok', 2200);
+  await new Promise((r) => setTimeout(r, 400));
+  await CapacitorUpdater.set({ id: bundle.id });
+  return true;
+}
 let readyNotified = false;
 let initialized = false;
 const listeners = new Set();
@@ -267,6 +283,17 @@ export async function checkAndApplyLiveUpdate({
 
   if (checkInFlight) return checkInFlight;
 
+  // تحديث محمّل ومؤجل بسبب الانشغال: طبّقه الآن إن أصبح المستخدم حراً.
+  if (pendingBundle) {
+    pendingToast = onToast;
+    if (isAppBusy()) {
+      if (manual) onToast('التحديث جاهز وسيُطبق تلقائياً بعد حفظ عملك الحالي.', 'warn', 3400);
+      return { status: 'deferred_busy', version: pendingBundle.version };
+    }
+    await applyPendingBundleIfIdle();
+    return { status: 'updated', version: state.remoteVersion };
+  }
+
   checkInFlight = (async () => {
     state = {
       ...state,
@@ -337,6 +364,23 @@ export async function checkAndApplyLiveUpdate({
 
       if (!bundle?.id) {
         throw new Error('تعذر تثبيت حزمة التحديث بعد التحميل.');
+      }
+
+      if (autoApply && isAppBusy()) {
+        // لا نعيد تحميل الواجهة أثناء إدخال فاتورة/طباعة/استعادة؛
+        // الحزمة محمّلة وستُطبق عند أول فحص/ظهور تالٍ والمستخدم حر.
+        pendingBundle = { id: bundle.id, version: remote.version };
+        pendingToast = onToast;
+        state = {
+          ...state,
+          status: 'update_available',
+          statusText: `التحديث (${remote.version}) جاهز وسيُطبق بعد حفظ عملك الحالي`,
+          progress: 100,
+          lastCheckedAt: new Date().toISOString(),
+        };
+        emit();
+        onToast('التحديث جاهز وسيُطبق تلقائياً بعد حفظ عملك الحالي.', 'warn', 3400);
+        return { status: 'deferred_busy', version: remote.version, bundleId: bundle.id };
       }
 
       if (autoApply) {
@@ -419,6 +463,12 @@ export function initLiveUpdater({ getAutoUpdate = () => true, onToast = () => {}
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && navigator.onLine && getAutoUpdate()) {
+      // تحديث مؤجل بسبب الانشغال يُطبق فور عودة الواجهة والمستخدم حر.
+      if (pendingBundle) {
+        pendingToast = onToast;
+        applyPendingBundleIfIdle();
+        return;
+      }
       const lastMs = state.lastCheckedAt ? Date.parse(state.lastCheckedAt) : 0;
       // Avoid hammering GitHub API on quick app switches (min 2 min gap for silent checks)
       if (Date.now() - lastMs > 2 * 60 * 1000) {
@@ -426,4 +476,12 @@ export function initLiveUpdater({ getAutoUpdate = () => true, onToast = () => {}
       }
     }
   });
+
+  // إعادة محاولة دورية لتطبيق تحديث مؤجل متى أصبح المستخدم حراً.
+  setInterval(() => {
+    if (pendingBundle && document.visibilityState === 'visible') {
+      pendingToast = onToast;
+      applyPendingBundleIfIdle();
+    }
+  }, 60 * 1000);
 }

@@ -922,11 +922,17 @@ function appendActionPreview(preview, overrides = {}) {
     cancelBtn.disabled = true;
     try {
       const execRes = await executeConfirmedAction(preview, {
-        onOpenCashierDraft(draftPatch) {
-          onOpenCashierDraftFn?.(draftPatch);
-          closeSheet();
+        async onOpenCashierDraft(draftPatch) {
+          // قد يرفض الحارس استبدال مسودة كاشير غير محفوظة؛ عندها تبقى الورقة مفتوحة.
+          if ((await onOpenCashierDraftFn?.(draftPatch)) !== false) closeSheet();
         },
       });
+      if (execRes.ok === false) {
+        confirmBtn.disabled = false;
+        cancelBtn.disabled = false;
+        showToast(execRes.message || 'أُلغيت العملية', 'warn', 3400);
+        return;
+      }
       recordContextFromPreview(preview);
       card.classList.add('executed');
       if (btnsWrap) {
@@ -1474,6 +1480,16 @@ export function openAssistantSheet({ startVoice = false } = {}) {
       }
     }, 180);
   }
+}
+
+export function isAssistantOpen() {
+  return Boolean(sheetEl?.classList.contains('open'));
+}
+
+export function closeAssistantSheet() {
+  if (!isAssistantOpen()) return false;
+  closeSheet();
+  return true;
 }
 
 function closeSheet() {

@@ -37,13 +37,36 @@ import {
   subscribeUpdater,
 } from './core/updater.js';
 import { normalizeArabic, roundMoney, todayISO, toNumber, uid } from './core/utils.js';
-import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
-import { initAssistantOverlay, openAssistantSheet } from './ui/assistantOverlay.js';
+import { Capacitor } from '@capacitor/core';
 import {
+  INVOICE_DRAFT_KEY,
+  SALE_DRAFT_KEY,
+  clearDraftFromStorage,
+  confirmLeaveIfDirty,
+  isCashierDirty,
+  isInvoiceDirty,
+  loadDraftFromStorage,
+  registerBusyPredicate,
+  saveDraftToStorage,
+  serializeInvoiceDraft,
+  serializeSaleDraft,
+  snapshotInvoice,
+} from './core/leaveGuard.js';
+import { getPrintQueueState } from './core/printQueue.js';
+import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
+import {
+  closeAssistantSheet,
+  initAssistantOverlay,
+  isAssistantOpen,
+  openAssistantSheet,
+} from './ui/assistantOverlay.js';
+import {
+  isModalOpen,
   openAddSupplierModal,
   openAlertsModal,
   openInvoiceDetailModal,
   openQuickSearchModal,
+  requestCloseTopModal,
   showToast,
 } from './ui/modals.js';
 
@@ -109,6 +132,13 @@ let cashierSubTab = 'new';
 let cashierLogDate = todayISO();
 let cashierAutoOpenWhatsapp = false;
 let activeViewCleanup = null;
+let navStack = []; // مكدس تنقل بسيط: حالات الشاشات السابقة لزر الرجوع
+let lastHomeBackPressAt = 0;
+let lastBackHandledAt = 0;
+let allowHistoryExit = false;
+let historyDepth = 0; // عدد إدخالات history التي دفعناها (للخروج الفعلي من الويب)
+let nativeAppPlugin = null;
+let autosaveTimer = null;
 let renderSeq = 0;
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
@@ -121,6 +151,128 @@ const TITLES = {
   reports: 'التقارير والموردين',
   settings: 'الإعدادات والتحديثات',
 };
+
+
+// ===== الحفظ التلقائي للمسودات + حارس المغادرة + مكدس التنقل (المرحلة 1) =====
+// المسودات محفوظة تلقائياً، فالتنقل بين التبويبات لا يُزعج بتأكيد؛ التأكيد فقط
+// عند الاستبدال/المسح المدمّر أو مغادرة تعديل موجود بتغييرات غير محفوظة.
+
+function flushAutosave() {
+  const settings = getSettings();
+  if (draft) {
+    if (isInvoiceDirty(draft, { settings })) {
+      saveDraftToStorage(INVOICE_DRAFT_KEY, serializeInvoiceDraft(draft));
+    } else {
+      clearDraftFromStorage(INVOICE_DRAFT_KEY);
+    }
+  }
+  if (saleDraft) {
+    if (isCashierDirty(saleDraft)) {
+      saveDraftToStorage(SALE_DRAFT_KEY, serializeSaleDraft(saleDraft));
+    } else {
+      clearDraftFromStorage(SALE_DRAFT_KEY);
+    }
+  }
+}
+
+function scheduleAutosave(delayMs = 600) {
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    autosaveTimer = null;
+    flushAutosave();
+  }, delayMs);
+}
+
+function restoreAutosavedDrafts(settings) {
+  let restored = false;
+  let imagesDropped = false;
+  const storedInvoice = loadDraftFromStorage(INVOICE_DRAFT_KEY);
+  if (storedInvoice && isInvoiceDirty(storedInvoice, { settings })) {
+    draft = { ...createFallbackDraft(settings), ...storedInvoice };
+    imagesDropped = Boolean(storedInvoice._imagesDroppedForAutosave);
+    delete draft._autosavedAt;
+    delete draft._imagesDroppedForAutosave;
+    if (!Array.isArray(draft.items) || draft.items.length === 0) {
+      draft.items = [{ name: '', qty: 1, unit: 'حبة', unitPrice: '', discount: 0, lineTotal: '' }];
+    }
+    if (!Array.isArray(draft.imageParts)) draft.imageParts = [];
+    restored = true;
+  }
+  const storedSale = loadDraftFromStorage(SALE_DRAFT_KEY);
+  if (storedSale && isCashierDirty(storedSale)) {
+    saleDraft = { ...createEmptySaleDraft(settings), ...storedSale };
+    delete saleDraft._autosavedAt;
+    if (!Array.isArray(saleDraft.items) || saleDraft.items.length === 0) {
+      saleDraft.items = [{ name: '', unit: 'حبة', qty: 1, unitPrice: '' }];
+    }
+    restored = true;
+  }
+  if (restored) {
+    showToast(
+      imagesDropped
+        ? 'تمت استعادة مسودة غير محفوظة (بدون الصور لكبر حجمها)'
+        : 'تمت استعادة مسودة غير محفوظة من الجلسة السابقة',
+      'ok',
+      3600
+    );
+  }
+}
+
+const confirmReplaceInvoiceDraft = (actionLabel) =>
+  confirmLeaveIfDirty(
+    () => isInvoiceDirty(draft, { settings: getSettings() }),
+    `لديك مسودة فاتورة غير محفوظة. ${actionLabel} سيمسح المسودة الحالية. متابعة؟`
+  );
+
+const confirmReplaceSaleDraft = (actionLabel) =>
+  confirmLeaveIfDirty(
+    () => isCashierDirty(saleDraft),
+    `لديك مسودة بيع غير محفوظة في الكاشير. ${actionLabel} سيمسح المسودة الحالية. متابعة؟`
+  );
+
+function currentNavState() {
+  return {
+    tab: currentTab,
+    settingsView,
+    supplierKey: activeSupplierKey,
+    supplierTab: activeSupplierTab,
+    cashierSubTab,
+    historyFilter,
+    scanMode,
+  };
+}
+
+function pushNavState() {
+  const state = currentNavState();
+  const top = navStack[navStack.length - 1];
+  if (top && JSON.stringify(top) === JSON.stringify(state)) return;
+  navStack.push(state);
+  if (navStack.length > 30) navStack.shift();
+}
+
+function pushHistoryState() {
+  try {
+    window.history.pushState({ piaTab: currentTab }, '');
+    historyDepth += 1;
+  } catch {
+    // ignore (بيئات بلا history)
+  }
+}
+
+async function goBack(opts = {}) {
+  const prev = navStack.pop();
+  if (!prev) {
+    if (currentTab !== 'home') await navigate('home', { noPush: true, ...opts });
+    return;
+  }
+  settingsView = prev.settingsView || 'main';
+  activeSupplierKey = prev.supplierKey || '';
+  activeSupplierTab = prev.supplierTab || 'invoices';
+  cashierSubTab = prev.cashierSubTab || 'new';
+  historyFilter = prev.historyFilter || 'all';
+  scanMode = prev.scanMode || scanMode;
+  await navigate(prev.tab, { noPush: true, view: prev.settingsView, filter: prev.historyFilter, ...opts });
+}
 
 function getDynamicGreeting() {
   const hour = new Date().getHours();
@@ -314,7 +466,8 @@ function openInvoiceById(id) {
   if (!inv) return;
   const settings = getSettings();
   openInvoiceDetailModal(inv, settings, {
-    onEdit(target) {
+    async onEdit(target) {
+      if (!(await confirmReplaceInvoiceDraft('فتح هذه الفاتورة للتعديل'))) return false;
       const cloned = JSON.parse(JSON.stringify(target));
       const parts = [];
       if (cloned.imageUrl) {
@@ -345,12 +498,14 @@ function openInvoiceById(id) {
         imageParts: parts,
         isEditing: true,
       };
-      currentTab = 'scan';
+      draft._baseline = snapshotInvoice(draft);
       scanMode = 'manual';
-      render();
-      window.scrollTo({ top: 0, behavior: 'instant' });
+      flushAutosave();
+      await navigate('scan', { skipGuard: true });
+      return true;
     },
-    onDuplicate(target) {
+    async onDuplicate(target) {
+      if (!(await confirmReplaceInvoiceDraft('نسخ هذه الفاتورة كفاتورة جديدة'))) return false;
       draft = {
         ...JSON.parse(JSON.stringify(target)),
         id: uid('inv'),
@@ -360,10 +515,11 @@ function openInvoiceById(id) {
         isEditing: false,
         source: 'manual',
       };
-      currentTab = 'scan';
       scanMode = 'manual';
-      render();
+      flushAutosave();
+      await navigate('scan', { skipGuard: true });
       showToast('تم نسخ البنود كفاتورة جديدة', 'ok');
+      return true;
     },
     async onDelete(targetId) {
       await deleteInvoice(targetId);
@@ -374,7 +530,26 @@ function openInvoiceById(id) {
   });
 }
 
-function navigate(tab, opts = {}) {
+async function navigate(tab, opts = {}) {
+  // مغادرة تعديل فاتورة/بيع موجود بتغييرات غير محفوظة تستحق تأكيداً،
+  // أما المسودات الجديدة فمحفوظة تلقائياً ولا نُزعج عند تبديل التبويبات.
+  if (!opts.skipGuard && tab !== currentTab) {
+    if (currentTab === 'scan' && draft?.isEditing && isInvoiceDirty(draft, { settings: getSettings() })) {
+      const proceed = await confirmLeaveIfDirty(
+        true,
+        'لديك تعديلات غير محفوظة على هذه الفاتورة. مغادرة الشاشة؟ (المسودة محفوظة تلقائياً ويمكنك العودة إليها)'
+      );
+      if (!proceed) return false;
+    }
+    if (currentTab === 'cashier' && saleDraft?.isEditing && isCashierDirty(saleDraft)) {
+      const proceed = await confirmLeaveIfDirty(
+        true,
+        'لديك تعديلات غير محفوظة على فاتورة البيع. مغادرة الشاشة؟ (المسودة محفوظة تلقائياً ويمكنك العودة إليها)'
+      );
+      if (!proceed) return false;
+    }
+  }
+  if (!opts.noPush && tab !== currentTab) pushNavState();
   if (tab === 'history' && opts.filter) {
     historyFilter = opts.filter;
   } else if (tab === 'history' && !opts.filter) {
@@ -392,16 +567,139 @@ function navigate(tab, opts = {}) {
   document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
   document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
   currentTab = tab;
+  if (!opts.fromPop) pushHistoryState();
+  render();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  return true;
+}
+
+function openSupplier(supplierKey) {
+  if (currentTab !== 'supplier') pushNavState();
+  activeSupplierKey = supplierKey;
+  activeSupplierTab = 'invoices';
+  currentTab = 'supplier';
+  pushHistoryState();
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-function openSupplier(supplierKey) {
-  activeSupplierKey = supplierKey;
-  activeSupplierTab = 'invoices';
-  currentTab = 'supplier';
-  render();
-  window.scrollTo({ top: 0, behavior: 'instant' });
+
+/**
+ * معالج زر الرجوع الموحد (أندرويد + متصفح + أزرار الرجوع داخل الشاشات).
+ * الأولوية: نافذة منبثقة ← مساعد ← شاشة فرعية (مورد/مصمم طباعة) ←
+ * تأكيد إلغاء تعديل ← الشاشة السابقة/الرئيسية ← ضغطة مزدوجة للخروج.
+ * يعيد: 'handled' | 'navigated' | 'stayed' | 'exit'
+ */
+async function handleBackPress(source = 'button') {
+  const now = Date.now();
+  // منع المعالجة المزدوجة إذا وصل الحدث من أندرويد وhistory معاً.
+  if (source !== 'button' && now - lastBackHandledAt < 250) return 'handled';
+  lastBackHandledAt = now;
+  const navOpts = source === 'popstate' ? { fromPop: true } : {};
+
+  if (isModalOpen()) {
+    return requestCloseTopModal() ? 'handled' : 'stayed';
+  }
+  if (isAssistantOpen()) {
+    closeAssistantSheet();
+    return 'handled';
+  }
+  if (currentTab === 'settings' && settingsView === 'print-design') {
+    await goBack(navOpts);
+    return 'navigated';
+  }
+  if (currentTab === 'supplier') {
+    await goBack(navOpts);
+    return 'navigated';
+  }
+  if (currentTab === 'scan' && draft?.isEditing) {
+    const changed = isInvoiceDirty(draft, { settings: getSettings() });
+    if (changed) {
+      const proceed = await confirmLeaveIfDirty(
+        true,
+        'لديك تعديلات غير محفوظة على هذه الفاتورة. إلغاء التعديل وفقدانها؟'
+      );
+      if (!proceed) return 'stayed';
+    }
+    draft = createFallbackDraft(getSettings());
+    clearDraftFromStorage(INVOICE_DRAFT_KEY);
+    await goBack({ skipGuard: true, ...navOpts });
+    return 'navigated';
+  }
+  if (currentTab === 'cashier' && cashierSubTab === 'log') {
+    cashierSubTab = 'new';
+    render();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    return 'navigated';
+  }
+  if (currentTab === 'cashier' && saleDraft?.isEditing) {
+    if (isCashierDirty(saleDraft)) {
+      const proceed = await confirmLeaveIfDirty(
+        true,
+        'لديك تعديلات غير محفوظة على فاتورة البيع. إلغاء التعديل وفقدانها؟'
+      );
+      if (!proceed) return 'stayed';
+    }
+    saleDraft = createEmptySaleDraft(getSettings());
+    clearDraftFromStorage(SALE_DRAFT_KEY);
+    await goBack({ skipGuard: true, ...navOpts });
+    return 'navigated';
+  }
+  if (currentTab !== 'home') {
+    // مسودة جديدة غير محفوظة؟ محفوظة تلقائياً، فلا تأكيد مزعج هنا.
+    await goBack(navOpts);
+    return 'navigated';
+  }
+  // الرئيسية: ضغطة ثانية خلال ثانيتين للخروج.
+  if (now - lastHomeBackPressAt < 2000) {
+    lastHomeBackPressAt = 0;
+    if (nativeAppPlugin) {
+      await nativeAppPlugin.exitApp();
+    } else {
+      allowHistoryExit = true;
+      window.history.go(-(historyDepth + 1));
+    }
+    return 'exit';
+  }
+  lastHomeBackPressAt = now;
+  showToast('اضغط رجوع مرة أخرى للخروج من التطبيق', 'default', 2000);
+  return 'stayed';
+}
+
+function initBackHandlers() {
+  // ويب/PWA: pushState عند التنقل (في navigate) + popstate بنفس أولويات أندرويد.
+  try {
+    window.history.replaceState({ piaTab: currentTab }, '');
+    pushHistoryState();
+  } catch {
+    // ignore
+  }
+  window.addEventListener('popstate', async () => {
+    if (allowHistoryExit) {
+      allowHistoryExit = false;
+      return;
+    }
+    historyDepth = Math.max(0, historyDepth - 1);
+    const result = await handleBackPress('popstate');
+    if (result === 'handled' || result === 'stayed') {
+      // أعد إدخال الحالة حتى لا يخرج الرجوع التالي من التطبيق فجأة.
+      pushHistoryState();
+    }
+  });
+
+  // أندرويد (Capacitor): زر الرجوع العتادي عبر @capacitor/app.
+  if (Capacitor.isNativePlatform?.()) {
+    import('@capacitor/app')
+      .then(async ({ App }) => {
+        nativeAppPlugin = App;
+        await App.addListener('backButton', () => {
+          handleBackPress('native');
+        });
+      })
+      .catch(() => {
+        // إضافة غير متاحة في هذا البناء؛ يبقى سلوك history احتياطياً.
+      });
+  }
 }
 
 function mountView(viewRoot, view) {
@@ -438,6 +736,7 @@ function render() {
     activeViewCleanup = null;
   }
 
+  scheduleAutosave(800);
   const settings = getSettings();
   const invoices = getInvoicesSync();
   const customSuppliers = getCustomSuppliers();
@@ -454,9 +753,7 @@ function render() {
   appEl.querySelectorAll('[data-cashier-nav]').forEach((btn) => {
     btn.addEventListener('click', () => {
       cashierSubTab = btn.dataset.cashierNav === 'log' ? 'log' : 'new';
-      currentTab = 'cashier';
-      render();
-      window.scrollTo({ top: 0, behavior: 'instant' });
+      navigate('cashier');
     });
   });
   appEl.querySelector('#hdr-bell-btn')?.addEventListener('click', () => triggerAlertsModal('all'));
@@ -503,11 +800,16 @@ function render() {
       },
       onReplaceDraft(nextDraft) {
         saleDraft = nextDraft;
+        flushAutosave();
       },
       onSaleSaved() {
         saleDraft = createEmptySaleDraft(settings);
+        clearDraftFromStorage(SALE_DRAFT_KEY);
         cashierLogDate = todayISO();
         render();
+      },
+      onBack() {
+        handleBackPress('button');
       },
     });
     mountView(viewRoot, view);
@@ -557,10 +859,12 @@ function render() {
             cashierAutoOpenWhatsapp = true;
             navigate('cashier');
           },
-          onQuickCapture(mode) {
+          async onQuickCapture(mode) {
+            if (!(await confirmReplaceInvoiceDraft('بدء التقاط سريع جديد'))) return;
             draft = createFallbackDraft(settings);
+            clearDraftFromStorage(INVOICE_DRAFT_KEY);
             scanMode = mode;
-            navigate('scan');
+            navigate('scan', { skipGuard: true });
           },
         });
       } else if (currentTab === 'supplier') {
@@ -579,7 +883,7 @@ function render() {
           supplier,
           settings,
           activeTab: activeSupplierTab,
-          onBack: () => navigate('home'),
+          onBack: () => goBack(),
           onChangeTab(tab) {
             activeSupplierTab = tab;
             render();
@@ -595,11 +899,13 @@ function render() {
             showToast(`تمت إعادة فتح تنبيهات "${name}"`, 'warn');
             render();
           },
-          onAddInvoiceForSupplier(name) {
+          async onAddInvoiceForSupplier(name) {
+            if (!(await confirmReplaceInvoiceDraft('إضافة فاتورة جديدة لهذا المورد'))) return;
             draft = createFallbackDraft(settings);
             draft.supplierName = name;
             scanMode = 'image';
-            navigate('scan');
+            flushAutosave();
+            navigate('scan', { skipGuard: true });
           },
         });
       } else if (currentTab === 'history') {
@@ -629,10 +935,15 @@ function render() {
           onChangeMode(m) {
             scanMode = m;
           },
-          onResetDraft() {
+          async onResetDraft() {
+            if (!(await confirmReplaceInvoiceDraft('تفريغ النموذج'))) return;
             draft = createEmptyDraft(settings);
+            clearDraftFromStorage(INVOICE_DRAFT_KEY);
             render();
             showToast('تم تفريغ النموذج', 'ok');
+          },
+          onBack() {
+            handleBackPress('button');
           },
           async onSave(record) {
             const wasEditing = draft.isEditing;
@@ -643,6 +954,7 @@ function render() {
             await saveInvoice(toSave);
             storageStats = await getStorageStats();
             draft = createEmptyDraft(settings);
+            clearDraftFromStorage(INVOICE_DRAFT_KEY);
             if (toSave.audit?.status === 'discrepancy' && !toSave.alertsResolved) {
               showToast(`تم الحفظ — تنبيه: تم كشف ${toSave.audit.dangerCount} فرق/ارتفاع حاد!`, 'danger', 4200);
             } else if (toSave.audit?.status === 'warning' && !toSave.alertsResolved) {
@@ -688,9 +1000,7 @@ function render() {
             sampleInvoice: getInvoicesSync()[0] || null,
             sampleSale: sales[0] || null,
             onBack() {
-              settingsView = 'main';
-              render();
-              window.scrollTo({ top: 0, behavior: 'instant' });
+              goBack();
             },
             async onSaved(nextDesign) {
               try {
@@ -711,7 +1021,9 @@ function render() {
             storageStats,
             sampleInvoice: getInvoicesSync()[0] || null,
             onOpenPrintDesigner() {
+              pushNavState();
               settingsView = 'print-design';
+              pushHistoryState();
               render();
               window.scrollTo({ top: 0, behavior: 'instant' });
             },
@@ -773,6 +1085,30 @@ async function bootstrap() {
   await initDB({ initialInvoiceLimit: ARCHIVE_PAGE_SIZE });
   const settings = getSettings();
   applyTheme(settings.theme);
+  restoreAutosavedDrafts(settings);
+
+  // حفظ تلقائي: أي إدخال/تغيير/نقر يجدول حفظاً مؤجلاً، والإخفاء/الإغلاق يفرّغ فوراً.
+  for (const evt of ['input', 'change', 'click']) {
+    document.addEventListener(evt, () => scheduleAutosave(600), { passive: true });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushAutosave();
+  });
+  window.addEventListener('pagehide', flushAutosave);
+
+  // تأجيل OTA أثناء: مسودة غير محفوظة، طباعة جارية، استعادة، أو كتابة في الإعدادات.
+  registerBusyPredicate(() => {
+    if (isInvoiceDirty(draft, { settings: getSettings() })) return true;
+    if (isCashierDirty(saleDraft)) return true;
+    const print = getPrintQueueState();
+    if (print.printing || print.pendingCount > 0) return true;
+    if (window.__piaRestoreInProgress) return true;
+    if (currentTab === 'settings') {
+      const el = document.activeElement;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return true;
+    }
+    return false;
+  });
 
   if (!settings.seeded && getInvoicesSync().length === 0) {
     const { buildSeedInvoices } = await loadSeedMod();
@@ -838,7 +1174,11 @@ async function bootstrap() {
       document.getElementById('scan-floating-popover')?.remove();
       document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
       document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
-      document.querySelector('.modal-backdrop')?.click();
+      if (isModalOpen()) {
+        requestCloseTopModal();
+      } else if (isAssistantOpen()) {
+        closeAssistantSheet();
+      }
     }
   });
 
@@ -846,7 +1186,8 @@ async function bootstrap() {
   initKeyboardNavBar();
   initAssistantOverlay({
     getSettings: () => settings,
-    onOpenCashierDraft(draftPatch) {
+    async onOpenCashierDraft(draftPatch) {
+      if (!(await confirmReplaceSaleDraft('نقل فاتورة المساعد إلى الكاشير'))) return false;
       saleDraft = {
         ...createEmptySaleDraft(settings),
         ...draftPatch,
@@ -855,12 +1196,14 @@ async function bootstrap() {
             ? draftPatch.items
             : [{ name: '', unit: 'حبة', qty: 1, unitPrice: '' }],
       };
-      currentTab = 'cashier';
       cashierSubTab = 'new';
-      render();
+      flushAutosave();
+      await navigate('cashier', { skipGuard: true });
+      return true;
     },
   });
   subscribe(() => updateHeaderAlertBadges());
+  initBackHandlers();
 
   // Render Quick Cashier IMMEDIATELY (before background stats / full archive / secondary fonts)
   render();

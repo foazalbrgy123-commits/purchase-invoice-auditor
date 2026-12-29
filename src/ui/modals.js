@@ -77,21 +77,52 @@ export function showToast(message, type = 'default', duration = 3000) {
   }, duration);
 }
 
-let activeModalOnClose = null;
+// مكدس نوافذ: الافتراضي استبدال النافذة الحالية (سلوك قديم)، وخيار stack:true
+// يدفع نافذة فوق الحالية فيعود الإغلاق إليها (نزاع/PDF/صورة من تفاصيل فاتورة).
+const modalStack = []; // [{ backdrop, onClose, confirmClose }]
 
-export function closeModal() {
-  if (activeModal) {
-    const fn = activeModalOnClose;
-    activeModalOnClose = null;
-    activeModal.remove();
-    activeModal = null;
-    document.body.style.overflow = '';
-    if (typeof fn === 'function') fn();
-  }
+export function isModalOpen() {
+  return modalStack.length > 0;
 }
 
-export function openModal({ title, bodyHtml, footerHtml = '', onMount = null, onClose = null }) {
-  closeModal();
+export function closeModal() {
+  const top = modalStack.pop();
+  if (!top) return false;
+  top.backdrop.remove();
+  activeModal = modalStack.length ? modalStack[modalStack.length - 1].backdrop : null;
+  if (!modalStack.length) document.body.style.overflow = '';
+  if (typeof top.onClose === 'function') top.onClose();
+  return true;
+}
+
+export function closeAllModals() {
+  while (modalStack.length) closeModal();
+}
+
+/**
+ * إغلاق النافذة العلوية فقط، مع تأكيد إذا كانت نموذج إدخال فيه نص
+ * (confirmClose يعيد رسالة التأكيد أو null). يستخدمه زر الرجوع وEscape والخلفية.
+ */
+export function requestCloseTopModal() {
+  const top = modalStack[modalStack.length - 1];
+  if (!top) return false;
+  if (typeof top.confirmClose === 'function') {
+    const message = top.confirmClose(top.backdrop);
+    if (message && !confirm(message)) return false;
+  }
+  return closeModal();
+}
+
+export function openModal({
+  title,
+  bodyHtml,
+  footerHtml = '',
+  onMount = null,
+  onClose = null,
+  stack = false,
+  confirmClose = null,
+}) {
+  if (!stack) closeAllModals();
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `
@@ -109,15 +140,17 @@ export function openModal({ title, bodyHtml, footerHtml = '', onMount = null, on
   `;
 
   backdrop.addEventListener('click', (e) => {
+    // فقط النافذة العلوية تستجيب؛ النقر على الخلفية أو زر إغلاقها يمر بالتأكيد.
+    if (modalStack[modalStack.length - 1]?.backdrop !== backdrop) return;
     if (e.target === backdrop || e.target.closest('[data-modal-close]')) {
-      closeModal();
+      requestCloseTopModal();
     }
   });
 
   document.body.appendChild(backdrop);
   document.body.style.overflow = 'hidden';
+  modalStack.push({ backdrop, onClose, confirmClose });
   activeModal = backdrop;
-  activeModalOnClose = onClose;
   if (typeof onMount === 'function') onMount(backdrop);
   return backdrop;
 }
@@ -125,6 +158,7 @@ export function openModal({ title, bodyHtml, footerHtml = '', onMount = null, on
 export function openImageLightbox(dataUrl, title = 'صورة الفاتورة') {
   openModal({
     title,
+    stack: true,
     bodyHtml: `<img src="${dataUrl}" alt="${escapeHtml(title)}" class="lightbox-img" />`,
     footerHtml: `<button type="button" class="btn btn-secondary btn-block" data-modal-close>إغلاق</button>`,
   });
@@ -134,6 +168,11 @@ export function openDisputeModal(invoice, settings) {
   const msg = buildDisputeMessage(invoice, settings.storeName || 'متجرنا');
   openModal({
     title: 'رسالة مراجعة للمورد',
+    stack: true,
+    confirmClose: (root) =>
+      root.querySelector('#dispute-text')?.value !== msg
+        ? 'عدّلت نص الرسالة ولم ترسله بعد. إغلاق وفقدان التعديل؟'
+        : null,
     bodyHtml: `
       <div class="stack-sm">
         <p class="text-sm text-muted" style="margin:0;">
@@ -404,17 +443,16 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
       root.querySelector('#btn-detail-dispute')?.addEventListener('click', () => {
         openDisputeModal(invoice, settings);
       });
-      root.querySelector('#btn-detail-edit')?.addEventListener('click', () => {
-        closeModal();
-        onEdit?.(invoice);
+      root.querySelector('#btn-detail-edit')?.addEventListener('click', async () => {
+        // onEdit قد يرفض بسبب مسودة غير محفوظة؛ عندها تبقى التفاصيل مفتوحة.
+        if ((await onEdit?.(invoice)) !== false) closeAllModals();
       });
-      root.querySelector('#btn-detail-dup')?.addEventListener('click', () => {
-        closeModal();
-        onDuplicate?.(invoice);
+      root.querySelector('#btn-detail-dup')?.addEventListener('click', async () => {
+        if ((await onDuplicate?.(invoice)) !== false) closeAllModals();
       });
       root.querySelector('#btn-detail-delete')?.addEventListener('click', () => {
         if (confirm('هل أنت متأكد من حذف هذه الفاتورة نهائياً من السجل المحلي؟')) {
-          closeModal();
+          closeAllModals();
           onDelete?.(invoice.id);
         }
       });
@@ -430,6 +468,7 @@ function showBleErrorModal(err, invoice, settings, options = {}) {
   const pdfLabel = options.filename || 'receipt.pdf';
 
   openModal({
+    stack: true,
     title,
     bodyHtml: `
       <div class="stack-sm">
@@ -983,6 +1022,7 @@ export function openThermalPreviewModal(
 
   openModal({
     title: modalTitle,
+    stack: true,
     bodyHtml: `
       <div class="stack-sm">
         <div class="card-subtle text-xs text-muted" style="text-align:center;line-height:1.5;">
@@ -1051,6 +1091,7 @@ export function openThermalPdfModal(invoice, settings, options = {}) {
   let blobUrl = '';
 
   openModal({
+    stack: true,
     title: options.pdfTitle || (m.isA4 ? 'تصدير PDF — مقاس A4' : `طباعة حرارية — PDF مضغوط (${m.pageWidthMm}mm)`),
     bodyHtml: `
       <div class="stack-sm" id="thermal-pdf-state">
@@ -1169,6 +1210,7 @@ export function openPdfExportModal(invoice, settings) {
 
   openModal({
     title: 'تصدير تقرير PDF (A4 عربي)',
+    stack: true,
     bodyHtml: `
       <div class="stack-sm" id="pdf-export-state">
         <div class="ai-progress">
@@ -1474,6 +1516,12 @@ export function openQuickSearchModal({ invoices, onOpenInvoice }) {
 export function openAddSupplierModal({ onAdd }) {
   openModal({
     title: 'إضافة مورد جديد',
+    confirmClose: (root) => {
+      const hasText = ['#sup-name', '#sup-phone', '#sup-notes'].some(
+        (sel) => (root.querySelector(sel)?.value || '').trim() !== ''
+      );
+      return hasText ? 'أدخلت بيانات مورد ولم تحفظها بعد. إغلاق وفقدانها؟' : null;
+    },
     bodyHtml: `
       <form id="form-add-supplier" class="stack-sm">
         <div class="field">
