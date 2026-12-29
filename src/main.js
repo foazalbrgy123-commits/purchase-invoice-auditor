@@ -7,13 +7,11 @@ import {
   addCustomUnit,
   clearAllInvoices,
   deleteInvoice,
-  getAccountsSync,
   getArchiveState,
   getCustomSuppliers,
   getCustomUnits,
   getInvoiceSync,
   getInvoicesSync,
-  getJournalEntriesSync,
   getSalesByDateSync,
   getSalesSync,
   getSettings,
@@ -22,7 +20,6 @@ import {
   initDB,
   loadAllInvoicesBackground,
   markInvoiceAlertsResolved,
-  markInvoicesPaymentTypeBulk,
   markSupplierAlertsResolved,
   saveInvoice,
   saveInvoicesBulk,
@@ -32,7 +29,6 @@ import {
 import { icon } from './core/icons.js';
 import { initKeyboardNavBar } from './core/kbNavBar.js';
 import { initLiveUpdater, notifyNativeAppReady } from './core/liveUpdater.js';
-import { getEffectiveAccounts, isBoxAccount } from './core/accounting.js';
 import { buildSupplierGroups, getUnresolvedAlerts } from './core/suppliers.js';
 import {
   applyInstantUpdate,
@@ -95,7 +91,6 @@ const loadHistoryMod = () => loadModule('history', () => import('./ui/history.js
 const loadScanMod = () => loadModule('scan', () => import('./ui/scan.js'));
 const loadReportsMod = () => loadModule('reports', () => import('./ui/reports.js'));
 const loadSupplierMod = () => loadModule('supplier', () => import('./ui/supplier.js'));
-const loadAccountingMod = () => loadModule('accounting', () => import('./ui/accounting.js'));
 const loadSettingsMod = () => loadModule('settings', () => import('./ui/settings.js'));
 const loadPrintDesignerMod = () => loadModule('printDesigner', () => import('./ui/printDesigner.js'));
 const loadSeedMod = () => loadModule('seed', () => import('./core/seed.js'));
@@ -107,8 +102,6 @@ function createFallbackDraft(settings = {}) {
     invoiceNumber: '',
     date: todayISO(),
     currency: settings.defaultCurrency || 'YER',
-    paymentType: 'unspecified',
-    cashAccountId: '',
     discount: 0,
     taxRate: settings.defaultTaxRate || 0,
     taxInclusive: Boolean(settings.taxInclusive),
@@ -134,17 +127,6 @@ let historyFilter = 'all';
 let scanMode = 'image';
 let activeSupplierKey = '';
 let activeSupplierTab = 'invoices';
-let accountingState = {
-  subTab: 'overview',
-  statementAccountId: '',
-  statementCurrency: '',
-  statementFromDate: '',
-  statementToDate: '',
-  accountsFilter: 'all',
-  debtsMode: 'customers',
-  vouchersFilter: 'all',
-  searchQuery: '',
-};
 let draft = null;
 let saleDraft = null;
 let cashierSubTab = 'new';
@@ -169,7 +151,6 @@ let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 
 const TITLES = {
   home: 'مدقق فواتير التعاون',
   cashier: 'الكاشير السريع',
-  accounting: 'المحاسبة والصناديق',
   supplier: 'تفاصيل المورد',
   history: 'سجل الفواتير',
   scan: 'فحص وتدقيق فاتورة',
@@ -271,7 +252,6 @@ function scrollKeyFor(tab = currentTab) {
   if (tab === 'settings') return `settings:${settingsView}`;
   if (tab === 'supplier') return `supplier:${activeSupplierKey}:${activeSupplierTab}`;
   if (tab === 'cashier') return `cashier:${cashierSubTab}`;
-  if (tab === 'accounting') return `accounting:${accountingState.subTab}`;
   return tab;
 }
 
@@ -452,10 +432,6 @@ function getShellHtml() {
       <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier" ${isCashier ? 'aria-current="page"' : ''}>
         ${icon('receipt')}
         <span>الكاشير السريع</span>
-      </button>
-      <button type="button" class="rail-item ${currentTab === 'accounting' ? 'active' : ''}" data-nav="accounting" ${currentTab === 'accounting' ? 'aria-current="page"' : ''}>
-        ${icon('cash')}
-        <span>المحاسبة والصناديق</span>
       </button>
       <div class="rail-footer">
         <div class="row" style="gap:6px;">
@@ -739,18 +715,6 @@ async function handleBackPress(source = 'button') {
     await goBack(navOpts);
     return 'navigated';
   }
-  if (currentTab === 'accounting' && accountingState.subTab === 'statement') {
-    accountingState = { ...accountingState, subTab: accountingState.statementReturnTab || 'overview' };
-    render();
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    return 'navigated';
-  }
-  if (currentTab === 'accounting' && accountingState.subTab === 'group') {
-    accountingState = { ...accountingState, subTab: 'overview' };
-    render();
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    return 'navigated';
-  }
   if (currentTab === 'scan' && draft?.isEditing) {
     const changed = isInvoiceDirty(draft, { settings: getSettings() });
     if (changed) {
@@ -1007,10 +971,6 @@ function render() {
             cashierSubTab = 'new';
             navigate('cashier');
           },
-          onOpenAccounting(subTab = 'overview') {
-            accountingState = { ...accountingState, subTab };
-            navigate('accounting');
-          },
           onOpenWhatsappOrder() {
             cashierSubTab = 'new';
             cashierAutoOpenWhatsapp = true;
@@ -1024,59 +984,14 @@ function render() {
             navigate('scan', { skipGuard: true });
           },
         });
-      } else if (currentTab === 'accounting') {
-        const [{ renderAccountingView }] = await Promise.all([
-          loadAccountingMod(),
-          loadAllInvoicesBackground(),
-        ]);
-        if (seq !== renderSeq) return;
-        view = renderAccountingView({
-          ...accountingState,
-          invoices: getInvoicesSync(),
-          sales: getSalesSync(),
-          customSuppliers,
-          settings,
-          onStateChange(patch) {
-            accountingState = { ...accountingState, ...patch };
-            render();
-            if (patch.subTab) window.scrollTo({ top: 0, behavior: 'instant' });
-          },
-          onRerender() {
-            render();
-          },
-          onBack() {
-            handleBackPress('button');
-          },
-          onOpenCashier() {
-            cashierSubTab = 'new';
-            navigate('cashier');
-          },
-          async onOpenScan() {
-            if (!(await confirmReplaceInvoiceDraft('بدء فاتورة شراء جديدة'))) return;
-            draft = createFallbackDraft(settings);
-            clearDraftFromStorage(INVOICE_DRAFT_KEY);
-            scanMode = 'image';
-            navigate('scan', { skipGuard: true });
-          },
-          async onClassifySupplierInvoices(ids, paymentType = 'credit') {
-            try {
-              const count = await markInvoicesPaymentTypeBulk(ids, paymentType);
-              showToast(`تم تصنيف ${count} فاتورة كـ «${paymentType === 'credit' ? 'آجل' : 'نقد'}» وتحديث ديون الموردين`, 'ok', 3600);
-            } catch (err) {
-              showToast(err?.message || 'تعذر تصنيف الفواتير', 'danger');
-            }
-            render();
-          },
-        });
       } else if (currentTab === 'supplier') {
         const [{ renderSupplierView }] = await Promise.all([
           loadSupplierMod(),
           loadAllInvoicesBackground(),
         ]);
         if (seq !== renderSeq) return;
-        const allInvoices = getInvoicesSync();
         const groups = buildSupplierGroups(
-          allInvoices,
+          getInvoicesSync(),
           customSuppliers,
           settings.defaultCurrency || 'YER'
         );
@@ -1085,48 +1000,12 @@ function render() {
           supplier,
           settings,
           activeTab: activeSupplierTab,
-          accounts: getAccountsSync(),
-          journalEntries: getJournalEntriesSync(),
-          sales: getSalesSync(),
-          allInvoices,
-          customSuppliers,
           onBack: () => goBack(),
           onChangeTab(tab) {
             activeSupplierTab = tab;
             render();
           },
           onOpenInvoice: openInvoiceById,
-          onOpenSupplierStatement(accountId, currency = '') {
-            accountingState = {
-              ...accountingState,
-              subTab: 'statement',
-              statementAccountId: accountId,
-              statementCurrency: currency || settings.defaultCurrency || 'YER',
-              statementFromDate: '',
-              statementToDate: '',
-            };
-            navigate('accounting');
-          },
-          async onPaySupplier(accountId, ledger, currency = '') {
-            const { openAccountingVoucherModal } = await loadAccountingMod();
-            openAccountingVoucherModal({
-              type: 'payment',
-              presetCounterpartyId: accountId,
-              presetCurrency: currency || settings.defaultCurrency || 'YER',
-              ledger,
-              settings,
-              onSaved: () => render(),
-            });
-          },
-          async onClassifySupplierInvoices(ids, paymentType = 'credit') {
-            try {
-              const count = await markInvoicesPaymentTypeBulk(ids, paymentType);
-              showToast(`تم تصنيف ${count} فاتورة كـ «${paymentType === 'credit' ? 'آجل' : 'نقد'}» وتحديث رصيد المورد`, 'ok', 3600);
-            } catch (err) {
-              showToast(err?.message || 'تعذر تصنيف الفواتير', 'danger');
-            }
-            render();
-          },
           async onResolveSupplier(key, name) {
             try {
               await markSupplierAlertsResolved(key, normalizeArabic, true);
@@ -1170,19 +1049,12 @@ function render() {
         const { renderScanView, createEmptyDraft } = await loadScanMod();
         if (seq !== renderSeq) return;
         if (!draft) draft = createEmptyDraft(settings);
-        const effCtx = getEffectiveAccounts({
-          accounts: getAccountsSync(),
-          invoices: getInvoicesSync(),
-          sales: getSalesSync(),
-          customSuppliers,
-        });
         view = renderScanView({
           draft,
           mode: scanMode,
           existingInvoices: getInvoicesSync(),
           suppliers: getSupplierNames(),
           customUnits: getCustomUnits(),
-          cashBoxes: effCtx.accounts.filter(isBoxAccount),
           settings,
           async onAddUnit(unitName) {
             return addCustomUnit(unitName);
@@ -1230,10 +1102,6 @@ function render() {
           invoices: getInvoicesSync(),
           settings,
           onOpenInvoice: openInvoiceById,
-          onOpenAccounting(subTab = 'overview') {
-            accountingState = { ...accountingState, subTab };
-            navigate('accounting');
-          },
           async onImportBackup(list) {
             const existing = getInvoicesSync();
             const audited = [];

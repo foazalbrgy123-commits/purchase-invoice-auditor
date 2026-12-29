@@ -46,8 +46,6 @@ export function snapshotInvoice(draft) {
     invoiceNumber: String(draft.invoiceNumber || '').trim(),
     date: draft.date || '',
     currency: draft.currency || '',
-    paymentType: draft.paymentType || 'unspecified',
-    cashAccountId: String(draft.cashAccountId || ''),
     discount: num(draft.discount),
     taxRate: num(draft.taxRate),
     taxInclusive: Boolean(draft.taxInclusive),
