@@ -7582,7 +7582,7 @@ svg {
   background: var(--surface);
   border-top: 1px solid var(--border);
   box-shadow: 0 -6px 24px rgba(15, 23, 42, 0.06);
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
 }
 
 :root[data-theme='dark'] .bottom-nav.fc-bottom-nav {
@@ -8314,7 +8314,7 @@ section.card[data-acc].is-open .acc-chevron {
 
 /* ===== Phase 4: bottom nav with cashier, 44px targets, settings save bar,
    accordion button, print-banner cancel, designer exit ===== */
-.bottom-nav {
+.bottom-nav.fc-bottom-nav {
   grid-template-columns: repeat(6, 1fr);
   padding-inline: 2px;
 }

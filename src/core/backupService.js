@@ -132,9 +132,9 @@ export function filterRestorableSettingsRows(rows) {
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.5.0';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.5.1';
   } catch {
-    return '2.5.0';
+    return '2.5.1';
   }
 }
 
