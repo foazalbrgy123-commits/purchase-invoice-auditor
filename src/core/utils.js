@@ -16,6 +16,34 @@ export function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
+/**
+ * Neutralizes spreadsheet formula injection: a *text* cell whose first
+ * character is =, +, -, @, tab or CR is prefixed with an apostrophe so
+ * Excel/Sheets render it as text instead of evaluating it. Real numbers
+ * pass through untouched (a numeric -5 stays numeric).
+ */
+export function escapeSpreadsheetCell(value) {
+  if (typeof value !== 'string') return value;
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
+/**
+ * Returns the URL only when it is safe to put in an <img src>: an inline
+ * data:image/... URL or an https:// URL. Anything else (javascript:,
+ * data:text/html, http:, protocol-relative, quote breakouts) yields ''.
+ */
+export function safeImageUrl(raw) {
+  const url = String(raw ?? '').trim();
+  if (!url || /[\s"'<>]/.test(url)) return '';
+  if (/^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml);/i.test(url)) return url;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? url : '';
+  } catch {
+    return '';
+  }
+}
+
 export function roundMoney(val, decimals = 2) {
   const n = typeof val === 'string' ? toNumber(val, NaN) : Number(val);
   if (!Number.isFinite(n)) return 0;
@@ -415,7 +443,7 @@ export function downloadFile(content, filename, mimeType) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function exportInvoicesCSV(invoices) {
+export function buildInvoicesCsv(invoices) {
   const headers = [
     'رقم الفاتورة',
     'المورد',
@@ -435,7 +463,8 @@ export function exportInvoicesCSV(invoices) {
     warning: 'تحتاج مراجعة',
     discrepancy: 'توجد فروقات',
   };
-  const csvEsc = (v) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+  const csvEsc = (v) =>
+    `"${String(typeof v === 'string' ? escapeSpreadsheetCell(v) : (v ?? '')).replaceAll('"', '""')}"`;
   const rows = invoices.map((inv) => {
     const a = inv.audit || {};
     return [
@@ -456,8 +485,11 @@ export function exportInvoicesCSV(invoices) {
       .join(',');
   });
   // UTF-8 BOM guarantees proper Arabic rendering in Microsoft Excel & Google Sheets
-  const csv = '\uFEFF' + [headers.map(csvEsc).join(','), ...rows].join('\r\n');
-  downloadFile(csv, `تقرير-فواتير-المشتريات-${todayISO()}.csv`, 'text/csv;charset=utf-8;');
+  return '\uFEFF' + [headers.map(csvEsc).join(','), ...rows].join('\r\n');
+}
+
+export function exportInvoicesCSV(invoices) {
+  downloadFile(buildInvoicesCsv(invoices), `تقرير-فواتير-المشتريات-${todayISO()}.csv`, 'text/csv;charset=utf-8;');
 }
 
 export async function copyToClipboard(text) {

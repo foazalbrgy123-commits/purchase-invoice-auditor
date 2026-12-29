@@ -3,8 +3,8 @@
 import { Capacitor } from '@capacitor/core';
 import * as XLSX from 'xlsx';
 import { buildItemCatalog } from './auditor.js';
-import { exportAllIndexedDBData, replaceAllIndexedDBData } from './db.js';
-import { downloadFile, normalizeArabic, normalizeUnit, roundMoney, toNumber } from './utils.js';
+import { exportAllIndexedDBData, replaceAllIndexedDBData, saveSafetySnapshotToIdb } from './db.js';
+import { downloadFile, escapeSpreadsheetCell, normalizeArabic, normalizeUnit, roundMoney, toNumber } from './utils.js';
 
 // Arabic, user-facing backup folder inside Documents, easy to find in
 // Samsung "My Files" (ملفاتي). The legacy English folder is still read so
@@ -19,17 +19,122 @@ export const BACKUP_SCHEMA_VERSION = 2;
 
 export const LAST_BACKUP_AT_KEY = 'pia_last_backup_at';
 export const LAST_DRIVE_BACKUP_AT_KEY = 'pia_last_drive_backup_at';
+export const LAST_SHARE_BACKUP_AT_KEY = 'pia_last_share_backup_at';
 export const BACKUP_INCLUDE_API_KEY = 'pia_backup_include_api_key';
 
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
-const PRESERVED_META_LS_KEYS = new Set([LAST_BACKUP_AT_KEY, LAST_DRIVE_BACKUP_AT_KEY, BACKUP_INCLUDE_API_KEY]);
+// Restore safety limits: a backup bigger than this (or with more rows in
+// one table) is rejected with an Arabic error instead of freezing/OOMing
+// the phone mid-restore.
+export const MAX_BACKUP_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_RECORDS_PER_TABLE = 100000;
+
+// ----------------------------------------------------------------------------
+// localStorage allowlist. ONLY these keys are ever captured into a backup or
+// restored from one. Device/account-bound keys are deliberately absent and
+// can therefore never travel inside a backup file:
+//   pia_ota_manifest_url  (update server — a restored backup must not be
+//                          able to point OTA at a foreign server)
+//   pia_drive_connected / pia_drive_auto_upload / pia_drive_folder_id
+//                          (Drive link state of THIS device/account)
+//   pia_last_* / pia_backup_include_api_key (this device's backup metadata)
+//   pia_fallback_*        (mirrors of the IndexedDB tables already in the
+//                          backup; cleared on restore, never captured)
+//   pia_draft_*           (unsaved work of the pre-restore state)
+// ----------------------------------------------------------------------------
+export const RESTORABLE_LOCAL_STORAGE_KEYS = Object.freeze([
+  'pia_theme',
+  'pia_thermal_print_settings',
+  'pia_ai_avatar_dataurl',
+  'pia_ai_chat_history',
+  'pia_ai_active_context',
+  'pia_ai_fab_pos',
+  'pia_gemini_active_model',
+  'pia_gemini_models_cache',
+  'pia_classic_spp_printer',
+  'pia_ble_printer_meta',
+]);
+const RESTORABLE_LS_KEY_SET = new Set(RESTORABLE_LOCAL_STORAGE_KEYS);
+// Keys cleared (but never captured/restored) during a restore so stale
+// mirrors/drafts of the pre-restore state cannot resurrect old data.
+const CLEARED_ON_RESTORE_PREFIXES = ['pia_fallback_', 'pia_draft_'];
+
+// Settings-table allowlist (IndexedDB `settings` rows): the app's own
+// settings only. geminiApiKey is handled separately (opt-in inclusion).
+export const RESTORABLE_SETTINGS_KEYS = Object.freeze([
+  'storeName',
+  'defaultCurrency',
+  'defaultTaxRate',
+  'taxInclusive',
+  'roundingTolerance',
+  'priceSpikeThreshold',
+  'theme',
+  'aiMode',
+  'aiModelPreference',
+  'geminiApiKey',
+  'autoUpdate',
+  'seeded',
+  'customSuppliers',
+  'customUnits',
+  'lastSaleSeq',
+  'documentDesignSettings',
+]);
+const RESTORABLE_SETTINGS_KEY_SET = new Set(RESTORABLE_SETTINGS_KEYS);
+
 const SECRET_KEY_PATTERN = /(api[_-]?key|secret|access[_-]?token|geminiApiKey)/i;
+// Field names scrubbed recursively wherever they appear nested in backup
+// data (invoices, settings values, localStorage JSON, ...).
+const SECRET_FIELD_PATTERN =
+  /^(geminiApiKey|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret)$/i;
+
+/**
+ * Deep-copies `value`, blanking every secret-named field at any depth.
+ * With keepGeminiApiKey, only the top-level intent "user opted to include
+ * the Gemini key" is honored: geminiApiKey/apiKey fields survive, while
+ * tokens/passwords/other secrets are still scrubbed.
+ */
+export function scrubSecretsDeep(value, { keepGeminiApiKey = false } = {}) {
+  if (Array.isArray(value)) return value.map((v) => scrubSecretsDeep(v, { keepGeminiApiKey }));
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, v] of Object.entries(value)) {
+    const isGeminiKey = /^(geminiApiKey|api[_-]?key)$/i.test(key);
+    if (SECRET_FIELD_PATTERN.test(key) && !(keepGeminiApiKey && isGeminiKey)) {
+      out[key] = '';
+    } else {
+      out[key] = scrubSecretsDeep(v, { keepGeminiApiKey });
+    }
+  }
+  return out;
+}
+
+/** Filters a raw localStorage dump from a backup down to the allowlist. */
+export function filterRestorableLocalStorage(rawDump) {
+  const out = {};
+  if (!rawDump || typeof rawDump !== 'object' || Array.isArray(rawDump)) return out;
+  for (const [key, value] of Object.entries(rawDump)) {
+    if (!RESTORABLE_LS_KEY_SET.has(key)) continue;
+    out[key] = typeof value === 'string' ? value : JSON.stringify(value);
+  }
+  return out;
+}
+
+/** Filters settings rows down to the allowlist (last row per key wins). */
+export function filterRestorableSettingsRows(rows) {
+  const byKey = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    if (!RESTORABLE_SETTINGS_KEY_SET.has(row.key)) continue;
+    byKey.set(row.key, row);
+  }
+  return Array.from(byKey.values());
+}
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.3.0';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.4.0';
   } catch {
-    return '2.3.0';
+    return '2.4.0';
   }
 }
 
@@ -59,6 +164,27 @@ export function getAutoSafetyFilename(date = new Date()) {
 export function getExcelReportFilename(date = new Date()) {
   const { datePart } = formatLocalStamp(date);
   return `تقرير_مدقق_المشتريات_والكاشير_${datePart}.xlsx`;
+}
+
+/**
+ * Collision-safe filename: the Arabic HH-mm base name is kept as-is unless
+ * a file with that exact name already exists; only then a seconds suffix
+ * (then a sequence number) is added, so a second backup in the same minute
+ * never silently overwrites the first.
+ */
+export function resolveUniqueBackupFilename(filename, existingNames = [], date = new Date()) {
+  const taken = new Set(existingNames || []);
+  if (!taken.has(filename)) return filename;
+  const dot = filename.lastIndexOf('.');
+  const stem = dot > 0 ? filename.slice(0, dot) : filename;
+  const ext = dot > 0 ? filename.slice(dot) : '';
+  const d = date instanceof Date ? date : new Date(date);
+  const withSeconds = `${stem}_${pad2(d.getSeconds())}${ext}`;
+  if (!taken.has(withSeconds)) return withSeconds;
+  for (let n = 2; ; n++) {
+    const candidate = `${stem}_${pad2(d.getSeconds())}_${n}${ext}`;
+    if (!taken.has(candidate)) return candidate;
+  }
 }
 
 // Saved files are grouped in the UI by kind so manual backups, automatic
@@ -234,6 +360,29 @@ export function setLastDriveBackupAt(iso = new Date().toISOString()) {
   }
 }
 
+export function getLastShareBackupAt() {
+  try {
+    return localStorage.getItem(LAST_SHARE_BACKUP_AT_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setLastShareBackupAt(iso = new Date().toISOString()) {
+  try {
+    localStorage.setItem(LAST_SHARE_BACKUP_AT_KEY, String(iso));
+  } catch {
+    // ignore
+  }
+}
+
+export function formatLastShareBackupDisplay(iso = getLastShareBackupAt()) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return 'لم تتم المشاركة بعد';
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 export function formatLastDriveBackupDisplay(iso = getLastDriveBackupAt()) {
   const ts = Date.parse(iso || '');
   if (!Number.isFinite(ts)) return 'لم يتم الرفع بعد';
@@ -359,30 +508,27 @@ function uint8ToBase64(uint8) {
 function readLocalStorageFiltered({ includeApiKey = false } = {}) {
   const out = {};
   if (typeof localStorage === 'undefined') return out;
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      // Only this app's own keys belong in a backup; anything else sharing
-      // the origin must not be captured or later restored over.
-      if (!key || !key.startsWith('pia_')) continue;
-      if (!includeApiKey && SECRET_KEY_PATTERN.test(key)) continue;
-      let val = localStorage.getItem(key);
-      if (val === null) continue;
-      // Strip geminiApiKey if embedded inside fallback JSON store
-      if (!includeApiKey && val.includes('geminiApiKey')) {
-        try {
-          const parsed = JSON.parse(val);
-          if (parsed && typeof parsed === 'object' && 'geminiApiKey' in parsed) {
-            val = JSON.stringify({ ...parsed, geminiApiKey: '' });
-          }
-        } catch {
-          // leave non-JSON strings untouched
-        }
-      }
-      out[key] = val;
+  // Allowlist only: OTA URL, Drive link state and backup metadata of this
+  // device are never captured into a backup file.
+  for (const key of RESTORABLE_LOCAL_STORAGE_KEYS) {
+    let val;
+    try {
+      val = localStorage.getItem(key);
+    } catch {
+      continue;
     }
-  } catch {
-    // ignore storage access errors
+    if (val === null) continue;
+    // Recursively scrub secret fields embedded in JSON values (e.g. the
+    // fallback settings mirror) unless the user opted to include the key.
+    try {
+      const parsed = JSON.parse(val);
+      if (parsed && typeof parsed === 'object') {
+        val = JSON.stringify(scrubSecretsDeep(parsed, { keepGeminiApiKey: includeApiKey }));
+      }
+    } catch {
+      // leave non-JSON strings untouched
+    }
+    out[key] = val;
   }
   return out;
 }
@@ -477,22 +623,28 @@ function computeDatasetStats(data = {}) {
 
 export async function buildBackupPayload({ includeApiKey = false } = {}) {
   const idbData = await exportAllIndexedDBData();
-  const settingsRows = (Array.isArray(idbData.settings) ? idbData.settings : []).map((row) => {
-    if (!includeApiKey && row?.key === 'geminiApiKey') {
-      return { key: row.key, value: '' };
-    }
-    return row;
+  // Settings rows: allowlist only; the Gemini key is blanked unless the
+  // user explicitly opted to include it.
+  const settingsRows = filterRestorableSettingsRows(idbData.settings).map((row) => {
+    const clean = scrubSecretsDeep(row, { keepGeminiApiKey: includeApiKey });
+    if (!includeApiKey && clean.key === 'geminiApiKey') return { key: clean.key, value: '' };
+    return clean;
   });
 
-  const invoices = Array.isArray(idbData.invoices) ? idbData.invoices : [];
-  const sales = Array.isArray(idbData.sales) ? idbData.sales : [];
-  const salePrices = Array.isArray(idbData.salePrices) ? idbData.salePrices : [];
-  const customItems = Array.isArray(idbData.customItems) ? idbData.customItems : [];
-  const itemPacks = Array.isArray(idbData.itemPacks) ? idbData.itemPacks : [];
+  const scrubTable = (rows) =>
+    (Array.isArray(rows) ? rows : []).map((row) =>
+      scrubSecretsDeep(row, { keepGeminiApiKey: includeApiKey })
+    );
+  const invoices = scrubTable(idbData.invoices);
+  const sales = scrubTable(idbData.sales);
+  const salePrices = scrubTable(idbData.salePrices);
+  const customItems = scrubTable(idbData.customItems);
+  const itemPacks = scrubTable(idbData.itemPacks);
   const customersAndDebts = buildCustomersAndDebts(sales);
   const localStorageDump = readLocalStorageFiltered({ includeApiKey });
 
-  // Ordered explicit table object (plus any extra dynamic IDB object stores)
+  // Only the known tables are captured. Unknown/dynamic object stores are
+  // not part of the backup format and would be ignored on restore anyway.
   const data = {
     invoices,
     sales,
@@ -503,12 +655,6 @@ export async function buildBackupPayload({ includeApiKey = false } = {}) {
     customersAndDebts,
     localStorage: localStorageDump,
   };
-  const knownKeys = new Set(['invoices', 'sales', 'salePrices', 'customItems', 'itemPacks', 'settings']);
-  for (const [storeName, rows] of Object.entries(idbData || {})) {
-    if (!knownKeys.has(storeName) && Array.isArray(rows)) {
-      data[storeName] = rows;
-    }
-  }
 
   const { counts, totals } = computeDatasetStats(data);
   const canonicalDataJson = JSON.stringify(data);
@@ -543,6 +689,42 @@ export async function buildBackupPayload({ includeApiKey = false } = {}) {
   };
 }
 
+/**
+ * Returns a copy of a built backup payload with every secret removed
+ * (Gemini key included) and a fresh integrity hash. Used so automatic
+ * Drive uploads never carry the API key even when the local backup the
+ * user just saved was created with "include key" enabled.
+ */
+export async function stripSecretsFromBackupPayload(payload) {
+  const data = scrubSecretsDeep(payload?.data || {}, { keepGeminiApiKey: false });
+  if (data.localStorage && typeof data.localStorage === 'object') {
+    for (const [k, v] of Object.entries(data.localStorage)) {
+      if (typeof v !== 'string') continue;
+      try {
+        const parsed = JSON.parse(v);
+        if (parsed && typeof parsed === 'object') {
+          data.localStorage[k] = JSON.stringify(scrubSecretsDeep(parsed));
+        }
+      } catch {
+        /* non-JSON string value */
+      }
+    }
+  }
+  if (Array.isArray(data.settings)) {
+    data.settings = data.settings.map((row) =>
+      row?.key === 'geminiApiKey' ? { key: row.key, value: '' } : row
+    );
+  }
+  const sha256 = await computeSha256Hex(JSON.stringify(data));
+  const cleanPayload = {
+    ...payload,
+    meta: { ...payload?.meta, includesApiKey: false },
+    data,
+    integrity: { algorithm: 'sha256', sha256 },
+  };
+  return { payload: cleanPayload, json: JSON.stringify(cleanPayload, null, 2) };
+}
+
 export async function getCurrentStoreSummary() {
   const { payload } = await buildBackupPayload({ includeApiKey: false });
   return {
@@ -571,18 +753,34 @@ async function ensureNativeBackupDir(fsMod) {
   }
 }
 
+// Names already handed to a browser download this session, so a second
+// backup in the same minute gets a seconds suffix instead of relying on
+// the browser's own "(1)" renaming (or silently replacing on some setups).
+const webDownloadedNames = new Set();
+
 export async function saveFileToStorageOrDownload({
-  filename,
+  filename: requestedFilename,
   content,
   binaryBytes = null,
   mimeType = 'application/json;charset=utf-8',
 }) {
   const byteSize = binaryBytes ? binaryBytes.byteLength : new Blob([String(content || '')]).size;
   const fsMod = await loadFilesystemPlugin();
+  let filename = requestedFilename;
 
   if (fsMod?.Filesystem && fsMod?.Directory) {
     try {
       await ensureNativeBackupDir(fsMod);
+      // Never overwrite an existing backup: suffix only on real collision.
+      try {
+        const existing = await readBackupDirEntries(fsMod, BACKUP_DIR);
+        filename = resolveUniqueBackupFilename(
+          requestedFilename,
+          existing.map((f) => f.name)
+        );
+      } catch {
+        filename = requestedFilename;
+      }
       const relPath = `${BACKUP_DIR}/${filename}`;
       if (binaryBytes) {
         const b64 = uint8ToBase64(binaryBytes);
@@ -628,6 +826,8 @@ export async function saveFileToStorageOrDownload({
   }
 
   // Browser / fallback direct download to Downloads
+  filename = resolveUniqueBackupFilename(requestedFilename, [...webDownloadedNames]);
+  webDownloadedNames.add(filename);
   if (binaryBytes) {
     downloadFile(new Blob([binaryBytes], { type: mimeType }), filename, mimeType);
   } else {
@@ -804,6 +1004,12 @@ export async function shareSavedBackupFile(filename, dir = BACKUP_DIR) {
 // ============================================================================
 // Administrative Excel Report (.xlsx — 5 Arabic RTL Sheets)
 // ============================================================================
+// Formula-injection guard for every sheet: text cells starting with
+// = + - @ (or tab/CR) are apostrophe-prefixed; numeric cells stay numeric.
+function escapeSheetRows(rows) {
+  return rows.map((row) => row.map((cell) => escapeSpreadsheetCell(cell)));
+}
+
 function setSheetRtlAndCols(ws, colWidths = []) {
   ws['!views'] = [{ rightToLeft: true }];
   ws['!cols'] = colWidths.map((wch) => ({ wch }));
@@ -841,7 +1047,7 @@ export async function buildExcelReportWorkbook() {
     ['إجمالي المبيعات', meta.totals.totalSales],
     ['إجمالي الديون والآجل', meta.totals.totalDebts],
   ];
-  const wsSummary = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(summaryRows), [32, 22]);
+  const wsSummary = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(summaryRows)), [32, 22]);
   XLSX.utils.book_append_sheet(wb, wsSummary, 'ملخص_المحل');
 
   // Sheet 2: فواتير_المشتريات
@@ -855,7 +1061,7 @@ export async function buildExcelReportWorkbook() {
       roundMoney(toNumber(inv?.statedTotal ?? inv?.audit?.computedTotal, 0), 2),
     ]),
   ];
-  const wsPurchaseInv = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(purchaseInvRows), [18, 28, 15, 14, 18]);
+  const wsPurchaseInv = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(purchaseInvRows)), [18, 28, 15, 14, 18]);
   XLSX.utils.book_append_sheet(wb, wsPurchaseInv, 'فواتير_المشتريات');
 
   // Sheet 3: بنود_المشتريات
@@ -881,7 +1087,7 @@ export async function buildExcelReportWorkbook() {
       ]);
     }
   }
-  const wsPurchaseItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(purchaseItemRows), [16, 32, 12, 14, 15, 16]);
+  const wsPurchaseItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(purchaseItemRows)), [16, 32, 12, 14, 15, 16]);
   XLSX.utils.book_append_sheet(wb, wsPurchaseItems, 'بنود_المشتريات');
 
   // Sheet 4: الأصناف_والأسعار
@@ -921,7 +1127,7 @@ export async function buildExcelReportWorkbook() {
       row.salePrice === '' ? 0 : row.salePrice,
     ]),
   ];
-  const wsItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(itemPriceRows), [32, 14, 16, 16, 16]);
+  const wsItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(itemPriceRows)), [32, 14, 16, 16, 16]);
   XLSX.utils.book_append_sheet(wb, wsItems, 'الأصناف_والأسعار');
 
   // Sheet 5: المبيعات_والديون
@@ -941,7 +1147,7 @@ export async function buildExcelReportWorkbook() {
       ];
     }),
   ];
-  const wsSales = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(salesRows), [28, 12, 15, 16, 16]);
+  const wsSales = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(salesRows)), [28, 12, 15, 16, 16]);
   XLSX.utils.book_append_sheet(wb, wsSales, 'المبيعات_والديون');
 
   const arrayOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
@@ -986,8 +1192,9 @@ export function buildDriveBackupSummary({ meta, filename }) {
  * share sheet with the file attached so the user can choose
  * "Save to Drive". Returns mode: 'native-share' | 'web-share' |
  * 'cancelled' | 'downloaded' (share unavailable; file saved locally for
- * manual upload). The last-Drive-upload timestamp is recorded only when
- * the share sheet actually completed.
+ * manual upload). Completing the share sheet records the last-SHARE
+ * timestamp (آخر مشاركة/حفظ عبر المشاركة) — not a Drive upload, since the
+ * app cannot know the user actually picked Drive in the sheet.
  */
 export async function shareBackupToDrive({
   format = 'json',
@@ -1022,7 +1229,7 @@ export async function shareBackupToDrive({
   }
 
   const { title, text } = buildDriveBackupSummary({ meta, filename: saved.filename });
-  const recordDriveUpload = () => setLastDriveBackupAt(new Date().toISOString());
+  const recordShareCompleted = () => setLastShareBackupAt(new Date().toISOString());
 
   // 1) Native Capacitor Share with file attachment (Android share sheet,
   //    where Google Drive offers "Save to Drive").
@@ -1035,7 +1242,7 @@ export async function shareBackupToDrive({
         files: [saved.uri],
         dialogTitle: 'حفظ النسخة في Google Drive',
       });
-      recordDriveUpload();
+      recordShareCompleted();
       return { ok: true, mode: 'native-share', filename: saved.filename, path: saved.path };
     } catch (err) {
       const m = String(err?.message || '').toLowerCase();
@@ -1052,7 +1259,7 @@ export async function shareBackupToDrive({
       const fileObj = new File([binaryBytes], saved.filename, { type: mimeType });
       if (!navigator.canShare || navigator.canShare({ files: [fileObj] })) {
         await navigator.share({ title, text, files: [fileObj] });
-        recordDriveUpload();
+        recordShareCompleted();
         return { ok: true, mode: 'web-share', filename: saved.filename, path: saved.path };
       }
     } catch (err) {
@@ -1101,46 +1308,66 @@ function normalizeStoreRows(rows, identityField) {
   return Array.from(byIdentity.values());
 }
 
-function normalizeLocalStorageDump(rawDump) {
+function normalizeLocalStorageDump(rawDump, { keepGeminiApiKey = false } = {}) {
+  // Allowlist only: a backup can never restore the OTA update-server URL,
+  // Drive link state, or any other device-bound/arbitrary key.
+  const filtered = filterRestorableLocalStorage(rawDump);
   const out = {};
-  if (!rawDump || typeof rawDump !== 'object' || Array.isArray(rawDump)) return out;
-  for (const [key, value] of Object.entries(rawDump)) {
-    // Only this app's own keys are ever restored; a backup must not be able
-    // to write arbitrary keys into the origin's localStorage.
-    if (!key.startsWith('pia_')) continue;
-    out[key] = typeof value === 'string' ? value : JSON.stringify(value);
+  for (const [key, value] of Object.entries(filtered)) {
+    let val = value;
+    try {
+      const parsed = JSON.parse(val);
+      if (parsed && typeof parsed === 'object') {
+        val = JSON.stringify(scrubSecretsDeep(parsed, { keepGeminiApiKey }));
+      }
+    } catch {
+      // non-JSON string value stays as-is
+    }
+    out[key] = val;
   }
   return out;
 }
 
 /**
  * Normalizes raw backup `data` into the canonical v2 shape. Returns
- * { data } or { error } when a known store has an invalid type.
+ * { data, ignoredTables } or { error } when a known store has an invalid
+ * type or exceeds the per-table record limit. Unknown extra tables are
+ * ignored (never restored) and reported for the preview note.
  */
-function normalizeBackupData(rawData) {
+function normalizeBackupData(rawData, { keepGeminiApiKey = false } = {}) {
   const data = {};
   for (const [storeName, identityField] of Object.entries(STORE_IDENTITY_FIELDS)) {
     const rows = rawData?.[storeName];
     if (rows !== undefined && !Array.isArray(rows)) {
       return { error: `بيانات جدول «${storeName}» في النسخة الاحتياطية غير صالحة.` };
     }
-    data[storeName] = normalizeStoreRows(rows, identityField);
-  }
-  // Preserve any extra dynamic object stores verbatim.
-  for (const [storeName, rows] of Object.entries(rawData || {})) {
-    if (
-      !(storeName in STORE_IDENTITY_FIELDS) &&
-      storeName !== 'customersAndDebts' &&
-      storeName !== 'localStorage' &&
-      Array.isArray(rows)
-    ) {
-      data[storeName] = rows;
+    if (Array.isArray(rows) && rows.length > MAX_RECORDS_PER_TABLE) {
+      return {
+        error: `تم رفض النسخة: جدول «${storeName}» يحتوي ${rows.length} سجلاً، وهو أكثر من الحد الأقصى المسموح (${MAX_RECORDS_PER_TABLE}) لاستعادة آمنة.`,
+      };
     }
+    let normalized = normalizeStoreRows(rows, identityField);
+    if (storeName === 'settings') {
+      normalized = filterRestorableSettingsRows(normalized).map((row) => {
+        const clean = scrubSecretsDeep(row, { keepGeminiApiKey });
+        if (!keepGeminiApiKey && clean.key === 'geminiApiKey') {
+          return { key: clean.key, value: '' };
+        }
+        return clean;
+      });
+    } else {
+      normalized = normalized.map((row) => scrubSecretsDeep(row, { keepGeminiApiKey }));
+    }
+    data[storeName] = normalized;
   }
+  const ignoredTables = Object.keys(rawData || {}).filter(
+    (name) =>
+      !(name in STORE_IDENTITY_FIELDS) && name !== 'customersAndDebts' && name !== 'localStorage'
+  );
   // Derived data is always rebuilt from sales, never trusted from the file.
   data.customersAndDebts = buildCustomersAndDebts(data.sales);
-  data.localStorage = normalizeLocalStorageDump(rawData?.localStorage);
-  return { data };
+  data.localStorage = normalizeLocalStorageDump(rawData?.localStorage, { keepGeminiApiKey });
+  return { data, ignoredTables };
 }
 
 function countBackupRecords(data) {
@@ -1152,15 +1379,17 @@ function countBackupRecords(data) {
 }
 
 function detectIncludesApiKey(data) {
-  const settingsRow = (data.settings || []).find((r) => r?.key === 'geminiApiKey');
+  const settingsRow = (Array.isArray(data?.settings) ? data.settings : []).find(
+    (r) => r?.key === 'geminiApiKey'
+  );
   if (typeof settingsRow?.value === 'string' && settingsRow.value) return true;
-  return Object.keys(data.localStorage || {}).some((k) => SECRET_KEY_PATTERN.test(k));
+  return Object.keys(data?.localStorage || {}).some((k) => SECRET_KEY_PATTERN.test(k));
 }
 
-async function buildValidatedBackupResult({ data, meta, format, integrityOk }) {
+async function buildValidatedBackupResult({ data, meta, format, integrityOk, ignoredTables = [] }) {
   const stats = computeDatasetStats(data);
   const sha256 = await computeSha256Hex(JSON.stringify(data));
-  const fullMeta = { ...meta, counts: stats.counts, totals: stats.totals };
+  const fullMeta = { ...meta, counts: stats.counts, totals: stats.totals, ignoredTables };
   return {
     ok: true,
     format,
@@ -1229,6 +1458,13 @@ export async function validateAndParseBackup(rawInput) {
   if (!text) {
     return { ok: false, error: 'لم يتم اختيار أو لصق أي بيانات للنسخة الاحتياطية.' };
   }
+  const byteLength = new Blob([text]).size;
+  if (byteLength > MAX_BACKUP_FILE_BYTES) {
+    return {
+      ok: false,
+      error: `تم رفض الملف: حجم النسخة (${(byteLength / (1024 * 1024)).toFixed(1)}MB) أكبر من الحد الأقصى المسموح (${MAX_BACKUP_FILE_BYTES / (1024 * 1024)}MB) لاستعادة آمنة.`,
+    };
+  }
 
   let parsed;
   try {
@@ -1251,13 +1487,17 @@ export async function validateAndParseBackup(rawInput) {
     }
     if (legacy.error) return { ok: false, error: legacy.error };
 
-    const normalized = normalizeBackupData(legacy.rawData);
+    const legacyIncludesKey = detectIncludesApiKey(legacy.rawData);
+    const normalized = normalizeBackupData(legacy.rawData, {
+      keepGeminiApiKey: legacyIncludesKey,
+    });
     if (normalized.error) return { ok: false, error: normalized.error };
     if (countBackupRecords(normalized.data) === 0) {
       return { ok: false, error: 'النسخة الاحتياطية فارغة ولا تحتوي على أي بيانات لاستعادتها.' };
     }
     return buildValidatedBackupResult({
       data: normalized.data,
+      ignoredTables: normalized.ignoredTables,
       format: legacy.format,
       // Legacy files carry no integrity hash; the UI must say so instead of
       // claiming a SHA-256 verification that never happened.
@@ -1269,7 +1509,7 @@ export async function validateAndParseBackup(rawInput) {
         appId: BACKUP_APP_ID,
         appVersion: 'legacy',
         createdAtISO: legacy.createdAtISO,
-        includesApiKey: detectIncludesApiKey(normalized.data),
+        includesApiKey: legacyIncludesKey,
       },
     });
   }
@@ -1312,7 +1552,10 @@ export async function validateAndParseBackup(rawInput) {
     };
   }
 
-  const normalized = normalizeBackupData(rawData);
+  // Only an explicit opt-in flag keeps the key: a key smuggled into a
+  // backup whose meta says includesApiKey=false is scrubbed, not restored.
+  const v2IncludesKey = Boolean(meta.includesApiKey);
+  const normalized = normalizeBackupData(rawData, { keepGeminiApiKey: v2IncludesKey });
   if (normalized.error) return { ok: false, error: normalized.error };
   if (countBackupRecords(normalized.data) === 0) {
     return { ok: false, error: 'النسخة الاحتياطية فارغة ولا تحتوي على أي بيانات لاستعادتها.' };
@@ -1320,15 +1563,84 @@ export async function validateAndParseBackup(rawInput) {
 
   return buildValidatedBackupResult({
     data: normalized.data,
+    ignoredTables: normalized.ignoredTables,
     format: 'v2',
     integrityOk: true,
     meta: {
       ...meta,
       schemaVersion: BACKUP_SCHEMA_VERSION,
       sourceSchemaVersion: BACKUP_SCHEMA_VERSION,
-      includesApiKey: Boolean(meta.includesApiKey) || detectIncludesApiKey(normalized.data),
+      includesApiKey: v2IncludesKey,
     },
   });
+}
+
+/**
+ * Atomically applies the allowlisted localStorage portion of a restore:
+ * snapshots every current pia_* key first, clears allowlisted keys plus
+ * stale fallback mirrors/drafts (device-bound keys — OTA URL, Drive state,
+ * backup metadata — are never touched), writes the incoming values, and
+ * rolls the whole thing back on any write failure. `storage` is injectable
+ * for tests. Returns the number of restored keys.
+ */
+export function applyLocalStorageRestore(lsDump, storage) {
+  const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+  if (!store) return 0;
+  const incoming = filterRestorableLocalStorage(lsDump);
+
+  // Pre-check size before mutating anything.
+  const incomingBytes = Object.entries(incoming).reduce(
+    (sum, [k, v]) => sum + k.length + String(v).length,
+    0
+  );
+  if (incomingBytes > 10 * 1024 * 1024) {
+    throw new Error(
+      'تم إلغاء الاستعادة: إعدادات النسخة أكبر من مساحة التخزين المحلي المتاحة، فلم يتم تغيير أي شيء.'
+    );
+  }
+
+  // Snapshot current state of every key we might clear or overwrite.
+  const snapshot = new Map();
+  const remember = (key) => {
+    if (!snapshot.has(key)) snapshot.set(key, store.getItem(key));
+  };
+  for (const key of RESTORABLE_LOCAL_STORAGE_KEYS) remember(key);
+  const toClear = [];
+  for (let i = 0; i < store.length; i++) {
+    const key = store.key(i);
+    if (!key) continue;
+    if (
+      RESTORABLE_LS_KEY_SET.has(key) ||
+      CLEARED_ON_RESTORE_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
+      remember(key);
+      toClear.push(key);
+    }
+  }
+
+  try {
+    for (const key of toClear) store.removeItem(key);
+    let restored = 0;
+    for (const [key, value] of Object.entries(incoming)) {
+      store.setItem(key, value);
+      restored += 1;
+    }
+    return restored;
+  } catch (err) {
+    // Roll back to the exact pre-restore snapshot.
+    try {
+      for (const key of toClear) store.removeItem(key);
+      for (const [key, value] of snapshot.entries()) {
+        if (value === null || value === undefined) store.removeItem(key);
+        else store.setItem(key, value);
+      }
+    } catch {
+      // Best effort: the safety snapshot in IndexedDB/file still exists.
+    }
+    throw new Error(
+      'تم إلغاء الاستعادة: تعذّرت كتابة الإعدادات في التخزين المحلي (ربما امتلأت المساحة)، وتم التراجع عن أي تغيير. حرّر مساحة ثم أعد المحاولة.'
+    );
+  }
 }
 
 export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = true } = {}) {
@@ -1353,31 +1665,58 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
     currentApiKey = '';
   }
 
-  // 2. Save automatic emergency safety snapshot of CURRENT state before replacing anything!
-  // If that snapshot cannot be saved, abort: restoring without a way back
-  // is exactly the data-loss scenario the snapshot exists to prevent.
+  // 2. Save an automatic emergency safety snapshot of CURRENT state before
+  // replacing anything. It is stored in a dedicated IndexedDB database
+  // (always, including on the web where a browser download may have been
+  // cancelled and cannot be assumed saved) AND a file save is attempted.
+  // Restore proceeds only if at least one copy is durably stored; a web
+  // download alone does not count as durable.
   let safetySnapshot = null;
   if (saveSafetySnapshot) {
+    const safetyBuilt = await buildBackupPayload({ includeApiKey: false });
+    const safetyId = `safety-${Date.now()}`;
+    let idbStored = false;
     try {
-      const safetyBuilt = await buildBackupPayload({ includeApiKey: false });
-      safetySnapshot = await saveFileToStorageOrDownload({
+      await saveSafetySnapshotToIdb({
+        id: safetyId,
+        createdAtISO: safetyBuilt.payload.meta.createdAtISO,
+        json: safetyBuilt.json,
+      });
+      idbStored = true;
+    } catch {
+      idbStored = false;
+    }
+    let fileSaved = null;
+    try {
+      fileSaved = await saveFileToStorageOrDownload({
         filename: getAutoSafetyFilename(),
         content: safetyBuilt.json,
         mimeType: 'application/json;charset=utf-8',
       });
     } catch {
-      safetySnapshot = null;
+      fileSaved = null;
     }
-    if (!safetySnapshot?.ok) {
+    const fileDurable = Boolean(fileSaved?.ok && fileSaved.mode === 'native');
+    if (!idbStored && !fileDurable) {
       throw new Error(
         'تم إلغاء الاستعادة: تعذر حفظ نسخة الأمان من بياناتك الحالية أولاً، فلم يتم تغيير أي شيء. حرّر مساحة أو جرّب حفظ نسخة يدوية ثم أعد المحاولة.'
       );
     }
+    safetySnapshot = {
+      ok: true,
+      idbStored,
+      safetyId: idbStored ? safetyId : '',
+      filename: fileSaved?.filename || '',
+      mode: fileSaved?.mode || 'indexeddb',
+      path: fileSaved?.path || '',
+    };
   }
 
-  // 3. Prepare atomic IndexedDB dump (restoring all tables cleanly)
+  // 3. Prepare the IndexedDB dump (known tables + allowlisted settings).
   const data = payload.data;
-  const incomingSettings = Array.isArray(data.settings) ? [...data.settings] : [];
+  const incomingSettings = filterRestorableSettingsRows(
+    Array.isArray(data.settings) ? data.settings : []
+  );
   if (!payload.meta?.includesApiKey && currentApiKey) {
     const idx = incomingSettings.findIndex((r) => r?.key === 'geminiApiKey');
     if (idx >= 0) {
@@ -1388,7 +1727,6 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
   }
 
   const idbDump = {
-    ...data,
     invoices: Array.isArray(data.invoices) ? data.invoices : [],
     sales: Array.isArray(data.sales) ? data.sales : [],
     salePrices: Array.isArray(data.salePrices) ? data.salePrices : [],
@@ -1397,56 +1735,45 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
     settings: incomingSettings,
   };
 
-  const restoredCounts = await replaceAllIndexedDBData(idbDump);
-
-  // 4. Restore app localStorage keys cleanly while preserving backup metadata keys
-  let restoredLsKeys = 0;
-  const lsDump = data.localStorage && typeof data.localStorage === 'object' && !Array.isArray(data.localStorage)
-    ? data.localStorage
-    : {};
-  if (typeof localStorage !== 'undefined') {
-    const savedMeta = {};
-    for (const k of PRESERVED_META_LS_KEYS) {
-      const v = localStorage.getItem(k);
-      if (v !== null) savedMeta[k] = v;
-    }
-    // Exact restore: clear this app's current keys even when the backup
-    // carries none, so stale settings from the pre-restore state cannot
-    // leak into the restored one. Backup metadata keys are preserved.
-    const toRemove = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith('pia_') && !PRESERVED_META_LS_KEYS.has(k)) {
-        toRemove.push(k);
-      }
-    }
-    for (const k of toRemove) localStorage.removeItem(k);
-    for (const [k, v] of Object.entries(lsDump)) {
-      if (!k.startsWith('pia_') || PRESERVED_META_LS_KEYS.has(k)) continue;
-      localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
-      restoredLsKeys += 1;
-    }
-    // Mirror critical settings that may exist only in IndexedDB (legacy
-    // backups in particular) into the localStorage keys the UI reads first.
-    const themeRow = incomingSettings.find((r) => r?.key === 'theme');
-    if (themeRow?.value && !localStorage.getItem('pia_theme')) {
-      localStorage.setItem('pia_theme', String(themeRow.value));
-    }
-    const designRow = incomingSettings.find((r) => r?.key === 'documentDesignSettings');
-    if (designRow?.value && !localStorage.getItem('pia_thermal_print_settings')) {
-      try {
-        localStorage.setItem('pia_thermal_print_settings', JSON.stringify(designRow.value));
-      } catch {
-        // ignore quota error
-      }
-    }
-    for (const [k, v] of Object.entries(savedMeta)) {
-      localStorage.setItem(k, v);
+  // 4. localStorage first (atomic, with rollback): if it fails, IndexedDB
+  // has not been touched yet. Mirror critical settings that may exist
+  // only in IndexedDB (legacy backups) into the keys the UI reads first.
+  const lsDump = { ...filterRestorableLocalStorage(data.localStorage) };
+  const themeRow = incomingSettings.find((r) => r?.key === 'theme');
+  if (themeRow?.value && !lsDump.pia_theme) lsDump.pia_theme = String(themeRow.value);
+  const designRow = incomingSettings.find((r) => r?.key === 'documentDesignSettings');
+  if (designRow?.value && !lsDump.pia_thermal_print_settings) {
+    try {
+      lsDump.pia_thermal_print_settings = JSON.stringify(designRow.value);
+    } catch {
+      // ignore unserializable design settings
     }
   }
+  const previousLsDump = {};
+  if (typeof localStorage !== 'undefined') {
+    for (const key of RESTORABLE_LOCAL_STORAGE_KEYS) {
+      const v = localStorage.getItem(key);
+      if (v !== null) previousLsDump[key] = v;
+    }
+  }
+  const restoredLsKeys = applyLocalStorageRestore(lsDump);
 
-  // Retention: keep only the newest safety snapshots so the folder does
-  // not grow without bound across repeated restores.
+  // 5. IndexedDB replace (itself transactional with cache rollback). If it
+  // fails, put the previous localStorage settings back too.
+  let restoredCounts;
+  try {
+    restoredCounts = await replaceAllIndexedDBData(idbDump);
+  } catch (err) {
+    try {
+      applyLocalStorageRestore(previousLsDump);
+    } catch {
+      // safety snapshot still exists in IndexedDB/file
+    }
+    throw err;
+  }
+
+  // Retention: keep only the newest safety snapshot files so the folder
+  // does not grow without bound across repeated restores.
   let prunedSafetySnapshots = 0;
   if (saveSafetySnapshot) {
     try {

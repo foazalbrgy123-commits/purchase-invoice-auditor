@@ -1211,12 +1211,8 @@ export async function replaceAllIndexedDBData(dump = {}) {
     itemPacks: Array.isArray(dump.itemPacks) ? dump.itemPacks.filter((r) => r && r.key) : [],
   };
 
-  // Preserve any extra dynamic object stores present in dump
-  for (const [k, v] of Object.entries(dump || {})) {
-    if (!ALL_STORE_NAMES.includes(k) && k !== 'customersAndDebts' && k !== 'localStorage' && Array.isArray(v)) {
-      safeDump[k] = v;
-    }
-  }
+  // Unknown extra tables in a backup are IGNORED, never restored: only the
+  // six known stores above may be written by a restore.
 
   // Update in-memory caches first (keep backup snapshot in case transaction fails!)
   const prevInvoices = new Map(invoiceCache);
@@ -1305,3 +1301,97 @@ export async function replaceAllIndexedDBData(dump = {}) {
   };
 }
 
+
+// ============================================================================
+// Pre-restore safety snapshots — a DEDICATED IndexedDB database, separate
+// from the app database, so replaceAllIndexedDBData() can never wipe the
+// snapshot taken immediately before a restore, and a browser download that
+// the user may have cancelled is not the only copy on the web.
+// ============================================================================
+const SAFETY_DB_NAME = 'purchase_invoice_auditor_safety';
+const SAFETY_STORE = 'snapshots';
+export const SAFETY_SNAPSHOT_KEEP_COUNT = 5;
+
+function openSafetyDatabase() {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      reject(new Error('IndexedDB غير مدعوم في هذا المتصفح'));
+      return;
+    }
+    let req;
+    try {
+      req = indexedDB.open(SAFETY_DB_NAME, 1);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SAFETY_STORE)) {
+        db.createObjectStore(SAFETY_STORE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('تعذر فتح قاعدة نسخ الأمان'));
+    req.onblocked = () => reject(new Error('قاعدة نسخ الأمان محجوبة بواسطة تبويب آخر'));
+  });
+}
+
+/**
+ * Stores one pre-restore safety snapshot ({ id, createdAtISO, json }) and
+ * prunes to the newest SAFETY_SNAPSHOT_KEEP_COUNT. Throws on failure so the
+ * caller can abort the restore instead of proceeding without a way back.
+ */
+export async function saveSafetySnapshotToIdb({ id, createdAtISO, json }) {
+  const db = await openSafetyDatabase();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SAFETY_STORE, 'readwrite');
+      tx.objectStore(SAFETY_STORE).put({ id, createdAtISO, json: String(json || '') });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error('تعذر حفظ نسخة الأمان'));
+      tx.onabort = () => reject(tx.error || new Error('تعذر حفظ نسخة الأمان'));
+    });
+    // Prune older snapshots (best-effort; a prune failure must not fail
+    // the snapshot that was just stored).
+    try {
+      const all = await new Promise((resolve, reject) => {
+        const req = db.transaction(SAFETY_STORE, 'readonly').objectStore(SAFETY_STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+      const sorted = [...all].sort((a, b) => String(b.createdAtISO).localeCompare(String(a.createdAtISO)));
+      const stale = sorted.slice(SAFETY_SNAPSHOT_KEEP_COUNT);
+      if (stale.length) {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(SAFETY_STORE, 'readwrite');
+          const store = tx.objectStore(SAFETY_STORE);
+          for (const row of stale) store.delete(row.id);
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+        });
+      }
+    } catch {
+      /* keep the snapshot; pruning is housekeeping only */
+    }
+    return { ok: true, id };
+  } finally {
+    try { db.close(); } catch { /* ignore */ }
+  }
+}
+
+/** Latest stored safety snapshot, or null. */
+export async function getLatestSafetySnapshotFromIdb() {
+  const db = await openSafetyDatabase();
+  try {
+    const all = await new Promise((resolve, reject) => {
+      const req = db.transaction(SAFETY_STORE, 'readonly').objectStore(SAFETY_STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+    if (!all.length) return null;
+    return [...all].sort((a, b) => String(b.createdAtISO).localeCompare(String(a.createdAtISO)))[0];
+  } finally {
+    try { db.close(); } catch { /* ignore */ }
+  }
+}

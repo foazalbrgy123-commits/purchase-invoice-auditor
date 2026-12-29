@@ -11,6 +11,8 @@ import {
   deleteSavedBackupFile,
   exportExcelReportFile,
   formatLastDriveBackupDisplay,
+  formatLastShareBackupDisplay,
+  MAX_BACKUP_FILE_BYTES,
   getBackupStatusInfo,
   getCurrentStoreSummary,
   getIncludeApiKeyPref,
@@ -41,8 +43,10 @@ import {
   getCustomOtaUrl,
   getLiveUpdaterState,
   isNativeOtaSupported,
+  resetCustomOtaUrl,
   setCustomOtaUrl,
   subscribeLiveUpdater,
+  validateCustomOtaUrl,
 } from '../core/liveUpdater.js';
 import {
   clearDefaultClassicPrinter,
@@ -59,6 +63,47 @@ import {
   openThermalPreviewModal,
   showToast,
 } from './modals.js';
+
+// Inner HTML of the Google Drive box. Re-rendered in place after
+// connect/unlink so buttons/labels always match the real link state
+// without leaving the settings screen.
+function driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, selectedDriveFormat }) {
+  return `
+            ${
+              driveAutoSupported
+                ? `<p class="text-xs text-muted" style="margin:0;" id="bk-drive-auto-status">${
+                    driveConnected
+                      ? 'حساب Google Drive مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة (دون مفتاح Gemini أبداً).'
+                      : 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى Drive تلقائياً دون أي خطوة يدوية.'
+                  }</p>
+            <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-drive-connect">
+              ${icon('cloudUpload')} ${driveConnected ? 'رفع نسخة الآن إلى Drive تلقائياً' : 'ربط حساب Google Drive'}
+            </button>
+            <label class="row" style="gap:8px;align-items:center;font-size:0.8rem;">
+              <input type="checkbox" id="chk-drive-auto" ${driveAutoOn ? 'checked' : ''} ${driveConnected ? '' : 'disabled'} />
+              رفع تلقائي عند إنشاء نسخة احتياطية
+            </label>
+            ${
+              driveConnected
+                ? `<button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-drive-disconnect">إيقاف الرفع على هذا الجهاز</button>
+            <p class="text-xs text-muted" style="margin:0;">إيقاف الرفع يفصل هذا الجهاز فقط؛ صلاحية التطبيق داخل حساب Google تبقى كما هي ويمكن إلغاؤها من إعدادات حساب Google (الأمان ← وصول الطرف الثالث).</p>`
+                : ''
+            }
+            <p class="text-xs text-muted" style="margin:0;">أو احفظ يدوياً عبر نافذة المشاركة:</p>`
+                : `<p class="text-xs text-muted" style="margin:0;">الرفع التلقائي إلى Drive يتطلب تثبيت APK الجديد. حتى ذلك الحين يمكنك الحفظ يدوياً عبر نافذة المشاركة:</p>`
+            }
+            <div class="bk-format-seg" role="group" aria-label="نوع الملف المراد رفعه إلى Drive">
+              <button type="button" class="bk-format-pill ${selectedDriveFormat === 'json' ? 'active' : ''}" data-bk-drive-fmt="json">ملف استعادة (.json)</button>
+              <button type="button" class="bk-format-pill ${selectedDriveFormat === 'xlsx' ? 'active' : ''}" data-bk-drive-fmt="xlsx">تقرير Excel (.xlsx)</button>
+            </div>
+            <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-backup-save-drive">
+              ${icon('cloudUpload')} حفظ النسخة في Google Drive
+            </button>
+            <p class="text-xs text-muted" style="margin:0;">اختر «حفظ في Drive / Save to Drive» من القائمة لحفظ النسخة في حسابك السحابي.</p>
+            <p class="text-xs text-muted" style="margin:0;">آخر رفع تلقائي إلى Drive: <strong class="num" id="bk-drive-last-display">${escapeHtml(formatLastDriveBackupDisplay())}</strong></p>
+            <p class="text-xs text-muted" style="margin:0;">آخر مشاركة/حفظ عبر المشاركة: <strong class="num" id="bk-share-last-display">${escapeHtml(formatLastShareBackupDisplay())}</strong></p>
+  `;
+}
 
 export function renderSettingsView({
   settings,
@@ -93,7 +138,6 @@ export function renderSettingsView({
       : 1;
 
   const bkStatus = getBackupStatusInfo();
-  const bkDriveLastDisplay = formatLastDriveBackupDisplay();
   const driveAutoSupported = isDriveAutoSupported();
   const driveConnected = isDriveConnected();
   const driveAutoOn = isDriveAutoEnabled();
@@ -217,38 +261,8 @@ export function renderSettingsView({
         <!-- 3) Google Drive: automatic upload (native OAuth) + share-sheet fallback -->
         <div class="bk-section">
           <h4 class="bk-section-title">٣ · الحفظ على Google Drive</h4>
-          <div class="bk-drive-box">
-            ${
-              driveAutoSupported
-                ? `<p class="text-xs text-muted" style="margin:0;" id="bk-drive-auto-status">${
-                    driveConnected
-                      ? 'حساب Google Drive مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة.'
-                      : 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى Drive تلقائياً دون أي خطوة يدوية.'
-                  }</p>
-            <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-drive-connect">
-              ${icon('cloudUpload')} ${driveConnected ? 'رفع نسخة الآن إلى Drive تلقائياً' : 'ربط حساب Google Drive'}
-            </button>
-            <label class="row" style="gap:8px;align-items:center;font-size:0.8rem;">
-              <input type="checkbox" id="chk-drive-auto" ${driveAutoOn ? 'checked' : ''} ${driveConnected ? '' : 'disabled'} />
-              رفع تلقائي عند إنشاء نسخة احتياطية
-            </label>
-            ${
-              driveConnected
-                ? `<button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-drive-disconnect">إلغاء ربط Google Drive</button>`
-                : ''
-            }
-            <p class="text-xs text-muted" style="margin:0;">أو احفظ يدوياً عبر نافذة المشاركة:</p>`
-                : `<p class="text-xs text-muted" style="margin:0;">الرفع التلقائي إلى Drive يتطلب تثبيت APK الجديد. حتى ذلك الحين يمكنك الحفظ يدوياً عبر نافذة المشاركة:</p>`
-            }
-            <div class="bk-format-seg" role="group" aria-label="نوع الملف المراد رفعه إلى Drive">
-              <button type="button" class="bk-format-pill active" data-bk-drive-fmt="json">ملف استعادة (.json)</button>
-              <button type="button" class="bk-format-pill" data-bk-drive-fmt="xlsx">تقرير Excel (.xlsx)</button>
-            </div>
-            <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-backup-save-drive">
-              ${icon('cloudUpload')} حفظ النسخة في Google Drive
-            </button>
-            <p class="text-xs text-muted" style="margin:0;">اختر «حفظ في Drive / Save to Drive» من القائمة لحفظ النسخة في حسابك السحابي.</p>
-            <p class="text-xs text-muted" style="margin:0;">آخر رفع إلى Drive: <strong class="num" id="bk-drive-last-display">${escapeHtml(bkDriveLastDisplay)}</strong></p>
+          <div class="bk-drive-box" id="bk-drive-box">
+            ${driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, selectedDriveFormat: 'json' })}
           </div>
         </div>
 
@@ -443,7 +457,7 @@ export function renderSettingsView({
         ${
           isApkOta
             ? `<div class="field">
-                <label for="s-ota-url">رابط خادم التحديثات (اختياري — Netlify)</label>
+                <label for="s-ota-url">رابط خادم التحديثات (اختياري — Netlify، HTTPS فقط)</label>
                 <input
                   type="url"
                   id="s-ota-url"
@@ -452,6 +466,9 @@ export function renderSettingsView({
                   placeholder="اتركه فارغاً لاستخدام GitHub Releases تلقائياً"
                   value="${escapeHtml(customOtaUrl)}"
                 />
+                <button type="button" class="btn btn-secondary btn-sm mt-1" id="btn-ota-url-reset">
+                  ${icon('refresh')} إعادة الرابط للافتراضي (GitHub Releases)
+                </button>
               </div>`
             : ''
         }
@@ -724,6 +741,11 @@ export function renderSettingsView({
                   <div class="alert-desc">${check.integrityOk ? '' : 'هذه النسخة من إصدار أقدم ولا تحمل بصمة سلامة، لذا راجع الأعداد أدناه بعناية قبل التأكيد. '}قبل استبدال بياناتك بـ <strong>${escapeHtml(sourceLabel)}</strong>، سيقوم التطبيق تلقائياً بحفظ نسخة أمان طارئة من وضعك الحالي باسم <code>نسخة_امان_مدقق_المشتريات_والكاشير_*.json</code>، وسيتوقف إن تعذّر حفظها.</div>
                 </div>
               </div>
+              ${
+                check.meta.ignoredTables?.length
+                  ? `<div class="alert-item warn">${icon('alertTriangle')}<div><div class="alert-title">جداول غير معروفة ستُتجاهل</div><div class="alert-desc">تحتوي النسخة على جداول لا يعرفها التطبيق (${escapeHtml(check.meta.ignoredTables.join('، '))}) ولن تُستعاد.</div></div></div>`
+                  : ''
+              }
               <table class="bk-compare-table">
                 <thead>
                   <tr>
@@ -801,7 +823,13 @@ export function renderSettingsView({
             'ok',
             5200
           );
-          const autoRes = await maybeAutoUploadToDrive();
+          // Same payload as the local backup just saved (the API key is
+          // stripped inside the automatic upload, always).
+          const autoRes = await maybeAutoUploadToDrive({
+            payload: res.payload,
+            json: res.json,
+            filename: res.filename,
+          });
           if (autoRes?.ok) {
             const lastEl = root.querySelector('#bk-drive-last-display');
             if (lastEl) lastEl.textContent = formatLastDriveBackupDisplay();
@@ -859,19 +887,39 @@ export function renderSettingsView({
       });
 
       // Google Drive automatic upload: connect once, then silent uploads.
-      const btnDriveConnect = root.querySelector('#btn-drive-connect');
-      if (btnDriveConnect) {
-        btnDriveConnect.addEventListener('click', async () => {
+      // The whole box re-renders after connect/unlink so the unlink button
+      // appears/disappears in the same screen without a reload.
+      const confirmIncludeKeyForDrive = () => {
+        const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
+        if (!includeApiKey || selectedDriveFormat !== 'json') return includeApiKey;
+        const ok = confirm(
+          'تحذير: خيار «تضمين مفتاح Gemini API» مفعّل، وسيُرفع المفتاح داخل ملف النسخة إلى Google Drive. من يحصل على هذا الملف يستطيع استخدام مفتاحك. هل تريد المتابعة؟'
+        );
+        return ok ? true : null; // null = user cancelled the upload
+      };
+
+      const refreshDriveBox = () => {
+        const box = root.querySelector('#bk-drive-box');
+        if (!box) return;
+        box.innerHTML = driveBoxInnerHtml({
+          driveAutoSupported: isDriveAutoSupported(),
+          driveConnected: isDriveConnected(),
+          driveAutoOn: isDriveAutoEnabled(),
+          selectedDriveFormat,
+        });
+        bindDriveHandlers();
+      };
+
+      const bindDriveHandlers = () => {
+        const btnDriveConnect = root.querySelector('#btn-drive-connect');
+        btnDriveConnect?.addEventListener('click', async () => {
+          const includeApiKey = confirmIncludeKeyForDrive();
+          if (includeApiKey === null) return;
           btnDriveConnect.disabled = true;
           try {
-            const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
             if (!isDriveConnected()) {
               await connectGoogleDrive();
-              const statusEl = root.querySelector('#bk-drive-auto-status');
-              if (statusEl) statusEl.textContent = 'حساب Google Drive مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة.';
-              btnDriveConnect.innerHTML = `${icon('cloudUpload')} رفع نسخة الآن إلى Drive تلقائياً`;
-              const chk = root.querySelector('#chk-drive-auto');
-              if (chk) { chk.disabled = false; chk.checked = true; }
+              refreshDriveBox();
               showToast('تم ربط حساب Google Drive. جارٍ رفع أول نسخة تلقائياً…', 'ok', 4600);
             }
             const res = await uploadBackupToDriveAuto({ format: selectedDriveFormat, includeApiKey });
@@ -882,65 +930,60 @@ export function renderSettingsView({
           } catch (err) {
             showToast(err?.message || 'تعذّر الرفع إلى Google Drive', 'danger', 5200);
           } finally {
-            btnDriveConnect.disabled = false;
+            const btn = root.querySelector('#btn-drive-connect');
+            if (btn) btn.disabled = false;
           }
         });
-      }
-      const chkDriveAuto = root.querySelector('#chk-drive-auto');
-      if (chkDriveAuto) {
-        chkDriveAuto.addEventListener('change', () => {
-          setDriveAutoEnabled(Boolean(chkDriveAuto.checked));
-          showToast(chkDriveAuto.checked ? 'تم تفعيل الرفع التلقائي إلى Drive' : 'تم إيقاف الرفع التلقائي إلى Drive', 'ok');
+
+        root.querySelector('#chk-drive-auto')?.addEventListener('change', (e) => {
+          setDriveAutoEnabled(Boolean(e.target.checked));
+          showToast(e.target.checked ? 'تم تفعيل الرفع التلقائي إلى Drive' : 'تم إيقاف الرفع التلقائي إلى Drive', 'ok');
         });
-      }
-      const btnDriveDisconnect = root.querySelector('#btn-drive-disconnect');
-      if (btnDriveDisconnect) {
-        btnDriveDisconnect.addEventListener('click', () => {
+
+        root.querySelector('#btn-drive-disconnect')?.addEventListener('click', () => {
           disconnectGoogleDrive();
-          const statusEl = root.querySelector('#bk-drive-auto-status');
-          if (statusEl) statusEl.textContent = 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى Drive تلقائياً دون أي خطوة يدوية.';
-          if (btnDriveConnect) btnDriveConnect.innerHTML = `${icon('cloudUpload')} ربط حساب Google Drive`;
-          if (chkDriveAuto) { chkDriveAuto.checked = false; chkDriveAuto.disabled = true; }
-          btnDriveDisconnect.remove();
-          showToast('تم إلغاء ربط Google Drive', 'ok');
+          refreshDriveBox();
+          showToast('تم إيقاف رفع Drive على هذا الجهاز (صلاحية حساب Google لم تتغير)', 'ok', 4200);
         });
-      }
 
-      root.querySelectorAll('[data-bk-drive-fmt]').forEach((pill) => {
-        pill.addEventListener('click', () => {
-          selectedDriveFormat = pill.dataset.bkDriveFmt === 'xlsx' ? 'xlsx' : 'json';
-          root.querySelectorAll('[data-bk-drive-fmt]').forEach((p) => {
-            p.classList.toggle('active', p.dataset.bkDriveFmt === selectedDriveFormat);
+        root.querySelectorAll('[data-bk-drive-fmt]').forEach((pill) => {
+          pill.addEventListener('click', () => {
+            selectedDriveFormat = pill.dataset.bkDriveFmt === 'xlsx' ? 'xlsx' : 'json';
+            root.querySelectorAll('[data-bk-drive-fmt]').forEach((pl) => {
+              pl.classList.toggle('active', pl.dataset.bkDriveFmt === selectedDriveFormat);
+            });
           });
         });
-      });
 
-      root.querySelector('#btn-backup-save-drive')?.addEventListener('click', async (ev) => {
-        const btn = ev.currentTarget;
-        btn.disabled = true;
-        try {
-          const includeApiKey = Boolean(root.querySelector('#bk-include-api-key')?.checked);
-          const res = await shareBackupToDrive({
-            format: selectedDriveFormat,
-            includeApiKey,
-          });
-          refreshBackupStatusUi();
-          await renderSavedBackupsFolder();
-          const driveLastEl = root.querySelector('#bk-drive-last-display');
-          if (driveLastEl) driveLastEl.textContent = formatLastDriveBackupDisplay();
-          if (res.mode === 'cancelled') {
-            showToast('أُلغيت المشاركة — لم تُرفع النسخة إلى Drive', 'warn', 3400);
-          } else if (res.mode === 'downloaded') {
-            showToast(`تم تنزيل ${res.filename} — ارفعه يدوياً إلى Google Drive`, 'ok', 4800);
-          } else {
-            showToast('اختر «حفظ في Drive» من القائمة لإتمام الحفظ في حسابك', 'ok', 4200);
+        root.querySelector('#btn-backup-save-drive')?.addEventListener('click', async (ev) => {
+          const includeApiKey = confirmIncludeKeyForDrive();
+          if (includeApiKey === null) return;
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          try {
+            const res = await shareBackupToDrive({
+              format: selectedDriveFormat,
+              includeApiKey,
+            });
+            refreshBackupStatusUi();
+            await renderSavedBackupsFolder();
+            const shareLastEl = root.querySelector('#bk-share-last-display');
+            if (shareLastEl) shareLastEl.textContent = formatLastShareBackupDisplay();
+            if (res.mode === 'cancelled') {
+              showToast('أُلغيت المشاركة — لم تُحفظ النسخة عبر المشاركة', 'warn', 3400);
+            } else if (res.mode === 'downloaded') {
+              showToast(`تم تنزيل ${res.filename} — ارفعه يدوياً إلى Google Drive`, 'ok', 4800);
+            } else {
+              showToast('اختر «حفظ في Drive» من القائمة لإتمام الحفظ في حسابك', 'ok', 4200);
+            }
+          } catch (err) {
+            showToast(err?.message || 'تعذر تجهيز النسخة للحفظ على Google Drive', 'danger');
+          } finally {
+            btn.disabled = false;
           }
-        } catch (err) {
-          showToast(err?.message || 'تعذر تجهيز النسخة للحفظ على Google Drive', 'danger');
-        } finally {
-          btn.disabled = false;
-        }
-      });
+        });
+      };
+      bindDriveHandlers();
 
       root.querySelector('#btn-bk-refresh-folder')?.addEventListener('click', () => {
         renderSavedBackupsFolder();
@@ -974,6 +1017,15 @@ export function renderSettingsView({
       backupFileInput?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        if (file.size > MAX_BACKUP_FILE_BYTES) {
+          showToast(
+            `تم رفض الملف: حجمه أكبر من الحد الأقصى المسموح (${MAX_BACKUP_FILE_BYTES / (1024 * 1024)}MB) لاستعادة آمنة.`,
+            'danger',
+            5200
+          );
+          e.target.value = '';
+          return;
+        }
         try {
           const text = await file.text();
           await confirmAndRestoreBackup(text, file.name || 'ملف النسخة الاحتياطية');
@@ -999,10 +1051,30 @@ export function renderSettingsView({
 
       // Live OTA status subscription (updates version, status label & progress bar in place)
       const otaUrlInput = root.querySelector('#s-ota-url');
-      otaUrlInput?.addEventListener('change', (e) => {
-        const saved = setCustomOtaUrl(e.target.value);
-        e.target.value = saved;
-        showToast(saved ? 'تم حفظ رابط خادم التحديثات المخصص' : 'تمت العودة إلى GitHub Releases تلقائياً', 'ok');
+      const applyOtaUrlInput = () => {
+        if (!otaUrlInput) return true;
+        const { ok, error } = validateCustomOtaUrl(otaUrlInput.value);
+        if (!ok) {
+          showToast(error, 'danger', 4600);
+          otaUrlInput.value = getCustomOtaUrl();
+          return false;
+        }
+        const saved = setCustomOtaUrl(otaUrlInput.value);
+        otaUrlInput.value = saved;
+        return true;
+      };
+      otaUrlInput?.addEventListener('change', () => {
+        if (applyOtaUrlInput()) {
+          showToast(
+            otaUrlInput.value ? 'تم حفظ رابط خادم التحديثات المخصص' : 'تمت العودة إلى GitHub Releases تلقائياً',
+            'ok'
+          );
+        }
+      });
+      root.querySelector('#btn-ota-url-reset')?.addEventListener('click', () => {
+        resetCustomOtaUrl();
+        if (otaUrlInput) otaUrlInput.value = '';
+        showToast('تمت إعادة رابط التحديثات للافتراضي (GitHub Releases)', 'ok');
       });
 
       const unsubscribeOta = subscribeLiveUpdater((ota) => {
@@ -1043,9 +1115,7 @@ export function renderSettingsView({
 
       root.querySelector('#btn-check-update')?.addEventListener('click', async () => {
         if (isNativeOtaSupported()) {
-          if (otaUrlInput) {
-            setCustomOtaUrl(otaUrlInput.value);
-          }
+          if (!applyOtaUrlInput()) return;
           const res = await checkAndApplyLiveUpdate({
             manual: true,
             autoApply: true,
@@ -1114,9 +1184,7 @@ export function renderSettingsView({
       });
 
       root.querySelector('#btn-save-settings')?.addEventListener('click', () => {
-        if (otaUrlInput) {
-          setCustomOtaUrl(otaUrlInput.value);
-        }
+        if (!applyOtaUrlInput()) return;
         const nextKey = root.querySelector('#s-gemini-key').value.trim();
         const nextPref = root.querySelector('#s-ai-model-pref')?.value || 'auto';
         const keyChanged = nextKey !== String(settings.geminiApiKey || '').trim();

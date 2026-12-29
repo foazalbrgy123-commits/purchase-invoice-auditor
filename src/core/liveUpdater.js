@@ -78,29 +78,70 @@ export function isNativeOtaSupported() {
   }
 }
 
+/**
+ * Validates a custom OTA manifest URL. HTTPS only: an http:// (or any
+ * other scheme) update server could be spoofed on the network and push a
+ * malicious bundle, so it is rejected outright. Empty means "use the
+ * default GitHub Releases server". Returns { ok, url, error }.
+ */
+export function validateCustomOtaUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return { ok: true, url: '', error: '' };
+  const normalized = clean.endsWith('.json')
+    ? clean
+    : `${clean.replace(/\/+$/, '')}/update-manifest.json`;
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return { ok: false, url: '', error: 'رابط خادم التحديثات غير صالح. أدخل رابطاً كاملاً يبدأ بـ https://' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      url: '',
+      error: 'رابط خادم التحديثات يجب أن يكون HTTPS فقط لحماية التطبيق من تحديثات مزيفة.',
+    };
+  }
+  return { ok: true, url: normalized, error: '' };
+}
+
 export function getCustomOtaUrl() {
   try {
-    return localStorage.getItem(CUSTOM_URL_KEY) || '';
+    const stored = localStorage.getItem(CUSTOM_URL_KEY) || '';
+    if (!stored) return '';
+    // A non-HTTPS URL stored by an older version (or a restored backup
+    // from before the allowlist) is ignored and removed, never used.
+    const { ok, url } = validateCustomOtaUrl(stored);
+    if (!ok) {
+      localStorage.removeItem(CUSTOM_URL_KEY);
+      return '';
+    }
+    return url;
   } catch {
     return '';
   }
 }
 
+/** Saves a validated custom OTA URL; returns '' when cleared or rejected. */
 export function setCustomOtaUrl(rawUrl) {
-  const clean = String(rawUrl || '').trim();
+  const { ok, url } = validateCustomOtaUrl(rawUrl);
+  if (!ok) return '';
   try {
-    if (!clean) {
+    if (!url) {
       localStorage.removeItem(CUSTOM_URL_KEY);
       return '';
     }
-    const normalized = clean.endsWith('.json')
-      ? clean
-      : `${clean.replace(/\/+$/, '')}/update-manifest.json`;
-    localStorage.setItem(CUSTOM_URL_KEY, normalized);
-    return normalized;
+    localStorage.setItem(CUSTOM_URL_KEY, url);
+    return url;
   } catch {
     return '';
   }
+}
+
+/** Clears the custom OTA URL, back to the default GitHub Releases server. */
+export function resetCustomOtaUrl() {
+  return setCustomOtaUrl('');
 }
 
 /**
@@ -210,6 +251,9 @@ export async function fetchRemoteUpdateManifest() {
     if (!sha256) {
       throw new Error('ملف update-manifest.json ينقصه بصمة التحقق sha256 المطلوبة.');
     }
+    if (!/^https:\/\//i.test(String(data.url))) {
+      throw new Error('رابط حزمة التحديث في ملف update-manifest.json يجب أن يكون HTTPS فقط.');
+    }
     return {
       version: String(data.version),
       url: String(data.url),
@@ -241,6 +285,9 @@ export async function fetchRemoteUpdateManifest() {
 
   if (!version) {
     throw new Error('لا يوجد إصدار تحديث منشور بعد على الخادم.');
+  }
+  if (!/^https:\/\//i.test(String(downloadUrl))) {
+    throw new Error('رابط حزمة التحديث يجب أن يكون HTTPS فقط.');
   }
   if (!sha256) {
     throw new Error('حزمة التحديث على GitHub Releases تنقصها بصمة التحقق SHA-256.');

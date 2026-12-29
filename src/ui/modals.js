@@ -51,6 +51,7 @@ import {
   escapeHtml,
   formatDateArabic,
   formatMoney,
+  safeImageUrl,
 } from '../core/utils.js';
 
 let activeModal = null;
@@ -156,10 +157,14 @@ export function openModal({
 }
 
 export function openImageLightbox(dataUrl, title = 'صورة الفاتورة') {
+  // Restored image URLs are untrusted: only data:image or https may render.
+  const safeUrl = safeImageUrl(dataUrl);
   openModal({
     title,
     stack: true,
-    bodyHtml: `<img src="${dataUrl}" alt="${escapeHtml(title)}" class="lightbox-img" />`,
+    bodyHtml: safeUrl
+      ? `<img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(title)}" class="lightbox-img" />`
+      : `<div class="alert-item warn">${icon('alertTriangle')}<div><div class="alert-title">تعذر عرض الصورة</div><div class="alert-desc">رابط الصورة غير صالح أو غير آمن.</div></div></div>`,
     footerHtml: `<button type="button" class="btn btn-secondary btn-block" data-modal-close>إغلاق</button>`,
   });
 }
@@ -246,7 +251,9 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
   const allImages = [
     ...(invoice.imageUrl ? [invoice.imageUrl] : []),
     ...(Array.isArray(invoice.extraImages) ? invoice.extraImages.filter(Boolean) : []),
-  ];
+  ]
+    .map((url) => safeImageUrl(url))
+    .filter(Boolean);
 
   const linesHtml = (invoice.items || [])
     .map((item, idx) => {
@@ -263,15 +270,15 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
               hasDiffPrice
                 ? isIncrease
                   ? `<div class="text-xs" style="color:var(--danger);">
-                      ارتفاع: السابق ${formatMoney(res.lastPrice, cur, { showSymbol: false })}${prevSup} ← الجديد ${formatMoney(item.unitPrice, cur, { showSymbol: false })} (+${res.priceChangePct}%)
+                      ارتفاع: السابق ${formatMoney(res.lastPrice, cur, { showSymbol: false })}${prevSup} ← الجديد ${formatMoney(item.unitPrice, cur, { showSymbol: false })} (+${escapeHtml(res.priceChangePct ?? '')}%)
                     </div>`
                   : `<div class="text-xs" style="color:var(--ok);">
-                      وفر ${formatMoney(Math.abs(res.unitPriceDiff), cur)} ${res.isOtherSupplier ? `مقارنة بـ ${escapeHtml(res.prevSupplier || 'مورد آخر')}` : `عن السابق${prevSup}`} (${res.priceChangePct}%)
+                      وفر ${formatMoney(Math.abs(res.unitPriceDiff), cur)} ${res.isOtherSupplier ? `مقارنة بـ ${escapeHtml(res.prevSupplier || 'مورد آخر')}` : `عن السابق${prevSup}`} (${escapeHtml(res.priceChangePct ?? '')}%)
                     </div>`
                 : ''
             }
           </td>
-          <td><span class="num">${item.qty}</span> ${escapeHtml(item.unit || '')}</td>
+          <td><span class="num">${escapeHtml(item.qty ?? '')}</span> ${escapeHtml(item.unit || '')}</td>
           <td>${formatMoney(item.unitPrice, cur, { showSymbol: false })}</td>
           <td>${formatMoney(res.expectedLine ?? item.qty * item.unitPrice, cur, { showSymbol: false })}</td>
           <td class="fw-bold" style="${res.hasError ? 'color:var(--danger);' : ''}">
@@ -321,7 +328,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
               .map(
                 (url, i) => `
               <button type="button" class="part-card" data-view-part="${i}" style="padding:0;">
-                <img src="${url}" alt="جزء ${i + 1} من الفاتورة" />
+                <img src="${escapeHtml(url)}" alt="جزء ${i + 1} من الفاتورة" />
                 <span class="part-label">${allImages.length > 1 ? `جزء ${i + 1}` : 'صورة الفاتورة'}</span>
               </button>`
               )
@@ -332,7 +339,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
 
       <div>
         <div class="section-head">
-          <h3 class="section-title">${icon('shield')} نتائج التدقيق (الدرجة: <span class="num">${a.score ?? 100}</span>/100)</h3>
+          <h3 class="section-title">${icon('shield')} نتائج التدقيق (الدرجة: <span class="num">${escapeHtml(a.score ?? 100)}</span>/100)</h3>
         </div>
         ${issuesHtml}
       </div>
@@ -369,7 +376,7 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
           <div class="card-subtle mt-2 stack-sm text-sm">
             <div class="row-between"><span>المجموع الفرعي الصحيح</span><strong>${formatMoney(a.computedSubtotal, cur)}</strong></div>
             ${invoice.discount > 0 ? `<div class="row-between"><span>الخصم العام</span><strong>- ${formatMoney(invoice.discount, cur)}</strong></div>` : ''}
-            ${invoice.taxRate > 0 ? `<div class="row-between"><span>الضريبة (${invoice.taxRate}%${invoice.taxInclusive ? ' شاملة' : ''})</span><strong>${formatMoney(a.computedTax, cur)}</strong></div>` : ''}
+            ${invoice.taxRate > 0 ? `<div class="row-between"><span>الضريبة (${escapeHtml(invoice.taxRate)}%${invoice.taxInclusive ? ' شاملة' : ''})</span><strong>${formatMoney(a.computedTax, cur)}</strong></div>` : ''}
             <div class="divider"></div>
             <div class="row-between fw-bold"><span>الإجمالي النهائي الصحيح</span><span style="color:var(--brand);">${formatMoney(a.computedTotal, cur)}</span></div>
           </div>
@@ -1062,8 +1069,8 @@ export function openThermalPreviewModal(
         if (stage) {
           stage.innerHTML = `
             <img
-              src="${dataUrl}"
-              alt="معاينة الفاتورة الحرارية ${paperLabel}"
+              src="${escapeHtml(safeImageUrl(dataUrl))}"
+              alt="معاينة الفاتورة الحرارية ${escapeHtml(paperLabel)}"
               style="display:block;width:100%;max-width:${m.is58 ? '250px' : '340px'};height:auto;background:#ffffff;border:1px solid #000000;"
             />
           `;
@@ -1494,7 +1501,7 @@ export function openQuickSearchModal({ invoices, onOpenInvoice }) {
                 </div>
                 ${
                   hasDelta
-                    ? `<div class="mt-1"><span class="badge ${deltaCls}">السابق ${formatMoney(row.prevPrice, row.currency)} (<span class="num" dir="ltr">${row.priceChangePct > 0 ? '+' : ''}${row.priceChangePct}%</span>)</span></div>`
+                    ? `<div class="mt-1"><span class="badge ${deltaCls}">السابق ${formatMoney(row.prevPrice, row.currency)} (<span class="num" dir="ltr">${row.priceChangePct > 0 ? '+' : ''}${escapeHtml(row.priceChangePct ?? '')}%</span>)</span></div>`
                     : ''
                 }
               </button>

@@ -3,7 +3,7 @@
 import { ensureSelectedDocFontsLoaded } from './fontLoader.js';
 import { tafqeetYemeni } from './tafqeet.js';
 import { getThermalMetrics, getThermalSettings } from './thermalSettings.js';
-import { escapeHtml, formatDateArabic, formatMoneyPlain } from './utils.js';
+import { escapeHtml, formatDateArabic, formatMoneyPlain, safeImageUrl } from './utils.js';
 
 const ARABIC_PRINT_FONT = "'Cairo','IBM Plex Sans Arabic',Tahoma,'Segoe UI',Arial,sans-serif";
 
@@ -111,8 +111,10 @@ function buildHeaderBlockHtml(m) {
   const addressText = String(prefs.address || '').trim();
   const phonesText = String(prefs.phones || '').trim();
 
-  const logoImgHtml = prefs.logoBase64
-    ? `<img src="${prefs.logoBase64}" alt="شعار المحل" class="th-logo" style="display:block;max-width:${logoMaxPx}px;max-height:${Math.round(logoMaxPx * 0.72)}px;width:auto;height:auto;object-fit:contain;filter:grayscale(1) contrast(2.2);background:#ffffff;margin:${model === 'logo-top' || model === 'logo-only' || model === 'logo-bottom' ? '0 auto' : '0'};" />`
+  // Logo may come from a restored backup: only data:image/https, escaped.
+  const safeLogoUrl = safeImageUrl(prefs.logoBase64);
+  const logoImgHtml = safeLogoUrl
+    ? `<img src="${escapeHtml(safeLogoUrl)}" alt="شعار المحل" class="th-logo" style="display:block;max-width:${logoMaxPx}px;max-height:${Math.round(logoMaxPx * 0.72)}px;width:auto;height:auto;object-fit:contain;filter:grayscale(1) contrast(2.2);background:#ffffff;margin:${model === 'logo-top' || model === 'logo-only' || model === 'logo-bottom' ? '0 auto' : '0'};" />`
     : '';
 
   const addressLine =
@@ -146,7 +148,7 @@ function buildHeaderBlockHtml(m) {
 
   if (model === 'data-only' || !logoImgHtml) {
     return `
-      <div class="th-header th-hdr-${model}" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
+      <div class="th-header th-hdr-${escapeHtml(model)}" style="text-align:center;padding:${is58 ? 4 : 6}px 4px ${padBottom};${dividerCss}">
         ${dataStackHtml}
       </div>
     `;
@@ -435,8 +437,8 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
               ? '[فرق!]'
               : hasPriceDiff
                 ? lr.unitPriceDiff > 0
-                  ? `[+${lr.priceChangePct}%]`
-                  : `[وفر ${Math.abs(lr.unitPriceDiff)}]`
+                  ? `[+${escapeHtml(lr.priceChangePct ?? '')}%]`
+                  : `[وفر ${escapeHtml(Math.abs(lr.unitPriceDiff))}]`
                 : '';
 
           const itemName = separateNumbersAndArabic(it.name || `بند ${idx + 1}`);
@@ -489,7 +491,7 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
 
   return `
     <div
-      class="thermal-receipt th-tpl-${prefs.templateStyle} th-cell-${prefs.cellShape} th-frame-${prefs.pageFrame} th-layout-${prefs.docLayout} th-hdr-model-${prefs.headerModel}"
+      class="thermal-receipt th-tpl-${escapeHtml(prefs.templateStyle)} th-cell-${escapeHtml(prefs.cellShape)} th-frame-${escapeHtml(prefs.pageFrame)} th-layout-${escapeHtml(prefs.docLayout)} th-hdr-model-${escapeHtml(prefs.headerModel)}"
       dir="rtl"
       lang="ar"
       style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;${pageFrameCss}"
@@ -526,7 +528,7 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
           ${prefs.showTotalQty ? kvRow('إجمالي الكمية:', escapeHtml(formatNumberCommas(totalQtyClean)), { extraStyle: `font-size:${sizes.totals}px;` }) : ''}
           ${kvRow('الإجمالي الفرعي:', `${escapeHtml(formatNumberCommas(a.computedSubtotal ?? invoice.statedTotal))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.totals}px;` })}
           ${kvRow('الخصم:', escapeHtml(discountText), { extraStyle: `font-size:${sizes.totals}px;` })}
-          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${invoice.taxRate}%):`, `${escapeHtml(formatNumberCommas(a.computedTax))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.totals}px;` }) : ''}
+          ${Number(invoice.taxRate) > 0 ? kvRow(`الضريبة (${escapeHtml(invoice.taxRate)}%):`, `${escapeHtml(formatNumberCommas(a.computedTax))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.totals}px;` }) : ''}
           ${solidRuleRow}
           ${kvRow('الإجمالي النهائي:', `${escapeHtml(formatNumberCommas(a.computedTotal ?? invoice.statedTotal))} ${escapeHtml(curLabel)}`, { extraStyle: `font-size:${sizes.grandTotal}px;` })}
           ${
@@ -544,7 +546,7 @@ export function buildThermalReceiptHtml(invoice, settings = {}, prefsOverride = 
         class="th-status-box"
         style="text-align:center;border:${borderHeader}px ${ruleStyle} #000000;border-radius:${boxRadius}px;padding:${is58 ? 6 : 8}px 6px ${is58 ? 10 : 13}px;margin:${is58 ? 6 : 8}px 0 4px;font-size:${sizes.status}px;line-height:${lineHeight};color:#000000;font-weight:${fontWeight};page-break-inside:avoid;break-inside:avoid;"
       >
-        حالة التدقيق: ${escapeHtml(st.short)} (${a.score ?? 100}/100)
+        حالة التدقيق: ${escapeHtml(st.short)} (${escapeHtml(a.score ?? 100)}/100)
       </div>
 
       ${buildItemsStatementHtml(items, m)}
@@ -660,7 +662,7 @@ export function buildSalesReceiptHtml(sale, settings = {}, prefsOverride = null)
 
   return `
     <div
-      class="thermal-receipt thermal-sales-receipt th-tpl-${prefs.templateStyle} th-cell-${prefs.cellShape} th-frame-${prefs.pageFrame} th-layout-${prefs.docLayout} th-hdr-model-${prefs.headerModel}"
+      class="thermal-receipt thermal-sales-receipt th-tpl-${escapeHtml(prefs.templateStyle)} th-cell-${escapeHtml(prefs.cellShape)} th-frame-${escapeHtml(prefs.pageFrame)} th-layout-${escapeHtml(prefs.docLayout)} th-hdr-model-${escapeHtml(prefs.headerModel)}"
       dir="rtl"
       lang="ar"
       style="width:${widthPx}px;max-width:${widthPx}px;margin:0;padding:${padOuter}px;background:#ffffff;color:#000000;font-family:${fontStack};font-size:${sizes.table}px;font-weight:${fontWeight};line-height:${lineHeight};letter-spacing:0;box-sizing:border-box;text-align:right;${pageFrameCss}"
@@ -1025,9 +1027,9 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
                 <div style="font-weight:700;color:#111915;letter-spacing:0;">${escapeHtml(it.name || `بند ${idx + 1}`)}</div>
                 ${
                   isIncrease
-                    ? `<div style="font-size:10.5px;color:#be123c;margin-top:2px;letter-spacing:0;">ارتفاع: السابق ${escapeHtml(formatMoneyPlain(lr.lastPrice, cur))}${prevSup} ← الجديد ${escapeHtml(formatMoneyPlain(it.unitPrice, cur))} (+${lr.priceChangePct}%)</div>`
+                    ? `<div style="font-size:10.5px;color:#be123c;margin-top:2px;letter-spacing:0;">ارتفاع: السابق ${escapeHtml(formatMoneyPlain(lr.lastPrice, cur))}${prevSup} ← الجديد ${escapeHtml(formatMoneyPlain(it.unitPrice, cur))} (+${escapeHtml(lr.priceChangePct ?? '')}%)</div>`
                     : isSaving
-                      ? `<div style="font-size:10.5px;color:#0b6e4f;margin-top:2px;letter-spacing:0;">وفر ${escapeHtml(formatMoneyPlain(Math.abs(lr.unitPriceDiff), cur))}${lr.isOtherSupplier ? ` مقارنة بـ ${escapeHtml(lr.prevSupplier || 'مورد آخر')}` : prevSup} (${lr.priceChangePct}%)</div>`
+                      ? `<div style="font-size:10.5px;color:#0b6e4f;margin-top:2px;letter-spacing:0;">وفر ${escapeHtml(formatMoneyPlain(Math.abs(lr.unitPriceDiff), cur))}${lr.isOtherSupplier ? ` مقارنة بـ ${escapeHtml(lr.prevSupplier || 'مورد آخر')}` : prevSup} (${escapeHtml(lr.priceChangePct ?? '')}%)</div>`
                       : ''
                 }
               </td>
@@ -1077,7 +1079,7 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
           <div style="font-size:12.5px;opacity:0.92;margin-top:3px;letter-spacing:0;">${escapeHtml(settings.storeName || 'تموينات التعاون')} • مدقق فواتير التعاون</div>
         </div>
         <div style="background:${st.bg};color:${st.color};border:1.5px solid ${st.border};border-radius:999px;padding:6px 14px;font-size:12.5px;font-weight:700;white-space:nowrap;letter-spacing:0;">
-          ${escapeHtml(st.short)} • ${a.score ?? 100}/100
+          ${escapeHtml(st.short)} • ${escapeHtml(a.score ?? 100)}/100
         </div>
       </div>
 
@@ -1150,7 +1152,7 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
           <div style="width:300px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:9px;padding:10px 14px;font-size:12px;letter-spacing:0;">
             <div style="display:flex;justify-content:space-between;padding:2px 0;"><span>المجموع الفرعي الصحيح:</span><strong>${escapeHtml(formatMoneyPlain(a.computedSubtotal ?? invoice.statedTotal, cur))}</strong></div>
             ${Number(invoice.discount) > 0 ? `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>الخصم العام:</span><strong>- ${escapeHtml(formatMoneyPlain(invoice.discount, cur))}</strong></div>` : ''}
-            ${Number(invoice.taxRate) > 0 ? `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>الضريبة (${invoice.taxRate}%${invoice.taxInclusive ? ' شاملة' : ''}):</span><strong>${escapeHtml(formatMoneyPlain(a.computedTax, cur))}</strong></div>` : ''}
+            ${Number(invoice.taxRate) > 0 ? `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>الضريبة (${escapeHtml(invoice.taxRate)}%${invoice.taxInclusive ? ' شاملة' : ''}):</span><strong>${escapeHtml(formatMoneyPlain(a.computedTax, cur))}</strong></div>` : ''}
             <div style="border-top:1.5px solid #94a3b8;margin:5px 0;"></div>
             <div style="display:flex;justify-content:space-between;padding:2px 0;font-size:13.5px;color:#0D3B94;"><strong>الإجمالي النهائي الصحيح:</strong><strong>${escapeHtml(formatMoneyPlain(a.computedTotal ?? invoice.statedTotal, cur))}</strong></div>
           </div>

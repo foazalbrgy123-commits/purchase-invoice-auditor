@@ -36,7 +36,7 @@ import {
   initPWAUpdater,
   subscribeUpdater,
 } from './core/updater.js';
-import { normalizeArabic, roundMoney, todayISO, toNumber, uid } from './core/utils.js';
+import { escapeHtml, normalizeArabic, roundMoney, todayISO, toNumber, uid } from './core/utils.js';
 import { Capacitor } from '@capacitor/core';
 import {
   INVOICE_DRAFT_KEY,
@@ -1089,7 +1089,7 @@ function render() {
           ${icon('alertOctagon')}
           <div>
             <div class="alert-title">تعذر تحميل الشاشة</div>
-            <div class="alert-desc">${err?.message || 'تحقق من الاتصال ثم أعد المحاولة.'}</div>
+            <div class="alert-desc">${escapeHtml(err?.message || 'تحقق من الاتصال ثم أعد المحاولة.')}</div>
           </div>
         </div>
       `;
@@ -1106,8 +1106,12 @@ function scheduleIdle(fn, delayMs = 450) {
 }
 
 async function bootstrap() {
-  // Confirm active OTA bundle booted cleanly immediately (prevents @capgo/capacitor-updater rollback)
-  notifyNativeAppReady();
+  // Confirm the active OTA bundle booted cleanly (prevents
+  // @capgo/capacitor-updater rollback) — but only after the DB is up and
+  // the first render happened, so a bundle that crashes during startup
+  // still rolls back. The 10s safety timeout guarantees the call fires
+  // even if startup hangs somewhere unexpected.
+  const notifyReadySafety = setTimeout(() => notifyNativeAppReady(), 10000);
 
   window.addEventListener('pia:archive-load-failed', (e) => {
     showToast(e.detail?.message || 'تعذر تحميل كامل أرشيف الفواتير', 'danger', 5200);
@@ -1243,6 +1247,10 @@ async function bootstrap() {
 
   // Render Quick Cashier IMMEDIATELY (before background stats / full archive / secondary fonts)
   render();
+
+  // DB initialized + first render done: the bundle is healthy.
+  clearTimeout(notifyReadySafety);
+  notifyNativeAppReady();
 
   // Defer non-critical background hydration so first paint stays sub-second
   scheduleIdle(async () => {
