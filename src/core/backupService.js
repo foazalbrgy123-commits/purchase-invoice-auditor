@@ -132,9 +132,9 @@ export function filterRestorableSettingsRows(rows) {
 
 function getAppVersion() {
   try {
-    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.4.0';
+    return typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : '2.5.0';
   } catch {
-    return '2.4.0';
+    return '2.5.0';
   }
 }
 
@@ -533,46 +533,113 @@ function readLocalStorageFiltered({ includeApiKey = false } = {}) {
   return out;
 }
 
-function buildCustomersAndDebts(sales = []) {
+// رصيد عميل بعد فاتورة بيع واحدة: الآجل يضيف مبلغ الفاتورة للرصيد السابق،
+// والنقدي يبقي الرصيد السابق كما هو (0 = سُدّد/لا رصيد).
+export function saleBalanceDue(sale) {
+  const isCredit = sale?.paymentType === 'credit' || sale?.paymentType === 'آجل';
+  const prevBal = Math.max(0, toNumber(sale?.previousBalance, 0));
+  const total = toNumber(sale?.total, 0);
+  return roundMoney(isCredit ? prevBal + total : prevBal, 2);
+}
+
+function saleTimestamp(sale) {
+  // زمن الإنشاء/تاريخ البيع يحدد «الأحدث»، لا زمن تعديل لاحق لفاتورة قديمة.
+  const created = Number(sale?.createdAt || 0);
+  if (Number.isFinite(created) && created > 0) return created;
+  const parsed = Date.parse(String(sale?.date || ''));
+  if (Number.isFinite(parsed)) return parsed;
+  const updated = Number(sale?.updatedAt || 0);
+  return Number.isFinite(updated) ? updated : 0;
+}
+
+/**
+ * ديون العملاء من آخر رصيد لكل عميل وعملة فقط — لا مجموع تاريخي تراكمي
+ * (السداد اللاحق يخفض الدين فعلاً). creditSalesTotal معلومة تاريخية فقط
+ * ولا تدخل في إجمالي الديون (المرحلة 4).
+ */
+export function buildCustomersAndDebts(sales = []) {
   const byCustomer = new Map();
   for (const s of Array.isArray(sales) ? sales : []) {
-    const t = toNumber(s?.total, 0);
+    const customerName = String(s?.customerName || 'عميل نقدي').trim() || 'عميل نقدي';
+    const currency = String(s?.currency || 'YER').trim() || 'YER';
+    const norm = normalizeArabic(customerName) || customerName;
+    const key = `${norm}__${currency}`;
     const isCredit = s?.paymentType === 'credit' || s?.paymentType === 'آجل';
     const prevBal = Math.max(0, toNumber(s?.previousBalance, 0));
-    if (!isCredit && prevBal <= 0) continue;
-
-    const customerName = String(s?.customerName || 'عميل نقدي').trim() || 'عميل نقدي';
-    const norm = normalizeArabic(customerName) || customerName;
-    const prev = byCustomer.get(norm) || {
-      key: norm,
+    const prev = byCustomer.get(key) || {
+      key,
       customerName,
+      currency,
       creditInvoicesCount: 0,
       creditSalesTotal: 0,
       latestPreviousBalance: 0,
       latestBalanceDue: 0,
       latestDate: '',
       latestInvoiceNumber: '',
-      latestTs: 0,
+      latestTs: -1,
+      hasDebtHistory: false,
     };
     if (isCredit) {
       prev.creditInvoicesCount += 1;
-      prev.creditSalesTotal = roundMoney(prev.creditSalesTotal + t, 2);
+      prev.creditSalesTotal = roundMoney(prev.creditSalesTotal + toNumber(s?.total, 0), 2);
     }
-    const ts = Number(s?.updatedAt || s?.createdAt || 0);
+    if (isCredit || prevBal > 0) prev.hasDebtHistory = true;
+    const ts = saleTimestamp(s);
     if (ts >= prev.latestTs) {
       prev.latestTs = ts;
       prev.latestDate = String(s?.date || prev.latestDate);
       prev.latestInvoiceNumber = String(s?.invoiceNumber || prev.latestInvoiceNumber);
-      if (prevBal > 0) {
-        prev.latestPreviousBalance = prevBal;
-        prev.latestBalanceDue = roundMoney(isCredit ? prevBal + t : prevBal, 2);
-      }
+      prev.latestPreviousBalance = prevBal;
+      prev.latestBalanceDue = saleBalanceDue(s);
     }
-    byCustomer.set(norm, prev);
+    byCustomer.set(key, prev);
   }
-  return Array.from(byCustomer.values()).sort(
-    (a, b) => Math.max(b.creditSalesTotal, b.latestBalanceDue) - Math.max(a.creditSalesTotal, a.latestBalanceDue)
-  );
+  return Array.from(byCustomer.values())
+    .filter((d) => d.hasDebtHistory)
+    .map(({ hasDebtHistory, ...rest }) => rest)
+    .sort((a, b) => b.latestBalanceDue - a.latestBalanceDue);
+}
+
+// الإجمالي المطبوع: null/فارغ/غير رقمي يبقى null (لا يتحول صفراً).
+export function statedPurchaseTotal(inv) {
+  const raw = inv?.statedTotal;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = toNumber(raw, NaN);
+  return Number.isFinite(value) ? roundMoney(value, 2) : null;
+}
+
+// الإجمالي المصحح/المتوقع من التدقيق، وإلا المطبوع، وإلا null.
+export function correctedPurchaseTotal(inv) {
+  const computed = toNumber(inv?.audit?.computedTotal, NaN);
+  if (Number.isFinite(computed)) return roundMoney(computed, 2);
+  return statedPurchaseTotal(inv);
+}
+
+// تجميع مجاميع لكل عملة على حدة — لا خلط عملات في رقم واحد.
+export function groupTotalsByCurrency(rows, getCurrency, getAmount) {
+  const byCurrency = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const amount = getAmount(row);
+    if (amount === null || amount === undefined || !Number.isFinite(Number(amount))) continue;
+    const currency = String(getCurrency(row) || 'YER').trim() || 'YER';
+    const prev = byCurrency.get(currency) || { currency, total: 0, count: 0 };
+    prev.total = roundMoney(prev.total + Number(amount), 2);
+    prev.count += 1;
+    byCurrency.set(currency, prev);
+  }
+  return Array.from(byCurrency.values()).sort((a, b) => a.currency.localeCompare(b.currency));
+}
+
+export function computeTotalsByCurrency({ invoices = [], sales = [], debts = [] } = {}) {
+  return {
+    purchases: groupTotalsByCurrency(invoices, (i) => i?.currency, (i) => correctedPurchaseTotal(i)),
+    sales: groupTotalsByCurrency(sales, (s) => s?.currency, (s) => toNumber(s?.total, NaN)),
+    debts: groupTotalsByCurrency(
+      debts,
+      (d) => d?.currency,
+      (d) => (toNumber(d?.latestBalanceDue, 0) > 0 ? toNumber(d.latestBalanceDue, 0) : null)
+    ),
+  };
 }
 
 function computeDatasetStats(data = {}) {
@@ -586,22 +653,12 @@ function computeDatasetStats(data = {}) {
     : buildCustomersAndDebts(sales);
 
   let purchaseItems = 0;
-  let totalPurchases = 0;
   for (const inv of invoices) {
-    const invItems = Array.isArray(inv?.items) ? inv.items : [];
-    purchaseItems += invItems.length;
-    totalPurchases = roundMoney(totalPurchases + toNumber(inv?.statedTotal ?? inv?.audit?.computedTotal, 0), 2);
+    purchaseItems += Array.isArray(inv?.items) ? inv.items.length : 0;
   }
 
-  let totalSales = 0;
-  for (const s of sales) {
-    totalSales = roundMoney(totalSales + toNumber(s?.total, 0), 2);
-  }
-
-  let totalDebts = 0;
-  for (const d of debts) {
-    totalDebts = roundMoney(totalDebts + Math.max(toNumber(d?.creditSalesTotal, 0), toNumber(d?.latestBalanceDue, 0)), 2);
-  }
+  const byCurrency = computeTotalsByCurrency({ invoices, sales, debts });
+  const sumGroups = (groups) => roundMoney(groups.reduce((acc, g) => acc + g.total, 0), 2);
 
   return {
     counts: {
@@ -611,12 +668,15 @@ function computeDatasetStats(data = {}) {
       itemPacks: itemPacks.length,
       salePrices: salePrices.length,
       sales: sales.length,
-      debts: debts.length,
+      debts: debts.filter((d) => toNumber(d?.latestBalanceDue, 0) > 0).length,
     },
     totals: {
-      totalPurchases,
-      totalSales,
-      totalDebts,
+      // أرقام إجمالية للتوافق مع واجهة مقارنة الاستعادة؛ التفصيل الصحيح
+      // لكل عملة في byCurrency وهو المعتمد في تقرير Excel.
+      totalPurchases: sumGroups(byCurrency.purchases),
+      totalSales: sumGroups(byCurrency.sales),
+      totalDebts: sumGroups(byCurrency.debts),
+      byCurrency,
     },
   };
 }
@@ -820,8 +880,12 @@ export async function saveFileToStorageOrDownload({
         uri,
         bytes: byteSize,
       };
-    } catch {
-      // Graceful fallback to browser download
+    } catch (err) {
+      // فشل الحفظ الأصلي (APK) يُعلَن كخطأ عربي ولا يُخفى بتنزيل متصفح
+      // قد لا يصل لأي مكان فيُوهِم المستخدم بنجاح الحفظ (المرحلة 4).
+      throw new Error(
+        `تعذّر حفظ الملف في المستندات على الجهاز${err?.message ? `: ${err.message}` : ''}. تحقق من مساحة التخزين والصلاحيات ثم حاول مرة أخرى.`
+      );
     }
   }
 
@@ -1031,43 +1095,69 @@ export async function buildExcelReportWorkbook() {
   const wb = XLSX.utils.book_new();
   wb.Workbook = { Views: [{ RTL: true }] };
 
-  // Sheet 1: ملخص_المحل
+  const debts = Array.isArray(data.customersAndDebts)
+    ? data.customersAndDebts
+    : buildCustomersAndDebts(sales);
+  const byCurrency =
+    meta.totals?.byCurrency || computeTotalsByCurrency({ invoices, sales, debts });
+  const currencyTotalRows = (label, groups) =>
+    groups.length
+      ? groups.map((g) => [`${label} (${g.currency})`, g.total, g.currency])
+      : [[label, 0, 'YER']];
+
+  // Sheet 1: ملخص_المحل — المجاميع لكل عملة على حدة مع عمود عملة
   const summaryRows = [
-    ['البيان', 'القيمة'],
-    ['اسم المحل', BACKUP_APP_NAME],
-    ['تاريخ التقرير', datePart],
-    ['إصدار التطبيق', meta.appVersion],
-    ['عدد فواتير المشتريات', meta.counts.purchaseInvoices],
-    ['عدد بنود المشتريات', meta.counts.purchaseItems],
-    ['عدد الأصناف المضافة يدوياً', meta.counts.customItems],
-    ['عدد تعبئات الأصناف (packSize)', meta.counts.itemPacks],
-    ['عدد فواتير المبيعات', meta.counts.sales],
-    ['عدد حسابات الديون والآجل', meta.counts.debts],
-    ['إجمالي المشتريات', meta.totals.totalPurchases],
-    ['إجمالي المبيعات', meta.totals.totalSales],
-    ['إجمالي الديون والآجل', meta.totals.totalDebts],
+    ['البيان', 'القيمة', 'العملة'],
+    ['اسم المحل', BACKUP_APP_NAME, ''],
+    ['تاريخ التقرير', datePart, ''],
+    ['إصدار التطبيق', meta.appVersion, ''],
+    ['عدد فواتير المشتريات', meta.counts.purchaseInvoices, ''],
+    ['عدد بنود المشتريات', meta.counts.purchaseItems, ''],
+    ['عدد الأصناف المضافة يدوياً', meta.counts.customItems, ''],
+    ['عدد تعبئات الأصناف (packSize)', meta.counts.itemPacks, ''],
+    ['عدد فواتير المبيعات', meta.counts.sales, ''],
+    ['عدد حسابات الديون والآجل (رصيد قائم)', meta.counts.debts, ''],
+    ...currencyTotalRows('إجمالي المشتريات (المصحح)', byCurrency.purchases),
+    ...currencyTotalRows('إجمالي المبيعات', byCurrency.sales),
+    ...currencyTotalRows('إجمالي الديون والآجل (آخر رصيد)', byCurrency.debts),
   ];
-  const wsSummary = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(summaryRows)), [32, 22]);
+  const wsSummary = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(summaryRows)), [36, 22, 12]);
   XLSX.utils.book_append_sheet(wb, wsSummary, 'ملخص_المحل');
 
-  // Sheet 2: فواتير_المشتريات
+  // Sheet 2: فواتير_المشتريات — عملة + مطبوع (فارغ إن null) + مصحح/متوقع
   const purchaseInvRows = [
-    ['رقم الفاتورة', 'المورد', 'التاريخ', 'عدد البنود', 'الإجمالي'],
-    ...invoices.map((inv) => [
-      String(inv?.invoiceNumber || 'بدون رقم'),
-      String(inv?.supplierName || 'مورد غير محدد'),
-      String(inv?.date || ''),
-      Array.isArray(inv?.items) ? inv.items.length : 0,
-      roundMoney(toNumber(inv?.statedTotal ?? inv?.audit?.computedTotal, 0), 2),
+    ['رقم الفاتورة', 'المورد', 'التاريخ', 'عدد البنود', 'العملة', 'الإجمالي المطبوع', 'الإجمالي المصحح'],
+    ...invoices.map((inv) => {
+      const stated = statedPurchaseTotal(inv);
+      const corrected = correctedPurchaseTotal(inv);
+      return [
+        String(inv?.invoiceNumber || 'بدون رقم'),
+        String(inv?.supplierName || 'مورد غير محدد'),
+        String(inv?.date || ''),
+        Array.isArray(inv?.items) ? inv.items.length : 0,
+        String(inv?.currency || 'YER'),
+        stated === null ? '' : stated,
+        corrected === null ? '' : corrected,
+      ];
+    }),
+    ...byCurrency.purchases.map((g) => [
+      'إجمالي المشتريات المصحح',
+      '',
+      '',
+      g.count,
+      g.currency,
+      '',
+      g.total,
     ]),
   ];
-  const wsPurchaseInv = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(purchaseInvRows)), [18, 28, 15, 14, 18]);
+  const wsPurchaseInv = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(purchaseInvRows)), [18, 28, 15, 12, 10, 18, 18]);
   XLSX.utils.book_append_sheet(wb, wsPurchaseInv, 'فواتير_المشتريات');
 
-  // Sheet 3: بنود_المشتريات
-  const purchaseItemRows = [['رقم الفاتورة', 'الصنف', 'الكمية', 'الوحدة', 'السعر', 'الإجمالي']];
+  // Sheet 3: بنود_المشتريات — مع عملة الفاتورة
+  const purchaseItemRows = [['رقم الفاتورة', 'الصنف', 'الكمية', 'الوحدة', 'السعر', 'الإجمالي', 'العملة']];
   for (const inv of invoices) {
     const invNo = String(inv?.invoiceNumber || 'بدون رقم');
+    const currency = String(inv?.currency || 'YER');
     for (const it of Array.isArray(inv?.items) ? inv.items : []) {
       const qty = toNumber(it?.qty, 0);
       const price = toNumber(it?.unitPrice, 0);
@@ -1084,22 +1174,25 @@ export async function buildExcelReportWorkbook() {
         String(it?.unit || 'حبة'),
         roundMoney(price, 2),
         lineTotal,
+        currency,
       ]);
     }
   }
-  const wsPurchaseItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(purchaseItemRows)), [16, 32, 12, 14, 15, 16]);
+  const wsPurchaseItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(purchaseItemRows)), [16, 32, 12, 14, 15, 16, 10]);
   XLSX.utils.book_append_sheet(wb, wsPurchaseItems, 'بنود_المشتريات');
 
-  // Sheet 4: الأصناف_والأسعار
+  // Sheet 4: الأصناف_والأسعار — مفتاح يشمل العملة حتى لا تختلط الأسعار
   const mergedItems = new Map();
   const upsertItem = (name, unit, patch = {}) => {
     const cleanName = String(name || '').trim();
     if (!cleanName) return;
     const cleanUnit = String(unit || 'حبة').trim() || 'حبة';
-    const key = `${normalizeArabic(cleanName)}__${normalizeUnit(cleanUnit)}`;
+    const currency = String(patch.currency || 'YER').trim() || 'YER';
+    const key = `${normalizeArabic(cleanName)}__${normalizeUnit(cleanUnit)}__${currency}`;
     const prev = mergedItems.get(key) || {
       name: cleanName,
       unit: cleanUnit,
+      currency,
       packText: '',
       lastBuy: '',
       salePrice: '',
@@ -1113,41 +1206,54 @@ export async function buildExcelReportWorkbook() {
     mergedItems.set(key, prev);
   };
 
-  for (const cat of catalog) upsertItem(cat.name, cat.unit, { lastBuy: cat.unitPrice });
-  for (const sp of salePrices) upsertItem(sp.name, sp.unit, { salePrice: sp.price });
-  for (const ci of customItems) upsertItem(ci.name, ci.defaultUnit || 'حبة');
+  for (const cat of catalog) upsertItem(cat.name, cat.unit, { lastBuy: cat.unitPrice, currency: cat.currency });
+  for (const sp of salePrices) upsertItem(sp.name, sp.unit, { salePrice: sp.price, currency: sp.currency });
+  for (const ci of customItems) upsertItem(ci.name, ci.defaultUnit || 'حبة', { currency: ci.currency });
 
   const itemPriceRows = [
-    ['الصنف', 'الوحدة', 'التعبئة', 'آخر سعر شراء', 'سعر البيع'],
+    ['الصنف', 'الوحدة', 'التعبئة', 'آخر سعر شراء', 'سعر البيع', 'العملة'],
     ...Array.from(mergedItems.values()).map((row) => [
       row.name,
       row.unit,
       row.packText || '—',
-      row.lastBuy === '' ? 0 : row.lastBuy,
-      row.salePrice === '' ? 0 : row.salePrice,
+      row.lastBuy === '' ? '' : row.lastBuy,
+      row.salePrice === '' ? '' : row.salePrice,
+      row.currency,
     ]),
   ];
-  const wsItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(itemPriceRows)), [32, 14, 16, 16, 16]);
+  const wsItems = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(itemPriceRows)), [32, 14, 16, 16, 16, 10]);
   XLSX.utils.book_append_sheet(wb, wsItems, 'الأصناف_والأسعار');
 
-  // Sheet 5: المبيعات_والديون
+  // Sheet 5: المبيعات_والديون — عملة لكل صف، ثم ملخص ديون بآخر رصيد لكل عميل
   const salesRows = [
-    ['العميل', 'النوع', 'التاريخ', 'المبلغ', 'المتبقي'],
+    ['العميل', 'النوع', 'التاريخ', 'المبلغ', 'المتبقي بعد الفاتورة', 'العملة'],
     ...sales.map((s) => {
       const isCredit = s?.paymentType === 'credit' || s?.paymentType === 'آجل';
-      const amt = roundMoney(toNumber(s?.total, 0), 2);
-      const prevBal = Math.max(0, toNumber(s?.previousBalance, 0));
-      const remaining = isCredit ? roundMoney(amt + prevBal, 2) : roundMoney(prevBal, 2);
       return [
         String(s?.customerName || 'عميل نقدي'),
         isCredit ? 'آجل' : 'نقدي',
         String(s?.date || ''),
-        amt,
-        remaining,
+        roundMoney(toNumber(s?.total, 0), 2),
+        saleBalanceDue(s),
+        String(s?.currency || 'YER'),
       ];
     }),
+    [],
+    ['ملخص الديون — آخر رصيد لكل عميل وعملة'],
+    ['العميل', 'العملة', 'آخر رصيد مستحق', 'آخر تاريخ', 'آخر فاتورة', 'فواتير آجلة'],
+    ...debts
+      .filter((d) => toNumber(d?.latestBalanceDue, 0) > 0)
+      .map((d) => [
+        String(d.customerName || 'عميل نقدي'),
+        String(d.currency || 'YER'),
+        roundMoney(toNumber(d.latestBalanceDue, 0), 2),
+        String(d.latestDate || ''),
+        String(d.latestInvoiceNumber || ''),
+        d.creditInvoicesCount || 0,
+      ]),
+    ...byCurrency.debts.map((g) => ['إجمالي الديون', g.currency, g.total, '', '', g.count]),
   ];
-  const wsSales = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(salesRows)), [28, 12, 15, 16, 16]);
+  const wsSales = setSheetRtlAndCols(XLSX.utils.aoa_to_sheet(escapeSheetRows(salesRows)), [28, 12, 15, 16, 20, 10]);
   XLSX.utils.book_append_sheet(wb, wsSales, 'المبيعات_والديون');
 
   const arrayOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
@@ -1171,8 +1277,9 @@ export async function exportExcelReportFile() {
 }
 
 // ============================================================================
-// Google Drive Backup Saving (JSON or Excel via the native share sheet —
-// the user picks "Save to Drive" there; no Drive API/OAuth in the app)
+// Google Drive Backup Saving via the native share sheet (JSON or Excel —
+// the user picks "Save to Drive" there). Automatic OAuth upload lives in
+// googleDrive.js; this path is the manual share-sheet fallback.
 // ============================================================================
 export function buildDriveBackupSummary({ meta, filename }) {
   const { datePart } = formatLocalStamp();

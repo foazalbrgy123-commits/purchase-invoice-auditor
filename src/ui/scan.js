@@ -98,6 +98,9 @@ export function createEmptyDraft(settings) {
   };
 }
 
+// النص الملصوق في وضع النص يبقى على مستوى الوحدة عبر تبديل التبويبات (المرحلة 4).
+let persistedRawText = '';
+
 export function renderScanView({
   draft,
   mode = 'image',
@@ -125,7 +128,7 @@ export function renderScanView({
   let aiProgressText = '';
   let aiError = '';
   let aiNotice = '';
-  let rawText = '';
+  let rawText = persistedRawText; // يبقى النص الملصوق بعد تبديل التبويبات
   let enhanceContrast = false;
   let itemSearchState = { open: false, query: '' };
 
@@ -1529,9 +1532,11 @@ export function renderScanView({
     const textEl = root.querySelector('#raw-invoice-text');
     textEl?.addEventListener('input', (e) => {
       rawText = e.target.value;
+      persistedRawText = rawText;
     });
     root.querySelector('#btn-fill-sample')?.addEventListener('click', () => {
       rawText = SAMPLE_TEXT;
+      persistedRawText = rawText;
       if (textEl) textEl.value = SAMPLE_TEXT;
     });
     root.querySelector('#btn-run-text')?.addEventListener('click', () => {
@@ -1541,6 +1546,7 @@ export function renderScanView({
         return;
       }
       rawText = txt;
+      persistedRawText = rawText;
       runAiExtraction(root, (signal) => extractInvoice({ rawText: txt, settings, signal }), {
         progressText: 'جاري تحليل النص واستخراج البنود...',
       });

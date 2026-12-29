@@ -27,6 +27,8 @@ import {
   saveDefaultClassicPrinter,
 } from '../core/nativeBluetoothPrinter.js';
 import {
+  cancelActivePrintJob,
+  cancelAllPrintJobs,
   cancelPendingPrintJobs,
   enqueuePrintJob,
   getPrintQueueState,
@@ -80,7 +82,16 @@ export function showToast(message, type = 'default', duration = 3000) {
 
 // مكدس نوافذ: الافتراضي استبدال النافذة الحالية (سلوك قديم)، وخيار stack:true
 // يدفع نافذة فوق الحالية فيعود الإغلاق إليها (نزاع/PDF/صورة من تفاصيل فاتورة).
-const modalStack = []; // [{ backdrop, onClose, confirmClose }]
+const modalStack = []; // [{ backdrop, onClose, confirmClose, opener }]
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusFirstInModal(backdrop) {
+  const sheet = backdrop?.querySelector('.modal-sheet');
+  const target = sheet?.querySelector(FOCUSABLE_SELECTOR) || sheet;
+  target?.focus?.({ preventScroll: true });
+}
 
 export function isModalOpen() {
   return modalStack.length > 0;
@@ -93,6 +104,12 @@ export function closeModal() {
   activeModal = modalStack.length ? modalStack[modalStack.length - 1].backdrop : null;
   if (!modalStack.length) document.body.style.overflow = '';
   if (typeof top.onClose === 'function') top.onClose();
+  // إعادة التركيز لعنصر الفتح، أو للنافذة التي تحتها في المكدس (المرحلة 4).
+  if (modalStack.length) {
+    focusFirstInModal(activeModal);
+  } else if (top.opener?.isConnected && typeof top.opener.focus === 'function') {
+    top.opener.focus({ preventScroll: true });
+  }
   return true;
 }
 
@@ -127,7 +144,7 @@ export function openModal({
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `
-    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" tabindex="-1">
       <div class="modal-handle"></div>
       <div class="modal-head">
         <h2>${escapeHtml(title)}</h2>
@@ -148,11 +165,45 @@ export function openModal({
     }
   });
 
+  // حبس التركيز داخل النافذة العلوية + Escape يغلقها فقط (المرحلة 4).
+  backdrop.addEventListener('keydown', (e) => {
+    if (modalStack[modalStack.length - 1]?.backdrop !== backdrop) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      requestCloseTopModal();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const focusables = Array.from(backdrop.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+      (el) => el.getClientRects().length > 0 || el === document.activeElement
+    );
+    if (!focusables.length) {
+      e.preventDefault();
+      focusFirstInModal(backdrop);
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !backdrop.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !backdrop.contains(document.activeElement))) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
+  const opener =
+    document.activeElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
   document.body.appendChild(backdrop);
   document.body.style.overflow = 'hidden';
-  modalStack.push({ backdrop, onClose, confirmClose });
+  modalStack.push({ backdrop, onClose, confirmClose, opener });
   activeModal = backdrop;
   if (typeof onMount === 'function') onMount(backdrop);
+  if (!backdrop.contains(document.activeElement)) focusFirstInModal(backdrop);
   return backdrop;
 }
 
@@ -667,6 +718,7 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
     footerHtml: `
       <div style="display:flex;gap:6px;width:100%;">
         <button type="button" class="btn btn-secondary flex-1" id="btn-spp-change-printer">تغيير الطابعة</button>
+        <button type="button" class="btn btn-danger flex-1" id="btn-spp-cancel-print">إلغاء الطباعة</button>
         <button type="button" class="btn btn-secondary flex-1" data-modal-close>إخفاء (يستمر بالخلفية)</button>
       </div>
     `,
@@ -677,6 +729,10 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
       metaEl = root.querySelector('#ble-meta-text');
       footerEl = root.querySelector('.modal-footer');
 
+      root.querySelector('#btn-spp-cancel-print')?.addEventListener('click', () => {
+        cancelAllPrintJobs();
+        showToast('جاري إلغاء الطباعة...', 'warn');
+      });
       root.querySelector('#btn-spp-change-printer')?.addEventListener('click', () => {
         openClassicPrinterPickerModal({
           onSelect(picked) {
@@ -691,7 +747,7 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
   });
 
   const { promise } = enqueuePrintJob(
-    async ({ setProgress }) => {
+    async ({ setProgress, signal }) => {
       setProgress(5, 'جاري طباعة الفاتورة...');
 
       const canvas = await renderThermalReceiptCanvas(invoice, settings, {
@@ -714,6 +770,7 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
         bytes: raster.bytes,
         address: targetPrinter.address,
         name: printerName,
+        signal,
         onProgress({ sent, percent }) {
           setProgress(percent, 'جاري طباعة الفاتورة...');
           if (!modalClosed) {
@@ -884,7 +941,10 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
       </div>
     `,
     footerHtml: `
-      <button type="button" class="btn btn-secondary btn-block" id="btn-ble-disconnect">فصل الطابعة</button>
+      <div style="display:flex;gap:6px;width:100%;">
+        <button type="button" class="btn btn-danger flex-1" id="btn-ble-cancel-print">إلغاء الطباعة</button>
+        <button type="button" class="btn btn-secondary flex-1" id="btn-ble-disconnect">فصل الطابعة</button>
+      </div>
     `,
     onMount(root) {
       stateEl = root.querySelector('#ble-print-state');
@@ -893,8 +953,12 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
       metaEl = root.querySelector('#ble-meta-text');
       footerEl = root.querySelector('.modal-footer');
 
+      root.querySelector('#btn-ble-cancel-print')?.addEventListener('click', () => {
+        cancelAllPrintJobs();
+        showToast('جاري إلغاء الطباعة...', 'warn');
+      });
       root.querySelector('#btn-ble-disconnect')?.addEventListener('click', () => {
-        cancelPendingPrintJobs();
+        cancelAllPrintJobs();
         disconnectBluetoothPrinter();
         showToast('تم فصل الطابعة الحرارية وإلغاء الطلبات المعلّقة', 'default');
         closeModal();
@@ -910,7 +974,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
   }
 
   const { promise } = enqueuePrintJob(
-    async ({ setProgress }) => {
+    async ({ setProgress, signal }) => {
       setProgress(2, 'جاري الطباعة... لا تغلق الشاشة');
 
       // Re-verify persistent GATT connection right before sending (auto-reconnects only if dropped)
@@ -945,6 +1009,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
         chunkSize: chunkStart,
         delayMs: BLE_CHUNK_DELAY_MS,
         initDelayMs: 100,
+        signal,
         onProgress({ sent, percent, chunkSize: curChunk }) {
           setProgress(percent, 'جاري الطباعة... لا تغلق الشاشة');
           if (!modalClosed) {
@@ -1008,7 +1073,10 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
       });
     }
   } catch (err) {
-    if (!modalClosed) {
+    if (String(err?.message || '').includes('أُلغيت الطباعة')) {
+      showToast('أُلغيت الطباعة', 'warn');
+      if (!modalClosed) closeModal();
+    } else if (!modalClosed) {
       showBleErrorModal(err, invoice, settings, options);
     } else {
       showToast(err?.message || 'تعذرت الطباعة عبر البلوتوث', 'danger', 3800);

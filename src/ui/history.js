@@ -5,12 +5,28 @@ import { escapeHtml, exportInvoicesCSV, normalizeArabic } from '../core/utils.js
 import { renderInvoiceRow } from './home.js';
 import { showToast } from './modals.js';
 
-export function renderHistoryView({ invoices: initialInvoices, initialFilter = 'all', onOpenInvoice }) {
+// حالة السجل محفوظة على مستوى الوحدة لتبقى البحث/الفرز/الفلتر/حد العرض
+// بعد تبديل التبويبات والعودة (المرحلة 4). initialFilter يُمرَّر فقط عند
+// تنقّل صريح بفلتر (مثلاً من التنبيهات) فيتجاوز الحالة المحفوظة مرة واحدة.
+const historyViewState = { query: '', filter: 'all', sortBy: 'date_desc', visibleLimit: ARCHIVE_PAGE_SIZE };
+
+export function getHistoryViewState() {
+  return { ...historyViewState };
+}
+
+export function renderHistoryView({ invoices: initialInvoices, initialFilter = null, onOpenInvoice }) {
   let invoices = Array.isArray(initialInvoices) ? initialInvoices : getInvoicesSync();
-  let query = '';
-  let filter = initialFilter;
-  let sortBy = 'date_desc';
-  let visibleLimit = ARCHIVE_PAGE_SIZE;
+  if (initialFilter) {
+    historyViewState.filter = initialFilter;
+    historyViewState.visibleLimit = ARCHIVE_PAGE_SIZE;
+  }
+  let { query, filter, sortBy, visibleLimit } = historyViewState;
+  const persistState = () => {
+    historyViewState.query = query;
+    historyViewState.filter = filter;
+    historyViewState.sortBy = sortBy;
+    historyViewState.visibleLimit = visibleLimit;
+  };
   let loadingMore = false;
 
   function syncLatestInvoices() {
@@ -97,6 +113,7 @@ export function renderHistoryView({ invoices: initialInvoices, initialFilter = '
     });
     listEl.querySelector('#btn-history-load-more')?.addEventListener('click', async () => {
       visibleLimit += ARCHIVE_PAGE_SIZE;
+      persistState();
       if (getArchiveState().hasMore) {
         loadingMore = true;
         renderListOnly(root);
@@ -140,18 +157,18 @@ export function renderHistoryView({ invoices: initialInvoices, initialFilter = '
           <input type="search" id="history-search" class="input" placeholder="ابحث بالمورد، رقم الفاتورة، أو اسم الصنف..." value="${escapeHtml(query)}" />
         </div>
         <select id="history-sort" class="select" style="width:auto;min-width:128px;background:var(--surface);" aria-label="ترتيب">
-          <option value="date_desc">الأحدث أولاً</option>
-          <option value="date_asc">الأقدم أولاً</option>
-          <option value="diff_desc">الأعلى فرقاً</option>
-          <option value="amount_desc">الأعلى قيمة</option>
+          <option value="date_desc" ${sortBy === 'date_desc' ? 'selected' : ''}>الأحدث أولاً</option>
+          <option value="date_asc" ${sortBy === 'date_asc' ? 'selected' : ''}>الأقدم أولاً</option>
+          <option value="diff_desc" ${sortBy === 'diff_desc' ? 'selected' : ''}>الأعلى فرقاً</option>
+          <option value="amount_desc" ${sortBy === 'amount_desc' ? 'selected' : ''}>الأعلى قيمة</option>
         </select>
       </div>
 
       <div class="chip-row" role="tablist" aria-label="تصفية الحالة">
-        <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-filter="all">الكل (<span class="num">${cAll}</span>)</button>
-        <button type="button" class="chip ${filter === 'discrepancy' ? 'active' : ''}" data-filter="discrepancy">فروقات (<span class="num">${cDisc}</span>)</button>
-        <button type="button" class="chip ${filter === 'warning' ? 'active' : ''}" data-filter="warning">تحتاج مراجعة (<span class="num">${cWarn}</span>)</button>
-        <button type="button" class="chip ${filter === 'verified' ? 'active' : ''}" data-filter="verified">مطابقة (<span class="num">${cOk}</span>)</button>
+        <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-filter="all" aria-pressed="${filter === 'all'}">الكل (<span class="num">${cAll}</span>)</button>
+        <button type="button" class="chip ${filter === 'discrepancy' ? 'active' : ''}" data-filter="discrepancy" aria-pressed="${filter === 'discrepancy'}">فروقات (<span class="num">${cDisc}</span>)</button>
+        <button type="button" class="chip ${filter === 'warning' ? 'active' : ''}" data-filter="warning" aria-pressed="${filter === 'warning'}">تحتاج مراجعة (<span class="num">${cWarn}</span>)</button>
+        <button type="button" class="chip ${filter === 'verified' ? 'active' : ''}" data-filter="verified" aria-pressed="${filter === 'verified'}">مطابقة (<span class="num">${cOk}</span>)</button>
       </div>
 
       ${getArchiveState().partial ? `<div class="alert-item warn">${icon('alertTriangle')}<div style="flex:1;"><div class="alert-title">تم تحميل جزء من الأرشيف فقط</div><div class="alert-desc">تعذر تحميل كامل الفواتير. المعروض حالياً جزء منها.</div></div><button type="button" class="btn btn-secondary btn-sm" id="btn-retry-archive">إعادة المحاولة</button></div>` : ''}
@@ -180,11 +197,13 @@ export function renderHistoryView({ invoices: initialInvoices, initialFilter = '
       root.querySelector('#history-search')?.addEventListener('input', (e) => {
         query = e.target.value;
         visibleLimit = ARCHIVE_PAGE_SIZE;
+        persistState();
         renderListOnly(root);
         if (query.trim()) ensureFullLoadedForSearch(root);
       });
       root.querySelector('#history-sort')?.addEventListener('change', (e) => {
         sortBy = e.target.value;
+        persistState();
         renderListOnly(root);
         if (sortBy !== 'date_desc') ensureFullLoadedForSearch(root);
       });
@@ -192,7 +211,11 @@ export function renderHistoryView({ invoices: initialInvoices, initialFilter = '
         chip.addEventListener('click', () => {
           filter = chip.dataset.filter;
           visibleLimit = ARCHIVE_PAGE_SIZE;
-          root.querySelectorAll('[data-filter]').forEach((c) => c.classList.toggle('active', c === chip));
+          persistState();
+          root.querySelectorAll('[data-filter]').forEach((c) => {
+            c.classList.toggle('active', c === chip);
+            c.setAttribute('aria-pressed', String(c === chip));
+          });
           renderListOnly(root);
           if (filter !== 'all') ensureFullLoadedForSearch(root);
         });

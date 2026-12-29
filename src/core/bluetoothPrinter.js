@@ -1,6 +1,6 @@
 // Direct Web Bluetooth (BLE) ESC/POS Raster Printer Engine — Buffer-Safe Mode
 // Persistent GATT connection + single continuous GS v 0 image (no ESC J / no band splitting)
-// + writeValueWithResponse/writeValue + 100-byte chunks + 20ms delay + ESC @ 100ms init settle.
+// + write/writeWithoutResponse حسب خصائص الخاصية + مهل اتصال/اكتشاف/كتابة + لا إعادة إرسال لحزمة غير مؤكدة.
 export const BLE_PRINTER_SERVICES = [
   '000018f0-0000-1000-8000-00805f9b34fb', // Standard BLE POS/Thermal Printer Service
   '49535343-fe7d-4ae5-8fa9-9fafd205e455', // ISSC Transparent UART (RONGTA / portable printers)
@@ -21,6 +21,9 @@ const PREFERRED_WRITE_CHARS = [
 export const BLE_CHUNK_SIZE = 100; // max 100 bytes per packet
 export const BLE_CHUNK_DELAY_MS = 20; // fixed 20ms delay between every chunk
 export const BLE_INIT_DELAY_MS = 100; // 100ms settle after ESC @ init before image data
+export const BLE_CONNECT_TIMEOUT_MS = 15000;
+export const BLE_DISCOVER_TIMEOUT_MS = 8000;
+export const BLE_WRITE_TIMEOUT_MS = 10000;
 
 const META_KEY = 'pia_ble_printer_meta';
 
@@ -37,8 +40,56 @@ export class BlePrinterError extends Error {
   }
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms, signal = null) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new BlePrinterError('cancelled', 'أُلغيت الطباعة.'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new BlePrinterError('cancelled', 'أُلغيت الطباعة.'));
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+function withTimeout(promise, ms, makeError) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(makeError()), ms);
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw new BlePrinterError('cancelled', 'أُلغيت الطباعة.');
+}
+
+/**
+ * اختيار طريقة الكتابة حسب خصائص الخاصية فعلياً (المرحلة 4):
+ * write → مؤكّدة، وإلا writeWithoutResponse إن كانت هي المتاحة.
+ */
+export function chooseBleWriteMethod(characteristic) {
+  const props = characteristic?.properties || {};
+  if (props.write) {
+    if (typeof characteristic.writeValueWithResponse === 'function') return 'writeValueWithResponse';
+    if (typeof characteristic.writeValue === 'function') return 'writeValue';
+  }
+  if (props.writeWithoutResponse && typeof characteristic.writeValueWithoutResponse === 'function') {
+    return 'writeValueWithoutResponse';
+  }
+  // خصائص غير معلنة (بعض المتصفحات): فضّل المؤكّدة إن وُجدت.
+  if (!props.write && !props.writeWithoutResponse) {
+    if (typeof characteristic?.writeValueWithResponse === 'function') return 'writeValueWithResponse';
+    if (typeof characteristic?.writeValue === 'function') return 'writeValue';
+    if (typeof characteristic?.writeValueWithoutResponse === 'function') return 'writeValueWithoutResponse';
+  }
+  return null;
 }
 
 function savePrinterMeta(device) {
@@ -74,6 +125,7 @@ export function getConnectedPrinterInfo() {
     hasCachedDevice: Boolean(cachedDevice),
     name,
     chunkSize: BLE_CHUNK_SIZE,
+    writeMethod: cachedCharacteristic ? chooseBleWriteMethod(cachedCharacteristic) : null,
   };
 }
 
@@ -82,14 +134,17 @@ export function isWebBluetoothSupported() {
 }
 
 /**
- * Strongly prefers characteristics supporting acknowledged write (`properties.write`)
- * so `writeValueWithResponse` / `writeValue` can guarantee every 100-byte packet arrives.
+ * Prefers acknowledged-write characteristics (`properties.write`) when present,
+ * but writeWithoutResponse-only printers are fully supported: the write method
+ * is chosen from the characteristic properties at send time.
  */
 async function resolveWritableCharacteristic(server) {
   const services = [];
   for (const uuid of BLE_PRINTER_SERVICES) {
     try {
-      const svc = await server.getPrimaryService(uuid);
+      const svc = await withTimeout(server.getPrimaryService(uuid), BLE_DISCOVER_TIMEOUT_MS, () =>
+        new BlePrinterError('discover_timeout', 'انتهت مهلة اكتشاف خدمات الطابعة — قرّب الطابعة وحاول مرة أخرى.')
+      );
       if (svc) services.push(svc);
     } catch {
       // service not present on this device
@@ -99,7 +154,9 @@ async function resolveWritableCharacteristic(server) {
   // Fallback: enumerate all accessible primary services if none of the known UUIDs matched directly
   if (services.length === 0 && typeof server.getPrimaryServices === 'function') {
     try {
-      const all = await server.getPrimaryServices();
+      const all = await withTimeout(server.getPrimaryServices(), BLE_DISCOVER_TIMEOUT_MS, () =>
+        new BlePrinterError('discover_timeout', 'انتهت مهلة اكتشاف خدمات الطابعة — قرّب الطابعة وحاول مرة أخرى.')
+      );
       if (Array.isArray(all)) services.push(...all);
     } catch {
       // ignore enumeration errors
@@ -114,7 +171,9 @@ async function resolveWritableCharacteristic(server) {
   for (const svc of services) {
     let chars = [];
     try {
-      chars = await svc.getCharacteristics();
+      chars = await withTimeout(svc.getCharacteristics(), BLE_DISCOVER_TIMEOUT_MS, () =>
+        new BlePrinterError('discover_timeout', 'انتهت مهلة اكتشاف خصائص الطابعة.')
+      );
     } catch {
       continue;
     }
@@ -148,7 +207,11 @@ async function connectToDevice(device) {
   if (!device?.gatt) {
     throw new BlePrinterError('no_service', 'الجهاز المحدد لا يدعم الاتصال عبر GATT (BLE).');
   }
-  const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
+  const server = device.gatt.connected
+    ? device.gatt
+    : await withTimeout(device.gatt.connect(), BLE_CONNECT_TIMEOUT_MS, () =>
+        new BlePrinterError('connect_timeout', 'انتهت مهلة الاتصال بالطابعة — تأكد أنها مشغّلة وقريبة ثم حاول مرة أخرى.')
+      );
   const characteristic = await resolveWritableCharacteristic(server);
   if (!characteristic) {
     try {
@@ -469,27 +532,35 @@ export function encodeCanvasToEscPosRaster(canvas, options = {}) {
 }
 
 /**
- * Guaranteed acknowledged BLE write: strictly uses writeValueWithResponse / writeValue
- * (NEVER writeValueWithoutResponse) so zero bytes are lost in the printer buffer.
+ * كتابة BLE واحدة بمهلة، بالطريقة المناسبة لخصائص الخاصية.
+ * لا إعادة إرسال أبداً لحزمة لم تُؤكَّد: قد تكون وصلت فعلاً، وإعادة
+ * إرسالها تكرّر البايتات وتشوّه الفاتورة — نفشل المهمة بخطأ عربي بدلاً.
  */
-async function writeChunkAcknowledged(characteristic, chunk) {
-  if (typeof characteristic.writeValueWithResponse === 'function') {
-    return characteristic.writeValueWithResponse(chunk);
+async function writeChunkOnce(characteristic, chunk, { timeoutMs = BLE_WRITE_TIMEOUT_MS } = {}) {
+  const method = chooseBleWriteMethod(characteristic);
+  if (!method) {
+    throw new BlePrinterError(
+      'write_unsupported',
+      'الطابعة لا تدعم الكتابة عبر BLE (لا write ولا writeWithoutResponse).'
+    );
   }
-  if (typeof characteristic.writeValue === 'function') {
-    return characteristic.writeValue(chunk);
-  }
-  throw new BlePrinterError(
-    'write_unsupported',
-    'الطابعة لا تدعم الإرسال المؤكّد (writeValueWithResponse / writeValue).'
+  await withTimeout(characteristic[method](chunk), timeoutMs, () =>
+    new BlePrinterError(
+      'write_timeout',
+      'انتهت مهلة إرسال حزمة للطابعة. قد تكون الحزمة وصلت فعلاً، لذا لم تُعَد كتابتها حتى لا تتكرر البايتات.'
+    )
   );
+  return method;
 }
 
 /**
  * Sends ESC/POS bytes to a BLE GATT characteristic safely:
- * - Always sends ESC @ ([0x1B, 0x40]) first and waits 100ms to clear the printer buffer
- * - Strictly uses writeValueWithResponse / writeValue (never writeValueWithoutResponse)
- * - Fixed chunk size max 100 bytes with fixed 20ms delay between every chunk
+ * - ESC @ first + 100ms settle, 100-byte chunks, 20ms between chunks
+ * - Write method follows characteristic properties (write vs
+ *   writeWithoutResponse); every write has a timeout
+ * - NO blind resend of an unacknowledged packet: the job fails with an
+ *   Arabic error instead of duplicating bytes
+ * - AbortSignal cancels between chunks (queue UI/API)
  */
 export async function sendEscPosBytes(
   characteristic,
@@ -499,20 +570,44 @@ export async function sendEscPosBytes(
     delayMs = BLE_CHUNK_DELAY_MS,
     initDelayMs = BLE_INIT_DELAY_MS,
     onProgress = null,
+    signal = null,
+    writeTimeoutMs = BLE_WRITE_TIMEOUT_MS,
   } = {}
 ) {
   const safeChunkSize = Math.max(1, Math.min(BLE_CHUNK_SIZE, Math.floor(chunkSize || BLE_CHUNK_SIZE)));
   const safeDelayMs = Math.max(BLE_CHUNK_DELAY_MS, Math.floor(delayMs ?? BLE_CHUNK_DELAY_MS));
   const safeInitDelay = Math.max(0, Math.floor(initDelayMs ?? BLE_INIT_DELAY_MS));
+  let writeMethod = null;
 
-  // 1. Send ESC @ init command first, then pause 100ms to clear printer RAM/buffer
+  const failWrite = (err, offset, total) => {
+    // اتصال قد يكون عالقاً بحزمة متأخرة: افصله حتى لا تختلط بايتات
+    // المهمة التالية مع بقايا هذه المهمة.
+    if (cachedCharacteristic === characteristic) {
+      try {
+        cachedDevice?.gatt?.disconnect();
+      } catch {
+        // ignore
+      }
+      cachedServer = null;
+      cachedCharacteristic = null;
+    }
+    if (err instanceof BlePrinterError && err.code === 'cancelled') return err;
+    const pct = total > 0 ? Math.round((offset / total) * 100) : 0;
+    return new BlePrinterError(
+      err?.code || 'write_failed',
+      `توقف الإرسال للطابعة عند ${pct}%: ${err?.message || 'خطأ BLE'} تحقق من الفاتورة المطبوعة جزئياً قبل إعادة الطباعة حتى لا تتكرر.`
+    );
+  };
+
+  throwIfAborted(signal);
   const escInit = new Uint8Array([0x1b, 0x40]);
-  await writeChunkAcknowledged(characteristic, escInit);
-  if (safeInitDelay > 0) {
-    await sleep(safeInitDelay);
+  try {
+    writeMethod = await writeChunkOnce(characteristic, escInit, { timeoutMs: writeTimeoutMs });
+  } catch (err) {
+    throw failWrite(err, 0, bytes.length);
   }
+  if (safeInitDelay > 0) await sleep(safeInitDelay, signal);
 
-  // Avoid sending duplicate leading ESC @ if already present at start of encoded bytes
   const startOffset =
     bytes.length >= 2 && bytes[0] === 0x1b && bytes[1] === 0x40 ? 2 : 0;
   const payload = startOffset > 0 ? bytes.subarray(startOffset) : bytes;
@@ -520,24 +615,14 @@ export async function sendEscPosBytes(
 
   let offset = 0;
   while (offset < total) {
+    throwIfAborted(signal);
     const end = Math.min(offset + safeChunkSize, total);
     const chunk = payload.slice(offset, end);
-
     try {
-      await writeChunkAcknowledged(characteristic, chunk);
+      writeMethod = await writeChunkOnce(characteristic, chunk, { timeoutMs: writeTimeoutMs });
     } catch (err) {
-      // Single gentle retry on transient GATT busy/network error
-      await sleep(80);
-      try {
-        await writeChunkAcknowledged(characteristic, chunk);
-      } catch (retryErr) {
-        throw new BlePrinterError(
-          'write_failed',
-          `انقطع الإرسال للطابعة عند ${Math.round((offset / total) * 100)}%: ${retryErr?.message || err?.message || 'خطأ BLE'}`
-        );
-      }
+      throw failWrite(err, offset, total);
     }
-
     offset += chunk.length;
     if (typeof onProgress === 'function') {
       onProgress({
@@ -545,13 +630,18 @@ export async function sendEscPosBytes(
         total,
         percent: total > 0 ? Math.round((offset / total) * 100) : 100,
         chunkSize: safeChunkSize,
+        writeMethod,
       });
     }
-
     if (offset < total && safeDelayMs > 0) {
-      await sleep(safeDelayMs);
+      await sleep(safeDelayMs, signal);
     }
   }
 
-  return { chunkSizeUsed: safeChunkSize, useNoResponse: false, bytesSent: total };
+  return {
+    chunkSizeUsed: safeChunkSize,
+    useNoResponse: writeMethod === 'writeValueWithoutResponse',
+    writeMethod,
+    bytesSent: total,
+  };
 }

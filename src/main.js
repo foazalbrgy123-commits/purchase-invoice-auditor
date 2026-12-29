@@ -140,6 +140,11 @@ let historyDepth = 0; // عدد إدخالات history التي دفعناها (
 let nativeAppPlugin = null;
 let autosaveTimer = null;
 let renderSeq = 0;
+let pendingHistoryFilter = null; // فلتر صريح يُمرَّر مرة واحدة لشاشة السجل
+const scrollPositions = new Map(); // موضع التمرير لكل شاشة (المرحلة 4)
+let pendingScrollRestore = null; // { key, y } يُطبَّق بعد تركيب الشاشة
+let lastRenderedScrollKey = '';
+let settingsFormSnapshot = null; // قيم/تركيز إعدادات غير محفوظة عبر إعادة الرسم
 let storageStats = { count: 0, approxJsonBytes: 0, usageBytes: 0, quotaBytes: 0 };
 
 const TITLES = {
@@ -242,6 +247,86 @@ function currentNavState() {
   };
 }
 
+function scrollKeyFor(tab = currentTab) {
+  if (tab === 'settings') return `settings:${settingsView}`;
+  if (tab === 'supplier') return `supplier:${activeSupplierKey}:${activeSupplierTab}`;
+  if (tab === 'cashier') return `cashier:${cashierSubTab}`;
+  return tab;
+}
+
+function saveScrollPosition() {
+  try {
+    scrollPositions.set(scrollKeyFor(), window.scrollY || 0);
+  } catch {
+    // ignore
+  }
+}
+
+function queueScrollRestore(tab = currentTab) {
+  const key = scrollKeyFor(tab);
+  pendingScrollRestore = { key, y: scrollPositions.get(key) || 0 };
+}
+
+// لقطة حقول الإعدادات (قيم + تركيز + أقسام مفتوحة) حتى لا تمسح إعادة رسم
+// المحدّث تعديلات غير محفوظة (المرحلة 4).
+function captureSettingsFormSnapshot() {
+  if (currentTab !== 'settings' || settingsView !== 'main') return;
+  const root = document.getElementById('view-root');
+  if (!root || !root.querySelector('#s-store')) return;
+  const values = {};
+  root.querySelectorAll('input[id], select[id], textarea[id]').forEach((el) => {
+    if (el.type === 'file') return;
+    values[el.id] = el.type === 'checkbox' ? { checked: el.checked } : { value: el.value };
+  });
+  const openAccordions = Array.from(root.querySelectorAll('section.card[data-acc].is-open')).map(
+    (c) => c.dataset.acc
+  );
+  const active = document.activeElement;
+  const focus =
+    active && root.contains(active) && active.id
+      ? {
+          id: active.id,
+          start: typeof active.selectionStart === 'number' ? active.selectionStart : null,
+          end: typeof active.selectionEnd === 'number' ? active.selectionEnd : null,
+        }
+      : null;
+  settingsFormSnapshot = { values, openAccordions, focus, scrollY: window.scrollY || 0 };
+}
+
+function restoreSettingsFormSnapshot(viewRoot) {
+  const snap = settingsFormSnapshot;
+  settingsFormSnapshot = null;
+  if (!snap || !viewRoot) return;
+  for (const [id, v] of Object.entries(snap.values)) {
+    const el = viewRoot.querySelector(`#${CSS.escape(id)}`);
+    if (!el) continue;
+    if ('checked' in v) el.checked = v.checked;
+    else if (el.value !== v.value) el.value = v.value;
+  }
+  if (snap.openAccordions?.length) {
+    viewRoot.querySelectorAll('section.card[data-acc]').forEach((card) => {
+      const shouldOpen = snap.openAccordions.includes(card.dataset.acc);
+      if (shouldOpen !== card.classList.contains('is-open')) {
+        card.querySelector('.acc-toggle-btn')?.click();
+      }
+    });
+  }
+  if (snap.focus) {
+    const el = viewRoot.querySelector(`#${CSS.escape(snap.focus.id)}`);
+    if (el) {
+      el.focus({ preventScroll: true });
+      if (snap.focus.start !== null && typeof el.setSelectionRange === 'function') {
+        try {
+          el.setSelectionRange(snap.focus.start, snap.focus.end);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  pendingScrollRestore = { key: scrollKeyFor(), y: snap.scrollY };
+}
+
 function pushNavState() {
   const state = currentNavState();
   const top = navStack[navStack.length - 1];
@@ -271,7 +356,7 @@ async function goBack(opts = {}) {
   cashierSubTab = prev.cashierSubTab || 'new';
   historyFilter = prev.historyFilter || 'all';
   scanMode = prev.scanMode || scanMode;
-  await navigate(prev.tab, { noPush: true, view: prev.settingsView, filter: prev.historyFilter, ...opts });
+  await navigate(prev.tab, { noPush: true, view: prev.settingsView, ...opts });
 }
 
 function getDynamicGreeting() {
@@ -306,16 +391,21 @@ function getShellHtml() {
   ).length;
   const isDark = document.documentElement.dataset.theme === 'dark';
 
+  // الشريط السفلي (جوال): 6 عناصر تشمل الكاشير؛ السكة الجانبية تبقى كما هي
+  // مع زر كاشير منفصل أسفلها.
   const navItems = [
     { id: 'home', label: 'الرئيسية', ic: 'home' },
     { id: 'history', label: 'السجل', ic: 'list', badge: unresolvedDiscrepancies },
     { id: 'scan', label: 'فحص', ic: 'camera', primary: true },
+    { id: 'cashier', label: 'الكاشير', ic: 'receipt', bottomOnly: true },
     { id: 'reports', label: 'التقارير', ic: 'chart' },
     { id: 'settings', label: 'الإعدادات', ic: 'settings' },
   ];
+  const railItems = navItems.filter((item) => !item.bottomOnly);
 
   const isCashier = currentTab === 'cashier';
-  const activeNavId = currentTab === 'supplier' ? 'home' : currentTab;
+  // شاشة المورد تُفتح من التقارير/الموردين غالباً، فتُبرز تبويب التقارير.
+  const activeNavId = currentTab === 'supplier' ? 'reports' : currentTab;
   const headerHeading = currentTab === 'home' ? getDynamicGreeting() : TITLES[currentTab] || TITLES.home;
 
   return `
@@ -327,10 +417,10 @@ function getShellHtml() {
           <span>تموينات التعاون الغذائية</span>
         </div>
       </div>
-      ${navItems
+      ${railItems
         .map(
           (item) => `
-        <button type="button" class="rail-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}">
+        <button type="button" class="rail-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" ${activeNavId === item.id ? 'aria-current="page"' : ''}>
           ${icon(item.ic)}
           <span>${item.label}</span>
           ${item.badge ? `<span class="badge badge-danger num" style="margin-inline-start:auto;">${item.badge}</span>` : ''}
@@ -338,7 +428,7 @@ function getShellHtml() {
         )
         .join('')}
       <div class="divider" style="margin:6px 4px;"></div>
-      <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier">
+      <button type="button" class="rail-item ${isCashier ? 'active' : ''}" data-nav="cashier" ${isCashier ? 'aria-current="page"' : ''}>
         ${icon('receipt')}
         <span>الكاشير السريع</span>
       </button>
@@ -387,11 +477,11 @@ function getShellHtml() {
           .map((item) =>
             item.primary
               ? `
-            <button type="button" class="nav-item nav-scan ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" aria-label="فحص فاتورة جديدة">
+            <button type="button" class="nav-item nav-scan ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" aria-label="فحص فاتورة جديدة" ${activeNavId === item.id ? 'aria-current="page"' : ''}>
               <span class="nav-scan-btn">${icon('camera')}</span>
             </button>`
               : `
-            <button type="button" class="nav-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}">
+            <button type="button" class="nav-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" ${activeNavId === item.id ? 'aria-current="page"' : ''}>
               ${icon(item.ic)}
               <span>${item.label}</span>
               ${item.badge ? `<span class="nav-badge num">${item.badge}</span>` : ''}
@@ -558,10 +648,12 @@ async function navigate(tab, opts = {}) {
     }
   }
   if (!opts.noPush && tab !== currentTab) pushNavState();
+  saveScrollPosition();
+  captureSettingsFormSnapshot(); // تعديلات إعدادات غير محفوظة تبقى عند العودة
   if (tab === 'history' && opts.filter) {
+    // فلتر صريح فقط يتجاوز حالة السجل المحفوظة؛ غير ذلك تبقى كما تركها المستخدم.
     historyFilter = opts.filter;
-  } else if (tab === 'history' && !opts.filter) {
-    historyFilter = 'all';
+    pendingHistoryFilter = opts.filter;
   } else if (tab === 'settings') {
     settingsView = opts.view === 'print-design' ? 'print-design' : 'main';
   }
@@ -576,19 +668,21 @@ async function navigate(tab, opts = {}) {
   document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
   currentTab = tab;
   if (!opts.fromPop) pushHistoryState();
+  queueScrollRestore(tab);
   render();
-  window.scrollTo({ top: 0, behavior: 'instant' });
   return true;
 }
 
 function openSupplier(supplierKey) {
   if (currentTab !== 'supplier') pushNavState();
+  saveScrollPosition();
+  captureSettingsFormSnapshot();
   activeSupplierKey = supplierKey;
   activeSupplierTab = 'invoices';
   currentTab = 'supplier';
   pushHistoryState();
+  queueScrollRestore('supplier');
   render();
-  window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 
@@ -717,6 +811,15 @@ function mountView(viewRoot, view) {
   if (typeof maybeCleanup === 'function') {
     activeViewCleanup = maybeCleanup;
   }
+  if (currentTab === 'settings' && settingsView === 'main' && settingsFormSnapshot) {
+    restoreSettingsFormSnapshot(viewRoot);
+  }
+  lastRenderedScrollKey = scrollKeyFor();
+  if (pendingScrollRestore && pendingScrollRestore.key === lastRenderedScrollKey) {
+    const y = pendingScrollRestore.y;
+    pendingScrollRestore = null;
+    requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'instant' }));
+  }
 }
 
 function renderLazyLoadingPlaceholder(viewRoot, label = 'جاري التحميل...') {
@@ -744,6 +847,11 @@ function render() {
     activeViewCleanup = null;
   }
 
+  // إعادة رسم لنفس الشاشة (محدّث/حفظ): احفظ التمرير وقيم الإعدادات غير المحفوظة.
+  if (lastRenderedScrollKey && lastRenderedScrollKey === scrollKeyFor() && !pendingScrollRestore) {
+    pendingScrollRestore = { key: lastRenderedScrollKey, y: window.scrollY || 0 };
+  }
+  captureSettingsFormSnapshot();
   scheduleAutosave(800);
   const settings = getSettings();
   const invoices = getInvoicesSync();
@@ -928,9 +1036,11 @@ function render() {
         // Opens immediately with the latest 30 invoices (no full-archive blocking!)
         const { renderHistoryView } = await loadHistoryMod();
         if (seq !== renderSeq) return;
+        const explicitFilter = pendingHistoryFilter;
+        pendingHistoryFilter = null;
         view = renderHistoryView({
           invoices: getInvoicesSync(),
-          initialFilter: historyFilter,
+          initialFilter: explicitFilter,
           onOpenInvoice: openInvoiceById,
           onNavigate: navigate,
         });
@@ -1055,12 +1165,20 @@ function render() {
             async onLoadDemo() {
               const { buildSeedInvoices } = await loadSeedMod();
               const demo = buildSeedInvoices(settings);
+              // منع التكرار: الفواتير التجريبية لها معرّفات ثابتة (seed_inv_*).
+              const existingIds = new Set(getInvoicesSync().map((i) => i.id));
+              const fresh = demo.filter((inv) => !existingIds.has(inv.id));
+              if (!fresh.length) {
+                showToast('الفواتير التجريبية محمّلة مسبقاً — لن تُكرَّر', 'warn', 3600);
+                return;
+              }
               try {
-                await saveInvoicesBulk(demo);
-                showToast('تم تحميل 5 فواتير تجريبية متنوعة', 'ok');
+                await saveInvoicesBulk(fresh);
+                showToast(`تم تحميل ${fresh.length} فاتورة تجريبية متنوعة`, 'ok');
                 navigate('home');
               } catch (err) {
                 showToast(err?.message || 'تعذر تحميل الفواتير التجريبية', 'danger', 4200);
+                throw err;
               }
               storageStats = await getStorageStats();
             },
@@ -1070,6 +1188,7 @@ function render() {
                 showToast('تم مسح جميع الفواتير بنجاح', 'ok');
               } catch (err) {
                 showToast(err?.message || 'تعذر مسح الفواتير', 'danger', 4200);
+                throw err;
               }
               storageStats = await getStorageStats();
               render();
@@ -1175,8 +1294,24 @@ async function bootstrap() {
     scanMode = modeParam;
   }
 
-  subscribeUpdater(() => {
-    if ((currentTab === 'settings' && settingsView !== 'print-design') || currentTab === 'home') {
+  subscribeUpdater(async () => {
+    let settingsDirty = false;
+    if (currentTab === 'settings' && settingsView !== 'print-design') {
+      try {
+        const mod = await loadSettingsMod();
+        settingsDirty = Boolean(mod.isSettingsFormDirty?.());
+      } catch {
+        settingsDirty = false;
+      }
+    }
+    if (settingsDirty) {
+      // لا إعادة رسم أثناء تعديلات إعدادات غير محفوظة؛ حدّث نقطة الحالة فقط.
+      const dot = document.querySelector('.header-sub .status-dot');
+      if (dot) {
+        const u = getUpdaterState();
+        dot.className = `status-dot ${u.checking ? 'updating' : u.online ? '' : 'offline'}`;
+      }
+    } else if ((currentTab === 'settings' && settingsView !== 'print-design') || currentTab === 'home') {
       render();
     } else {
       const dot = document.querySelector('.header-sub .status-dot');

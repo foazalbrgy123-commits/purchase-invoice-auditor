@@ -127,8 +127,8 @@ export function renderPrintDesignerView({
     <div class="pd-root pd-has-fixed-bar view-enter" id="print-designer-root">
       <!-- Top Bar -->
       <div class="pd-topbar">
-        <button type="button" class="btn btn-secondary btn-sm pd-back-btn" id="btn-pd-top-back" aria-label="رجوع">
-          ${icon('arrowRight')} <span>رجوع</span>
+        <button type="button" class="btn btn-soft pd-back-btn pd-exit-btn" id="btn-pd-top-back" aria-label="خروج من مصمم المستندات والعودة للإعدادات">
+          ${icon('arrowRight')} <span>خروج للإعدادات</span>
         </button>
         <div class="pd-topbar-title">
           <h2 class="section-title" style="font-size:1.02rem;margin:0;">تصميم المستندات والمعاينة</h2>
@@ -398,8 +398,8 @@ export function renderPrintDesignerView({
         <button type="button" class="btn btn-soft pd-fbb-print" id="btn-pd-test-print">
           ${icon('printer')} <span>فتح PDF / تجربة طباعة</span>
         </button>
-        <button type="button" class="btn btn-secondary pd-fbb-cancel" id="btn-pd-cancel">
-          <span>إلغاء</span>
+        <button type="button" class="btn btn-secondary pd-fbb-cancel" id="btn-pd-cancel" aria-label="خروج من مصمم المستندات دون حفظ">
+          ${icon('close')} <span>خروج</span>
         </button>
       </div>
     </div>

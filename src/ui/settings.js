@@ -64,6 +64,16 @@ import {
   showToast,
 } from './modals.js';
 
+// تعديلات إعدادات غير محفوظة: تمنع إعادة رسم المحدّث من مسحها وتُظهر
+// مؤشر «تعديلات غير محفوظة» وشريط الحفظ اللاصق (المرحلة 4).
+let settingsFormDirty = false;
+export function isSettingsFormDirty() {
+  return settingsFormDirty;
+}
+function setSettingsFormDirty(next) {
+  settingsFormDirty = Boolean(next);
+}
+
 // Inner HTML of the Google Drive box. Re-rendered in place after
 // connect/unlink so buttons/labels always match the real link state
 // without leaving the settings screen.
@@ -71,13 +81,13 @@ function driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, se
   return `
             ${
               driveAutoSupported
-                ? `<p class="text-xs text-muted" style="margin:0;" id="bk-drive-auto-status">${
+                ? `<p class="text-xs text-muted" style="margin:0;" id="bk-drive-auto-status" aria-live="polite">${
                     driveConnected
-                      ? 'حساب Google Drive مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة (دون مفتاح Gemini أبداً).'
-                      : 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى Drive تلقائياً دون أي خطوة يدوية.'
+                      ? 'حساب <bdi>Google Drive</bdi> مرتبط. تُرفع النسخة تلقائياً عند إنشاء نسخة محلية جديدة (دون مفتاح Gemini أبداً).'
+                      : 'اربط حساب Google مرة واحدة، وبعدها تُرفع النسخ إلى <bdi>Drive</bdi> تلقائياً دون أي خطوة يدوية.'
                   }</p>
             <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-drive-connect">
-              ${icon('cloudUpload')} ${driveConnected ? 'رفع نسخة الآن إلى Drive تلقائياً' : 'ربط حساب Google Drive'}
+              ${icon('cloudUpload')} ${driveConnected ? 'رفع نسخة الآن إلى Drive تلقائياً' : 'ربط حساب <bdi>Google Drive</bdi>'}
             </button>
             <label class="row" style="gap:8px;align-items:center;font-size:0.8rem;">
               <input type="checkbox" id="chk-drive-auto" ${driveAutoOn ? 'checked' : ''} ${driveConnected ? '' : 'disabled'} />
@@ -93,14 +103,14 @@ function driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, se
                 : `<p class="text-xs text-muted" style="margin:0;">الرفع التلقائي إلى Drive يتطلب تثبيت APK الجديد. حتى ذلك الحين يمكنك الحفظ يدوياً عبر نافذة المشاركة:</p>`
             }
             <div class="bk-format-seg" role="group" aria-label="نوع الملف المراد رفعه إلى Drive">
-              <button type="button" class="bk-format-pill ${selectedDriveFormat === 'json' ? 'active' : ''}" data-bk-drive-fmt="json">ملف استعادة (.json)</button>
-              <button type="button" class="bk-format-pill ${selectedDriveFormat === 'xlsx' ? 'active' : ''}" data-bk-drive-fmt="xlsx">تقرير Excel (.xlsx)</button>
+              <button type="button" class="bk-format-pill ${selectedDriveFormat === 'json' ? 'active' : ''}" data-bk-drive-fmt="json" aria-pressed="${selectedDriveFormat === 'json'}">ملف استعادة (<bdi>.json</bdi>)</button>
+              <button type="button" class="bk-format-pill ${selectedDriveFormat === 'xlsx' ? 'active' : ''}" data-bk-drive-fmt="xlsx" aria-pressed="${selectedDriveFormat === 'xlsx'}">تقرير <bdi>Excel</bdi> (<bdi>.xlsx</bdi>)</button>
             </div>
             <button type="button" class="btn bk-drive-btn btn-block btn-sm" id="btn-backup-save-drive">
-              ${icon('cloudUpload')} حفظ النسخة في Google Drive
+              ${icon('cloudUpload')} حفظ النسخة في <bdi>Google Drive</bdi>
             </button>
             <p class="text-xs text-muted" style="margin:0;">اختر «حفظ في Drive / Save to Drive» من القائمة لحفظ النسخة في حسابك السحابي.</p>
-            <p class="text-xs text-muted" style="margin:0;">آخر رفع تلقائي إلى Drive: <strong class="num" id="bk-drive-last-display">${escapeHtml(formatLastDriveBackupDisplay())}</strong></p>
+            <p class="text-xs text-muted" style="margin:0;">آخر رفع تلقائي إلى <bdi>Drive</bdi>: <strong class="num" id="bk-drive-last-display">${escapeHtml(formatLastDriveBackupDisplay())}</strong></p>
             <p class="text-xs text-muted" style="margin:0;">آخر مشاركة/حفظ عبر المشاركة: <strong class="num" id="bk-share-last-display">${escapeHtml(formatLastShareBackupDisplay())}</strong></p>
   `;
 }
@@ -169,17 +179,20 @@ export function renderSettingsView({
           </div>
           <div class="field">
             <label for="s-tax">الضريبة الافتراضية %</label>
-            <input id="s-tax" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="الضريبة الافتراضية" class="input num" value="${escapeHtml(settings.defaultTaxRate ?? 0)}" />
+            <input id="s-tax" type="text" inputmode="decimal" min="0" max="100" aria-describedby="s-tax-hint" enterkeyhint="next" data-kb-label="الضريبة الافتراضية" class="input num" value="${escapeHtml(settings.defaultTaxRate ?? 0)}" />
+            <span class="text-xs text-muted" id="s-tax-hint">بين 0 و100٪</span>
           </div>
         </div>
         <div class="form-grid-2">
           <div class="field">
             <label for="s-tol">هامش التقريب المسموح</label>
-            <input id="s-tol" type="text" inputmode="decimal" enterkeyhint="next" data-kb-label="هامش التقريب" class="input num" value="${escapeHtml(settings.roundingTolerance ?? 5)}" />
+            <input id="s-tol" type="text" inputmode="decimal" min="0" max="100000" aria-describedby="s-tol-hint" enterkeyhint="next" data-kb-label="هامش التقريب" class="input num" value="${escapeHtml(settings.roundingTolerance ?? 5)}" />
+            <span class="text-xs text-muted" id="s-tol-hint">بين 0 و100000 من العملة الافتراضية</span>
           </div>
           <div class="field">
             <label for="s-spike">تنبيه ارتفاع السعر (%)</label>
-            <input id="s-spike" type="text" inputmode="decimal" enterkeyhint="done" data-kb-label="نسبة ارتفاع السعر" class="input num" value="${escapeHtml(settings.priceSpikeThreshold ?? 10)}" />
+            <input id="s-spike" type="text" inputmode="decimal" min="0" max="1000" aria-describedby="s-spike-hint" enterkeyhint="done" data-kb-label="نسبة ارتفاع السعر" class="input num" value="${escapeHtml(settings.priceSpikeThreshold ?? 10)}" />
+            <span class="text-xs text-muted" id="s-spike-hint">بين 0 و1000٪</span>
           </div>
         </div>
         <div class="field">
@@ -190,6 +203,7 @@ export function renderSettingsView({
             <option value="auto" ${settings.theme === 'auto' ? 'selected' : ''}>تلقائي حسب الجهاز</option>
           </select>
         </div>
+        <p class="settings-dirty-indicator" data-dirty-indicator hidden aria-live="polite">تعديلات غير محفوظة</p>
         <button type="button" class="btn btn-primary btn-block mt-1" id="btn-save-settings">
           ${icon('checkCircle')} حفظ الإعدادات
         </button>
@@ -208,7 +222,7 @@ export function renderSettingsView({
         </div>
 
         <p class="text-xs text-muted" style="margin:0;">
-          يحفظ جميع جداول <strong>IndexedDB</strong> (فواتير المشتريات، البنود، الأصناف، <code>itemPacks</code>، <code>customItems</code>، المبيعات، العملاء والديون) مع إعدادات التطبيق. يتم استبعاد مفتاح API افتراضياً لحماية خصوصيتك.
+          يحفظ جميع جداول <strong><bdi>IndexedDB</bdi></strong> (فواتير المشتريات، البنود، الأصناف، <code>itemPacks</code>، <code>customItems</code>، المبيعات، العملاء والديون) مع إعدادات التطبيق. يتم استبعاد مفتاح <bdi>API</bdi> افتراضياً لحماية خصوصيتك.
         </p>
 
         <!-- 1) Create a backup -->
@@ -216,14 +230,14 @@ export function renderSettingsView({
           <h4 class="bk-section-title">١ · إنشاء نسخة احتياطية</h4>
           <label class="bk-api-toggle">
             <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
-            <span>تضمين مفتاح Gemini API داخل ملف النسخة (اختياري)</span>
+            <span>تضمين مفتاح <bdi>Gemini API</bdi> داخل ملف النسخة (اختياري)</span>
           </label>
           <div class="form-grid-2">
             <button type="button" class="btn btn-primary btn-sm" id="btn-backup-export-file">
-              ${icon('download')} حفظ نسخة (.json)
+              ${icon('download')} حفظ نسخة (<bdi>.json</bdi>)
             </button>
             <button type="button" class="btn btn-soft btn-sm" id="btn-backup-export-excel">
-              ${icon('fileSpreadsheet')} تصدير Excel (.xlsx)
+              ${icon('fileSpreadsheet')} تصدير <bdi>Excel</bdi> (<bdi>.xlsx</bdi>)
             </button>
           </div>
           <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-copy-text">
@@ -238,11 +252,11 @@ export function renderSettingsView({
             يدعم النسخ الحالية (v2 مع بصمة SHA-256) والنسخ القديمة (v1) على حد سواء. قبل أي استعادة تُحفظ نسخة أمان من بياناتك الحالية، وتتوقف العملية إن تعذّر حفظها.
           </p>
           <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-import-file">
-            ${icon('upload')} اختيار ملف نسخة (.json) واستعادته
+            ${icon('upload')} اختيار ملف نسخة (<bdi>.json</bdi>) واستعادته
           </button>
           <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
           <details>
-            <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص JSON</summary>
+            <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص <bdi>JSON</bdi></summary>
             <div class="stack-sm mt-1">
               <textarea
                 id="backup-paste-input"
@@ -260,7 +274,7 @@ export function renderSettingsView({
 
         <!-- 3) Google Drive: automatic upload (native OAuth) + share-sheet fallback -->
         <div class="bk-section">
-          <h4 class="bk-section-title">٣ · الحفظ على Google Drive</h4>
+          <h4 class="bk-section-title">٣ · الحفظ على <bdi>Google Drive</bdi></h4>
           <div class="bk-drive-box" id="bk-drive-box">
             ${driveBoxInnerHtml({ driveAutoSupported, driveConnected, driveAutoOn, selectedDriveFormat: 'json' })}
           </div>
@@ -273,8 +287,8 @@ export function renderSettingsView({
             ${
               hasNativeBackupFs
                 ? `<span class="row" style="gap:6px;">
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-prune-safety" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('trash')} تنظيف نسخ الأمان</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-refresh-folder" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('refresh')} تحديث</button>
+                    <button type="button" class="btn btn-secondary btn-sm bk-small-act" id="btn-bk-prune-safety">${icon('trash')} تنظيف نسخ الأمان</button>
+                    <button type="button" class="btn btn-secondary btn-sm bk-small-act" id="btn-bk-refresh-folder">${icon('refresh')} تحديث</button>
                   </span>`
                 : ''
             }
@@ -296,7 +310,7 @@ export function renderSettingsView({
         return `
       <section class="card stack-sm" id="classic-bt-settings-card" data-acc="bluetooth-printer">
         <div class="row-between">
-          <h3 class="section-title">${icon('printer')} طابعة البلوتوث الكلاسيكي (SPP)</h3>
+          <h3 class="section-title">${icon('printer')} طابعة البلوتوث الكلاسيكي (<bdi>SPP</bdi>)</h3>
           <span class="badge ${isApk ? 'badge-ok' : 'badge-neutral'}">${isApk ? 'وضع APK — فائق السرعة' : 'وضع المتصفح — Web BLE'}</span>
         </div>
         <div class="card-subtle stack-sm text-xs">
@@ -353,7 +367,7 @@ export function renderSettingsView({
 
       <!-- AI Configuration -->
       <section class="card stack-sm" data-acc="ai">
-        <h3 class="section-title">${icon('sparkles')} تكامل الذكاء الاصطناعي (Gemini Vision)</h3>
+        <h3 class="section-title">${icon('sparkles')} تكامل الذكاء الاصطناعي (<bdi>Gemini Vision</bdi>)</h3>
         <div class="field">
           <label for="s-ai-mode">وضع التحليل الذكي</label>
           <select id="s-ai-mode" class="select">
@@ -364,7 +378,7 @@ export function renderSettingsView({
           </select>
         </div>
         <div class="field">
-          <label for="s-gemini-key">مفتاح Gemini API (اختياري — يُحفظ محلياً فقط)</label>
+          <label for="s-gemini-key">مفتاح <bdi>Gemini API</bdi> (اختياري — يُحفظ محلياً فقط)</label>
           <input
             type="password"
             id="s-gemini-key"
@@ -389,6 +403,10 @@ export function renderSettingsView({
             </span>
           </div>
         </div>
+        <p class="settings-dirty-indicator" data-dirty-indicator hidden aria-live="polite">تعديلات غير محفوظة</p>
+        <button type="button" class="btn btn-primary btn-block mt-1" id="btn-save-settings-ai">
+          ${icon('checkCircle')} حفظ الإعدادات
+        </button>
       </section>
 
       <!-- Maintenance: OTA updates + local storage -->
@@ -428,7 +446,7 @@ export function renderSettingsView({
           </div>
           <div class="row-between">
             <span class="text-muted">حالة التحديث</span>
-            <span class="fw-semi" id="ota-status-label" style="color:${statusColor};">
+            <span class="fw-semi" id="ota-status-label" aria-live="polite" style="color:${statusColor};">
               ${escapeHtml(statusLabel)}
             </span>
           </div>
@@ -437,7 +455,7 @@ export function renderSettingsView({
             <span class="fw-semi">${isApkOta ? 'تحديث مباشر ذاتي الاستضافة (APK OTA)' : updater.isInstalled ? 'PWA مثبت (Service Worker)' : 'متصفح / متاح للتثبيت كـ PWA'}</span>
           </div>
           <div id="ota-progress-wrap" style="display:${ota.status === 'downloading' || ota.status === 'applying' ? 'block' : 'none'};margin-top:2px;">
-            <div style="width:100%;height:7px;background:var(--border);border-radius:999px;overflow:hidden;">
+            <div id="ota-progress-track" role="progressbar" aria-label="تقدم تنزيل التحديث" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Math.round(ota.progress || 0)))}" style="width:100%;height:7px;background:var(--border);border-radius:999px;overflow:hidden;">
               <div id="ota-progress-bar" style="width:${ota.progress || 0}%;height:100%;background:var(--brand);transition:width 140ms linear;"></div>
             </div>
           </div>
@@ -489,7 +507,7 @@ export function renderSettingsView({
       <!-- Ultra-fast Local Storage Meter -->
       <section class="card stack-sm" data-acc="local-storage">
         <div class="row-between">
-          <h3 class="section-title">${icon('database')} التخزين المحلي (IndexedDB)</h3>
+          <h3 class="section-title">${icon('database')} التخزين المحلي (<bdi>IndexedDB</bdi>)</h3>
           <span class="badge badge-neutral"><span class="num">${storageStats.count}</span> فاتورة</span>
         </div>
         <div class="meter"><span style="width:${usagePct}%;"></span></div>
@@ -502,14 +520,22 @@ export function renderSettingsView({
           <button type="button" class="btn btn-danger btn-sm" id="btn-clear-all">${icon('trash')} مسح جميع الفواتير</button>
         </div>
       </section>
+
+      <div class="settings-save-bar" id="settings-save-bar" hidden>
+        <span class="settings-dirty-indicator" data-dirty-indicator aria-live="polite">تعديلات غير محفوظة</span>
+        <button type="button" class="btn btn-primary" id="btn-save-settings-sticky">
+          ${icon('checkCircle')} حفظ الإعدادات
+        </button>
+      </div>
     </div>
   `;
 
   return {
     html,
     bind(root) {
-      // Accordion cards: header row toggles the body with a smooth height
-      // animation. Audit rules and backup start open; the rest start folded.
+      // Accordion cards: real <button> inside the heading with
+      // aria-expanded/aria-controls + role=region body (المرحلة 4).
+      // Audit rules and backup start open; the rest start folded.
       root.querySelectorAll('section.card[data-acc]').forEach((card) => {
         if (card.dataset.accBound) return;
         card.dataset.accBound = '1';
@@ -517,21 +543,30 @@ export function renderSettingsView({
         if (!head) return;
         const body = document.createElement('div');
         body.className = 'acc-body';
+        body.id = `acc-body-${card.dataset.acc}`;
+        body.setAttribute('role', 'region');
         while (head.nextSibling) body.appendChild(head.nextSibling);
         card.appendChild(body);
 
+        const heading = head.tagName === 'H3' ? head : head.querySelector('h3') || head;
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'acc-toggle-btn';
+        toggleBtn.id = `acc-btn-${card.dataset.acc}`;
+        toggleBtn.setAttribute('aria-controls', body.id);
+        body.setAttribute('aria-labelledby', toggleBtn.id);
+        while (heading.firstChild) toggleBtn.appendChild(heading.firstChild);
         const chevron = document.createElement('span');
         chevron.className = 'acc-chevron';
         chevron.setAttribute('aria-hidden', 'true');
         chevron.innerHTML = icon('chevronDown');
-        head.appendChild(chevron);
+        toggleBtn.appendChild(chevron);
+        heading.appendChild(toggleBtn);
         head.classList.add('acc-head');
-        head.setAttribute('role', 'button');
-        head.setAttribute('tabindex', '0');
 
         const setOpen = (open, animate = true) => {
           card.classList.toggle('is-open', open);
-          head.setAttribute('aria-expanded', open ? 'true' : 'false');
+          toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
           if (!animate) {
             body.style.maxHeight = open ? 'none' : '0px';
             body.style.opacity = open ? '1' : '0';
@@ -557,19 +592,48 @@ export function renderSettingsView({
           }
         };
         setOpen(card.dataset.accOpen === 'true', false);
-
-        const toggle = () => setOpen(!card.classList.contains('is-open'));
-        head.addEventListener('click', (ev) => {
-          if (ev.target.closest('button, a, input, select, textarea, label')) return;
-          toggle();
-        });
-        head.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
-            toggle();
-          }
-        });
+        toggleBtn.addEventListener('click', () => setOpen(!card.classList.contains('is-open')));
       });
+
+      // ===== معالج موحّد للعمليات غير المتزامنة: تعطيل أثناء التشغيل،
+      // خطأ عربي، وإعادة تفعيل دائماً (المرحلة 4) =====
+      const runSettingsOp = async (btn, fn, errorMessage = 'تعذّرت العملية — حاول مرة أخرى') => {
+        if (btn?.disabled) return undefined;
+        if (btn) btn.disabled = true;
+        try {
+          return await fn();
+        } catch (err) {
+          if (errorMessage) showToast(err?.message || errorMessage, 'danger', 4600);
+          return undefined;
+        } finally {
+          if (btn && btn.isConnected) btn.disabled = false;
+        }
+      };
+
+      // ===== تتبّع التعديلات غير المحفوظة + مؤشر/شريط الحفظ =====
+      const SETTINGS_FIELD_IDS = [
+        's-store', 's-currency', 's-tax', 's-tol', 's-spike', 's-theme',
+        's-ai-mode', 's-gemini-key', 's-ai-model-pref',
+      ];
+      const refreshDirtyUi = () => {
+        root.querySelectorAll('[data-dirty-indicator]').forEach((el) => {
+          el.hidden = !settingsFormDirty;
+        });
+        const bar = root.querySelector('#settings-save-bar');
+        if (bar) bar.hidden = !settingsFormDirty;
+      };
+      const markSettingsDirty = () => {
+        if (!settingsFormDirty) {
+          setSettingsFormDirty(true);
+          refreshDirtyUi();
+        }
+      };
+      SETTINGS_FIELD_IDS.forEach((id) => {
+        const el = root.querySelector(`#${id}`);
+        el?.addEventListener('input', markSettingsDirty);
+        el?.addEventListener('change', markSettingsDirty);
+      });
+      refreshDirtyUi();
 
       root.querySelector('#btn-open-print-designer')?.addEventListener('click', () => {
         onOpenPrintDesigner?.();
@@ -593,18 +657,21 @@ export function renderSettingsView({
         });
       });
 
-      root.querySelector('#btn-clear-classic-bt')?.addEventListener('click', async () => {
-        await clearDefaultClassicPrinter();
-        const lbl = root.querySelector('#classic-bt-saved-label');
-        if (lbl) lbl.textContent = 'غير محددة بعد';
-        const clearBtn = root.querySelector('#btn-clear-classic-bt');
-        if (clearBtn) clearBtn.disabled = true;
-        const pickBtn = root.querySelector('#btn-pick-classic-bt');
-        if (pickBtn) pickBtn.innerHTML = `${icon('printer')} اختيار الطابعة المقترنة`;
-        showToast('تم مسح الطابعة الافتراضية', 'default');
+      root.querySelector('#btn-clear-classic-bt')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          await clearDefaultClassicPrinter();
+          const lbl = root.querySelector('#classic-bt-saved-label');
+          if (lbl) lbl.textContent = 'غير محددة بعد';
+          const pickBtn = root.querySelector('#btn-pick-classic-bt');
+          if (pickBtn) pickBtn.innerHTML = `${icon('printer')} اختيار الطابعة المقترنة`;
+          showToast('تم مسح الطابعة الافتراضية', 'default');
+        }, 'تعذّر مسح الطابعة الافتراضية').then(() => {
+          const clearBtn = root.querySelector('#btn-clear-classic-bt');
+          if (clearBtn && !getSavedClassicPrinterLocal()) clearBtn.disabled = true;
+        });
       });
 
-      // ===== Professional Backup & Restore Handlers (Schema v2 + SHA-256 + Excel + Email + Native Folder) =====
+      // ===== Professional Backup & Restore Handlers (Schema v2 + SHA-256 + Excel + Drive + Native Folder) =====
       let selectedDriveFormat = 'json';
 
       const refreshBackupStatusUi = () => {
@@ -623,7 +690,7 @@ export function renderSettingsView({
         if (!listEl || !hasNativeBackupFs) return;
         const { files } = await listSavedBackups();
         if (!files.length) {
-          listEl.innerHTML = `<div class="text-xs text-muted">لا توجد نسخ محفوظة بعد في «المستندات / ${BACKUP_DIR}». اضغط «حفظ نسخة (.json)» لإنشاء أول نسخة.</div>`;
+          listEl.innerHTML = `<div class="text-xs text-muted">لا توجد نسخ محفوظة بعد في «المستندات / ${BACKUP_DIR}». اضغط «حفظ نسخة (<bdi>.json</bdi>)» لإنشاء أول نسخة.</div>`;
           return;
         }
         const fileItemHtml = (f) => {
@@ -641,7 +708,7 @@ export function renderSettingsView({
           return `
             <div class="bk-file-item" data-bk-file="${escapeHtml(f.name)}">
               <div class="bk-file-info">
-                <div class="bk-file-name">${escapeHtml(f.name)}</div>
+                <div class="bk-file-name" dir="auto">${escapeHtml(f.name)}</div>
                 <div class="bk-file-meta">${escapeHtml(dateStr)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}${f.legacyDir ? ' • المجلد القديم' : ''}</div>
               </div>
               <div class="bk-file-actions">
@@ -877,7 +944,7 @@ export function renderSettingsView({
             refreshBackupStatusUi();
             showToast(`تم نسخ النسخة (v2 + SHA-256) للحافظة (${formatBytes(built.bytes)})`, 'ok', 3500);
           } else {
-            showToast('تعذر النسخ التلقائي للحافظة — استخدم حفظ نسخة (.json)', 'warn', 3800);
+            showToast('تعذر النسخ التلقائي للحافظة — استخدم حفظ نسخة (<bdi>.json</bdi>)', 'warn', 3800);
           }
         } catch (err) {
           showToast(err?.message || 'تعذر نسخ النسخة الاحتياطية', 'danger');
@@ -920,7 +987,7 @@ export function renderSettingsView({
             if (!isDriveConnected()) {
               await connectGoogleDrive();
               refreshDriveBox();
-              showToast('تم ربط حساب Google Drive. جارٍ رفع أول نسخة تلقائياً…', 'ok', 4600);
+              showToast('تم ربط حساب <bdi>Google Drive</bdi>. جارٍ رفع أول نسخة تلقائياً…', 'ok', 4600);
             }
             const res = await uploadBackupToDriveAuto({ format: selectedDriveFormat, includeApiKey });
             const lastEl = root.querySelector('#bk-drive-last-display');
@@ -950,7 +1017,9 @@ export function renderSettingsView({
           pill.addEventListener('click', () => {
             selectedDriveFormat = pill.dataset.bkDriveFmt === 'xlsx' ? 'xlsx' : 'json';
             root.querySelectorAll('[data-bk-drive-fmt]').forEach((pl) => {
-              pl.classList.toggle('active', pl.dataset.bkDriveFmt === selectedDriveFormat);
+              const active = pl.dataset.bkDriveFmt === selectedDriveFormat;
+              pl.classList.toggle('active', active);
+              pl.setAttribute('aria-pressed', String(active));
             });
           });
         });
@@ -985,8 +1054,8 @@ export function renderSettingsView({
       };
       bindDriveHandlers();
 
-      root.querySelector('#btn-bk-refresh-folder')?.addEventListener('click', () => {
-        renderSavedBackupsFolder();
+      root.querySelector('#btn-bk-refresh-folder')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, () => renderSavedBackupsFolder(), 'تعذّر تحديث قائمة النسخ المحفوظة');
       });
 
       root.querySelector('#btn-bk-prune-safety')?.addEventListener('click', async (ev) => {
@@ -1036,17 +1105,33 @@ export function renderSettingsView({
         }
       });
 
-      root.querySelector('#btn-backup-restore-text')?.addEventListener('click', async () => {
-        const text = root.querySelector('#backup-paste-input')?.value || '';
-        await confirmAndRestoreBackup(text, 'النص الملصوق');
+      root.querySelector('#btn-backup-restore-text')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          const text = root.querySelector('#backup-paste-input')?.value || '';
+          if (!text.trim()) {
+            showToast('الصق نص النسخة الاحتياطية أولاً', 'warn');
+            return;
+          }
+          await confirmAndRestoreBackup(text, 'النص الملصوق');
+        }, 'تعذّرت استعادة النص الملصوق');
       });
 
       if (hasNativeBackupFs) {
         renderSavedBackupsFolder();
       }
 
-      root.querySelector('#s-auto-update')?.addEventListener('change', (e) => {
-        onSaveSettings({ autoUpdate: e.target.checked });
+      root.querySelector('#s-auto-update')?.addEventListener('change', async (e) => {
+        const el = e.currentTarget;
+        const next = el.checked;
+        el.disabled = true;
+        try {
+          await onSaveSettings({ autoUpdate: next });
+        } catch {
+          el.checked = !next;
+          showToast('تعذّر حفظ خيار التحديث التلقائي', 'danger');
+        } finally {
+          el.disabled = false;
+        }
       });
 
       // Live OTA status subscription (updates version, status label & progress bar in place)
@@ -1096,9 +1181,12 @@ export function renderSettingsView({
 
         const pWrap = root.querySelector('#ota-progress-wrap');
         const pBar = root.querySelector('#ota-progress-bar');
+        const pTrack = root.querySelector('#ota-progress-track');
         const showBar = ota.status === 'downloading' || ota.status === 'applying';
+        const pct = Math.max(0, Math.min(100, Math.round(ota.progress || 0)));
         if (pWrap) pWrap.style.display = showBar ? 'block' : 'none';
-        if (pBar) pBar.style.width = `${Math.max(0, Math.min(100, ota.progress || 0))}%`;
+        if (pBar) pBar.style.width = `${pct}%`;
+        if (pTrack) pTrack.setAttribute('aria-valuenow', String(pct));
 
         const checkBtnSpan = root.querySelector('#btn-check-update span');
         const checkBtn = root.querySelector('#btn-check-update');
@@ -1148,11 +1236,15 @@ export function renderSettingsView({
         setTimeout(() => applyInstantUpdate(), 300);
       });
 
-      root.querySelector('#btn-install-pwa')?.addEventListener('click', async () => {
-        const res = await triggerInstallPrompt();
-        if (res.outcome === 'accepted') {
-          showToast('جاري تثبيت التطبيق على شاشة جهازك...', 'ok');
-        }
+      root.querySelector('#btn-install-pwa')?.addEventListener('click', (ev) => {
+        runSettingsOp(ev.currentTarget, async () => {
+          const res = await triggerInstallPrompt();
+          if (res?.outcome === 'accepted') {
+            showToast('جاري تثبيت التطبيق على شاشة جهازك...', 'ok');
+          } else if (res?.outcome === 'dismissed') {
+            showToast('أُلغي تثبيت التطبيق', 'warn');
+          }
+        }, 'تعذّر بدء تثبيت التطبيق');
       });
 
       ['#s-tax', '#s-tol', '#s-spike'].forEach((sel) => {
@@ -1183,36 +1275,66 @@ export function renderSettingsView({
         updateActiveModelLabel(modelPrefSelect.value || 'auto');
       });
 
-      root.querySelector('#btn-save-settings')?.addEventListener('click', () => {
-        if (!applyOtaUrlInput()) return;
-        const nextKey = root.querySelector('#s-gemini-key').value.trim();
-        const nextPref = root.querySelector('#s-ai-model-pref')?.value || 'auto';
-        const keyChanged = nextKey !== String(settings.geminiApiKey || '').trim();
-        if (keyChanged) clearGeminiModelCache();
-        updateActiveModelLabel(nextPref);
-
-        onSaveSettings({
-          aiMode: root.querySelector('#s-ai-mode').value,
-          aiModelPreference: nextPref,
-          geminiApiKey: nextKey,
-          storeName: root.querySelector('#s-store').value.trim() || 'متجرنا',
-          defaultCurrency: root.querySelector('#s-currency').value,
-          defaultTaxRate: Math.max(0, toNumber(root.querySelector('#s-tax').value, 0)),
-          roundingTolerance: Math.max(0, toNumber(root.querySelector('#s-tol').value, 0)),
-          priceSpikeThreshold: Math.max(1, toNumber(root.querySelector('#s-spike').value, 10)),
-          theme: root.querySelector('#s-theme').value,
-        });
-        showToast('تم حفظ الإعدادات بنجاح', 'ok');
-      });
-
-      root.querySelector('#btn-load-demo')?.addEventListener('click', () => {
-        onLoadDemo?.();
-      });
-
-      root.querySelector('#btn-clear-all')?.addEventListener('click', () => {
-        if (confirm('تحذير: سيتم مسح جميع الفواتير المحفوظة محلياً. هل تريد المتابعة؟')) {
-          onClearAll?.();
+      // حفظ الإعدادات: تحقق رقمي بحدود عربية واضحة (لا قيم افتراضية صامتة)،
+      // وانتظار اكتمال الحفظ قبل إعلان النجاح (المرحلة 4).
+      const parseBoundedSetting = (sel, { label, min, max }) => {
+        const el = root.querySelector(sel);
+        const raw = String(el?.value ?? '').trim();
+        const value = raw === '' ? NaN : toNumber(raw, NaN);
+        if (!Number.isFinite(value) || value < min || value > max) {
+          el?.classList.add('input-invalid');
+          el?.setAttribute('aria-invalid', 'true');
+          el?.focus();
+          throw new Error(`${label} يجب أن تكون رقماً بين ${min} و${max}. لم يُحفظ أي تعديل.`);
         }
+        el?.classList.remove('input-invalid');
+        el?.removeAttribute('aria-invalid');
+        return value;
+      };
+
+      const saveSettingsFromForm = async (btn) => {
+        await runSettingsOp(btn, async () => {
+          if (!applyOtaUrlInput()) return;
+          const defaultTaxRate = parseBoundedSetting('#s-tax', { label: 'الضريبة الافتراضية', min: 0, max: 100 });
+          const roundingTolerance = parseBoundedSetting('#s-tol', { label: 'هامش التقريب المسموح', min: 0, max: 100000 });
+          const priceSpikeThreshold = parseBoundedSetting('#s-spike', { label: 'تنبيه ارتفاع السعر', min: 0, max: 1000 });
+          const nextKey = root.querySelector('#s-gemini-key').value.trim();
+          const nextPref = root.querySelector('#s-ai-model-pref')?.value || 'auto';
+          const keyChanged = nextKey !== String(settings.geminiApiKey || '').trim();
+          if (keyChanged) clearGeminiModelCache();
+          updateActiveModelLabel(nextPref);
+          await onSaveSettings({
+            aiMode: root.querySelector('#s-ai-mode').value,
+            aiModelPreference: nextPref,
+            geminiApiKey: nextKey,
+            storeName: root.querySelector('#s-store').value.trim() || 'متجرنا',
+            defaultCurrency: root.querySelector('#s-currency').value,
+            defaultTaxRate,
+            roundingTolerance,
+            priceSpikeThreshold,
+            theme: root.querySelector('#s-theme').value,
+          });
+          setSettingsFormDirty(false);
+          refreshDirtyUi();
+          showToast('تم حفظ الإعدادات بنجاح', 'ok');
+        }, 'تعذّر حفظ الإعدادات — حاول مرة أخرى');
+      };
+      ['#btn-save-settings', '#btn-save-settings-ai', '#btn-save-settings-sticky'].forEach((sel) => {
+        root.querySelector(sel)?.addEventListener('click', (ev) => saveSettingsFromForm(ev.currentTarget));
+      });
+
+      root.querySelector('#btn-load-demo')?.addEventListener('click', (ev) => {
+        // التعطيل أثناء التشغيل يمنع النقر المزدوج؛ ومنع التكرار نفسه في main.
+        runSettingsOp(ev.currentTarget, () => onLoadDemo?.(), null);
+      });
+
+      root.querySelector('#btn-clear-all')?.addEventListener('click', (ev) => {
+        const count = storageStats?.count ?? 0;
+        const ok = confirm(
+          `تحذير: سيتم مسح جميع الفواتير المحفوظة محلياً (${count} فاتورة) نهائياً ولا يمكن التراجع.\n\nيُنصح بشدة بإنشاء نسخة احتياطية أولاً من قسم «النسخ الاحتياطي والاستعادة» أعلاه.\n\nهل تريد المتابعة بالمسح؟`
+        );
+        if (!ok) return;
+        runSettingsOp(ev.currentTarget, () => onClearAll?.(), null);
       });
 
       return () => {

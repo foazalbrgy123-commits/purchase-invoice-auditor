@@ -71,7 +71,11 @@ function getOrCreatePrintBanner() {
       <div class="pia-pb-track">
         <div class="pia-pb-fill" id="pia-pb-fill" style="width:0%;"></div>
       </div>
+      <button type="button" class="pia-pb-cancel" id="pia-pb-cancel">إلغاء الطباعة</button>
     `;
+    bannerEl.querySelector('#pia-pb-cancel')?.addEventListener('click', () => {
+      cancelAllPrintJobs();
+    });
     document.body.appendChild(bannerEl);
   }
   return bannerEl;
@@ -126,11 +130,47 @@ export function isPrinting() {
 export function getPrintQueueState() {
   return {
     printing: isPrinting(),
+    activeJobId: activeJob?.id || null,
     activeLabel: activeJob?.label || '',
+    cancelling: Boolean(activeJob?.abortController?.signal.aborted),
     pendingCount: queue.length,
     totalPendingIncludingActive: (activeJob ? 1 : 0) + queue.length,
     wakeLockActive: Boolean(wakeLockSentinel && !wakeLockSentinel.released),
   };
+}
+
+/**
+ * إلغاء المهمة النشطة فعلياً عبر AbortSignal يصل لدالة التشغيل
+ * (إرسال BLE يتوقف بين الحزم، وSPP الأصلي يُفصل) — لا مجرد إفراغ الطابور.
+ */
+export function cancelActivePrintJob() {
+  if (!activeJob) return false;
+  activeJob.abortController?.abort();
+  updateBannerUI({
+    visible: true,
+    pendingCount: queue.length,
+    text: 'جاري إلغاء الطباعة...',
+    state: 'error',
+  });
+  return true;
+}
+
+export function cancelPrintJob(jobId) {
+  const idx = queue.findIndex((j) => j.id === jobId);
+  if (idx >= 0) {
+    const [item] = queue.splice(idx, 1);
+    item.reject(new Error('أُلغيت الطباعة من الطابور.'));
+    return true;
+  }
+  if (activeJob?.id === jobId) return cancelActivePrintJob();
+  return false;
+}
+
+export function cancelAllPrintJobs() {
+  const hadActive = cancelActivePrintJob();
+  const hadPending = queue.length > 0;
+  cancelPendingPrintJobs();
+  return hadActive || hadPending;
 }
 
 export function cancelPendingPrintJobs() {
@@ -179,8 +219,20 @@ async function processNextJob() {
     });
   };
 
+  job.abortController = job.abortController || new AbortController();
   try {
-    const result = await job.run({ setProgress, jobId: job.id });
+    // سباق مع الإلغاء: حتى لو علّقت دالة التشغيل، تتحرر المهمة من الطابور
+    // بخطأ عربي واضح بدل تجميد الطباعة للأبد.
+    const result = await Promise.race([
+      job.run({ setProgress, jobId: job.id, signal: job.abortController.signal }),
+      new Promise((_, reject) => {
+        job.abortController.signal.addEventListener(
+          'abort',
+          () => reject(new Error('أُلغيت الطباعة.')),
+          { once: true }
+        );
+      }),
+    ]);
     job.resolve(result);
     if (queue.length === 0) {
       updateBannerUI({
@@ -197,7 +249,7 @@ async function processNextJob() {
     if (queue.length === 0) {
       updateBannerUI({
         visible: true,
-        text: 'تعذرت الطباعة',
+        text: job.abortController?.signal.aborted ? 'أُلغيت الطباعة' : 'تعذرت الطباعة',
         percent: 0,
         pendingCount: 0,
         state: 'error',
@@ -223,7 +275,7 @@ export function enqueuePrintJob(run, { label = 'فاتورة حرارية', bann
   const id = ++jobCounter;
 
   const promise = new Promise((resolve, reject) => {
-    queue.push({ id, label, bannerText, run, resolve, reject });
+    queue.push({ id, label, bannerText, run, resolve, reject, abortController: new AbortController() });
     if (activeJob) {
       updateBannerUI({
         visible: true,
