@@ -16,11 +16,13 @@ import {
   isNativeFilesystemAvailable,
   isValidEmail,
   listSavedBackups,
+  pruneAutoSafetyBackups,
   readSavedBackupJson,
   safeRestoreBackup,
   sendBackupToEmail,
   setBackupEmail,
   setIncludeApiKeyPref,
+  setLastBackupAt,
   shareSavedBackupFile,
   validateAndParseBackup,
 } from '../core/backupService.js';
@@ -375,12 +377,13 @@ export function renderSettingsView({
           يحفظ جميع جداول <strong>IndexedDB</strong> (فواتير المشتريات، البنود، الأصناف، <code>itemPacks</code>، <code>customItems</code>، المبيعات، العملاء والديون) مع إعدادات التطبيق. يتم استبعاد مفتاح API افتراضياً لحماية خصوصيتك.
         </p>
 
-        <label class="bk-api-toggle">
-          <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
-          <span>تضمين مفتاح Gemini API داخل ملف النسخة (اختياري)</span>
-        </label>
-
-        <div class="stack-sm">
+        <!-- 1) Create a backup -->
+        <div class="bk-section">
+          <h4 class="bk-section-title">١ · إنشاء نسخة احتياطية</h4>
+          <label class="bk-api-toggle">
+            <input type="checkbox" id="bk-include-api-key" ${bkIncludeApiKey ? 'checked' : ''} />
+            <span>تضمين مفتاح Gemini API داخل ملف النسخة (اختياري)</span>
+          </label>
           <div class="form-grid-2">
             <button type="button" class="btn btn-primary btn-sm" id="btn-backup-export-file">
               ${icon('download')} حفظ نسخة (.json)
@@ -389,58 +392,78 @@ export function renderSettingsView({
               ${icon('fileSpreadsheet')} تصدير Excel (.xlsx)
             </button>
           </div>
-          <div class="form-grid-2">
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-backup-import-file">
-              ${icon('upload')} استعادة نسخة (.json)
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-backup-copy-text">
-              ${icon('copy')} نسخ كنص (للحافظة)
-            </button>
-          </div>
-          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
-        </div>
-
-        <div class="divider" style="margin:4px 0;"></div>
-
-        <!-- Backup Email Section -->
-        <div class="bk-email-box">
-          <div class="row-between">
-            <span class="text-xs fw-bold" style="color:var(--ink-secondary);display:inline-flex;align-items:center;gap:5px;">
-              ${icon('mail')} إرسال النسخة للبريد الإلكتروني
-            </span>
-          </div>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input
-              type="email"
-              id="s-backup-email"
-              class="input flex-1"
-              dir="ltr"
-              placeholder="example@gmail.com"
-              value="${escapeHtml(bkEmail)}"
-              style="min-height:38px;font-size:0.82rem;"
-            />
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-save-backup-email" style="flex-shrink:0;min-height:38px;">
-              حفظ
-            </button>
-          </div>
-          <div class="bk-format-seg" role="group" aria-label="صيغة الإرسال للبريد">
-            <button type="button" class="bk-format-pill active" data-bk-mail-fmt="json">ملف استعادة (.json)</button>
-            <button type="button" class="bk-format-pill" data-bk-mail-fmt="xlsx">تقرير Excel (.xlsx)</button>
-          </div>
-          <button type="button" class="btn bk-email-btn btn-block btn-sm" id="btn-backup-send-email">
-            ${icon('mail')} إرسال النسخة للبريد الإلكتروني
+          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-copy-text">
+            ${icon('copy')} نسخ النسخة كنص (للحافظة)
           </button>
         </div>
 
-        <div class="divider" style="margin:4px 0;"></div>
+        <!-- 2) Restore a backup -->
+        <div class="bk-section">
+          <h4 class="bk-section-title">٢ · استعادة نسخة</h4>
+          <p class="text-xs text-muted" style="margin:0;">
+            يدعم النسخ الحالية (v2 مع بصمة SHA-256) والنسخ القديمة (v1) على حد سواء. قبل أي استعادة تُحفظ نسخة أمان من بياناتك الحالية، وتتوقف العملية إن تعذّر حفظها.
+          </p>
+          <button type="button" class="btn btn-secondary btn-block btn-sm" id="btn-backup-import-file">
+            ${icon('upload')} اختيار ملف نسخة (.json) واستعادته
+          </button>
+          <input type="file" id="backup-file-input" accept=".json,application/json,text/plain" class="sr-only" />
+          <details>
+            <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص JSON</summary>
+            <div class="stack-sm mt-1">
+              <textarea
+                id="backup-paste-input"
+                class="textarea"
+                dir="ltr"
+                placeholder='{"meta":{"schemaVersion":2,...},"data":{...},"integrity":{"sha256":"..."}}'
+                style="min-height:76px;font-size:0.74rem;font-family:monospace;"
+              ></textarea>
+              <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
+                ${icon('checkCircle')} فحص واستعادة النص
+              </button>
+            </div>
+          </details>
+        </div>
 
-        <!-- Saved Backups Folder (Android Documents/Taawon_Backups) -->
-        <div class="stack-sm">
-          <div class="row-between">
-            <span class="text-xs fw-bold" style="color:var(--ink-secondary);display:inline-flex;align-items:center;gap:5px;">
-              ${icon('folder')} مجلد النسخ المحفوظة (<code dir="ltr" style="font-size:0.7rem;">Documents/${BACKUP_DIR}/</code>)
-            </span>
-            ${hasNativeBackupFs ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-bk-refresh-folder" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('refresh')} تحديث</button>` : ''}
+        <!-- 3) Email a backup -->
+        <div class="bk-section">
+          <h4 class="bk-section-title">٣ · إرسال النسخة للبريد الإلكتروني</h4>
+          <div class="bk-email-box">
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input
+                type="email"
+                id="s-backup-email"
+                class="input flex-1"
+                dir="ltr"
+                placeholder="example@gmail.com"
+                value="${escapeHtml(bkEmail)}"
+                style="min-height:38px;font-size:0.82rem;"
+              />
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-save-backup-email" style="flex-shrink:0;min-height:38px;">
+                حفظ
+              </button>
+            </div>
+            <div class="bk-format-seg" role="group" aria-label="صيغة الإرسال للبريد">
+              <button type="button" class="bk-format-pill active" data-bk-mail-fmt="json">ملف استعادة (.json)</button>
+              <button type="button" class="bk-format-pill" data-bk-mail-fmt="xlsx">تقرير Excel (.xlsx)</button>
+            </div>
+            <button type="button" class="btn bk-email-btn btn-block btn-sm" id="btn-backup-send-email">
+              ${icon('mail')} إرسال النسخة للبريد الإلكتروني
+            </button>
+          </div>
+        </div>
+
+        <!-- 4) Saved backups folder (Android Documents/Taawon_Backups) -->
+        <div class="bk-section">
+          <div class="row-between wrap" style="gap:6px;">
+            <h4 class="bk-section-title" style="margin:0;">٤ · النسخ المحفوظة (<code dir="ltr" style="font-size:0.7rem;">Documents/${BACKUP_DIR}/</code>)</h4>
+            ${
+              hasNativeBackupFs
+                ? `<span class="row" style="gap:6px;">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-prune-safety" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('trash')} تنظيف نسخ الأمان</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-refresh-folder" style="min-height:28px;padding:0 8px;font-size:0.72rem;">${icon('refresh')} تحديث</button>
+                  </span>`
+                : ''
+            }
           </div>
           <div id="bk-folder-list" class="bk-folder-list">
             ${
@@ -450,22 +473,6 @@ export function renderSettingsView({
             }
           </div>
         </div>
-
-        <details style="margin-top:2px;">
-          <summary class="text-xs fw-bold text-muted" style="cursor:pointer;padding:4px 0;">استعادة متقدمة عبر لصق نص JSON</summary>
-          <div class="stack-sm mt-1">
-            <textarea
-              id="backup-paste-input"
-              class="textarea"
-              dir="ltr"
-              placeholder='{"meta":{"schemaVersion":2,...},"data":{...},"integrity":{"sha256":"..."}}'
-              style="min-height:76px;font-size:0.74rem;font-family:monospace;"
-            ></textarea>
-            <button type="button" class="btn btn-primary btn-block btn-sm" id="btn-backup-restore-text">
-              ${icon('checkCircle')} فحص واستعادة النص
-            </button>
-          </div>
-        </details>
       </section>
 
       <!-- Ultra-fast Local Storage Meter -->
@@ -545,32 +552,51 @@ export function renderSettingsView({
           listEl.innerHTML = `<div class="text-xs text-muted">لا توجد نسخ محفوظة داخل <code>Documents/${BACKUP_DIR}/</code> بعد. اضغط «حفظ نسخة (.json)» لإنشاء أول نسخة.</div>`;
           return;
         }
-        listEl.innerHTML = files
-          .slice(0, 15)
-          .map((f) => {
-            const isJson = /\.json$/i.test(f.name);
-            const dateStr = f.mtime
-              ? new Date(f.mtime).toLocaleString('ar-YE', {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              : 'محفوظ محلياً';
-            const sizeStr = f.size > 0 ? formatBytes(f.size) : '';
-            return `
-              <div class="bk-file-item" data-bk-file="${escapeHtml(f.name)}">
-                <div class="bk-file-info">
-                  <div class="bk-file-name">${escapeHtml(f.name)}</div>
-                  <div class="bk-file-meta">${escapeHtml(dateStr)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</div>
-                </div>
-                <div class="bk-file-actions">
-                  <button type="button" class="bk-icon-act" data-bk-act="share" data-bk-name="${escapeHtml(f.name)}" title="مشاركة" aria-label="مشاركة ${escapeHtml(f.name)}">${icon('share')}</button>
-                  ${isJson ? `<button type="button" class="bk-icon-act" data-bk-act="restore" data-bk-name="${escapeHtml(f.name)}" title="استعادة" aria-label="استعادة ${escapeHtml(f.name)}">${icon('upload')}</button>` : ''}
-                  <button type="button" class="bk-icon-act danger" data-bk-act="delete" data-bk-name="${escapeHtml(f.name)}" title="حذف" aria-label="حذف ${escapeHtml(f.name)}">${icon('trash')}</button>
-                </div>
+        const fileItemHtml = (f) => {
+          const isJson = /\.json$/i.test(f.name);
+          const dateStr = f.mtime
+            ? new Date(f.mtime).toLocaleString('ar-YE', {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : 'محفوظ محلياً';
+          const sizeStr = f.size > 0 ? formatBytes(f.size) : '';
+          return `
+            <div class="bk-file-item" data-bk-file="${escapeHtml(f.name)}">
+              <div class="bk-file-info">
+                <div class="bk-file-name">${escapeHtml(f.name)}</div>
+                <div class="bk-file-meta">${escapeHtml(dateStr)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</div>
               </div>
+              <div class="bk-file-actions">
+                <button type="button" class="bk-icon-act" data-bk-act="share" data-bk-name="${escapeHtml(f.name)}" title="مشاركة" aria-label="مشاركة ${escapeHtml(f.name)}">${icon('share')}</button>
+                ${isJson ? `<button type="button" class="bk-icon-act" data-bk-act="restore" data-bk-name="${escapeHtml(f.name)}" title="استعادة" aria-label="استعادة ${escapeHtml(f.name)}">${icon('upload')}</button>` : ''}
+                <button type="button" class="bk-icon-act danger" data-bk-act="delete" data-bk-name="${escapeHtml(f.name)}" title="حذف" aria-label="حذف ${escapeHtml(f.name)}">${icon('trash')}</button>
+              </div>
+            </div>
+          `;
+        };
+
+        // Grouped by kind (manual / auto-safety / Excel) so safety snapshots
+        // never bury the backups the user deliberately created.
+        const groupOrder = ['manual', 'safety', 'excel', 'other'];
+        const perGroupLimit = 10;
+        listEl.innerHTML = groupOrder
+          .map((kind) => {
+            const groupFiles = files.filter((f) => (f.kind || 'other') === kind);
+            if (!groupFiles.length) return '';
+            const label = groupFiles[0].kindLabel || kind;
+            const shown = groupFiles.slice(0, perGroupLimit);
+            const hiddenCount = groupFiles.length - shown.length;
+            return `
+              <div class="bk-file-group-title">
+                <span>${escapeHtml(label)}</span>
+                <span class="bk-file-group-count num">${groupFiles.length}</span>
+              </div>
+              ${shown.map(fileItemHtml).join('')}
+              ${hiddenCount > 0 ? `<div class="text-xs text-muted">و${hiddenCount} ملفاً أقدم في هذا القسم (الأحدث أولاً).</div>` : ''}
             `;
           })
           .join('');
@@ -636,8 +662,8 @@ export function renderSettingsView({
               <div class="alert-item warn">
                 ${icon('shield')}
                 <div>
-                  <div class="alert-title">تم التحقق من بصمة السلامة (SHA-256) بنجاح ✓</div>
-                  <div class="alert-desc">قبل استبدال بياناتك بـ <strong>${escapeHtml(sourceLabel)}</strong>، سيقوم التطبيق تلقائياً بحفظ نسخة أمان طارئة من وضعك الحالي باسم <code dir="ltr">Taawon_AutoSafety_*.json</code>.</div>
+                  <div class="alert-title">${check.integrityOk ? 'تم التحقق من بصمة السلامة (SHA-256) بنجاح ✓' : 'نسخة قديمة — تم تحويلها للصيغة الحالية'}</div>
+                  <div class="alert-desc">${check.integrityOk ? '' : 'هذه النسخة من إصدار أقدم ولا تحمل بصمة سلامة، لذا راجع الأعداد أدناه بعناية قبل التأكيد. '}قبل استبدال بياناتك بـ <strong>${escapeHtml(sourceLabel)}</strong>، سيقوم التطبيق تلقائياً بحفظ نسخة أمان طارئة من وضعك الحالي باسم <code dir="ltr">Taawon_AutoSafety_*.json</code>، وسيتوقف إن تعذّر حفظها.</div>
                 </div>
               </div>
               <table class="bk-compare-table">
@@ -740,6 +766,9 @@ export function renderSettingsView({
           const built = await buildBackupPayload({ includeApiKey });
           const copied = await copyToClipboard(built.json);
           if (copied) {
+            // A copied backup is a backup: refresh the staleness badge too.
+            setLastBackupAt(built.payload.meta.createdAtISO);
+            refreshBackupStatusUi();
             showToast(`تم نسخ النسخة (v2 + SHA-256) للحافظة (${formatBytes(built.bytes)})`, 'ok', 3500);
           } else {
             showToast('تعذر النسخ التلقائي للحافظة — استخدم حفظ نسخة (.json)', 'warn', 3800);
@@ -805,6 +834,27 @@ export function renderSettingsView({
 
       root.querySelector('#btn-bk-refresh-folder')?.addEventListener('click', () => {
         renderSavedBackupsFolder();
+      });
+
+      root.querySelector('#btn-bk-prune-safety')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        if (!confirm('سيتم حذف نسخ الأمان التلقائية القديمة والإبقاء على أحدث 5 منها. النسخ اليدوية وتقارير Excel لن تُمس. متابعة؟')) return;
+        btn.disabled = true;
+        try {
+          const res = await pruneAutoSafetyBackups({ keep: 5 });
+          showToast(
+            res.deleted.length
+              ? `تم حذف ${res.deleted.length} نسخة أمان قديمة (المتبقي ${res.kept})`
+              : 'لا توجد نسخ أمان قديمة لحذفها',
+            'ok',
+            3600
+          );
+          await renderSavedBackupsFolder();
+        } catch (err) {
+          showToast(err?.message || 'تعذر تنظيف نسخ الأمان', 'danger');
+        } finally {
+          btn.disabled = false;
+        }
       });
 
       const backupFileInput = root.querySelector('#backup-file-input');

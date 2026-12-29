@@ -34,7 +34,9 @@ function pad2(n) {
 export function formatLocalStamp(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date);
   const datePart = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-  const timePart = `${pad2(d.getHours())}-${pad2(d.getMinutes())}`;
+  // Seconds are included so two backups created within the same minute
+  // never collide on (and silently overwrite) the same filename.
+  const timePart = `${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
   return { datePart, timePart };
 }
 
@@ -49,8 +51,41 @@ export function getAutoSafetyFilename(date = new Date()) {
 }
 
 export function getExcelReportFilename(date = new Date()) {
-  const { datePart } = formatLocalStamp(date);
-  return `Taawon_Report_${datePart}.xlsx`;
+  const { datePart, timePart } = formatLocalStamp(date);
+  return `Taawon_Report_${datePart}_${timePart}.xlsx`;
+}
+
+// Saved files are grouped in the UI by kind so manual backups, automatic
+// pre-restore safety snapshots and Excel reports never blur together.
+export const BACKUP_FILE_KINDS = {
+  manual: { kind: 'manual', label: 'نسخ يدوية' },
+  safety: { kind: 'safety', label: 'نسخ أمان تلقائية' },
+  excel: { kind: 'excel', label: 'تقارير Excel' },
+  other: { kind: 'other', label: 'ملفات أخرى' },
+};
+
+export function classifySavedBackupFile(filename) {
+  const name = String(filename || '');
+  if (/^Taawon_AutoSafety_.*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.safety };
+  if (/^Taawon_Backup_.*\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.manual };
+  if (/\.xlsx$/i.test(name)) return { ...BACKUP_FILE_KINDS.excel };
+  if (/\.json$/i.test(name)) return { ...BACKUP_FILE_KINDS.manual };
+  return { ...BACKUP_FILE_KINDS.other };
+}
+
+export const AUTO_SAFETY_KEEP_COUNT = 5;
+
+/**
+ * Pure retention selector: given saved-file entries (newest first, as
+ * listSavedBackups returns them), returns the automatic safety snapshots
+ * beyond the newest `keep` that are safe to delete. Manual backups and
+ * Excel reports are never selected.
+ */
+export function selectAutoSafetyFilesToPrune(files = [], keep = AUTO_SAFETY_KEEP_COUNT) {
+  const keepCount = Math.max(0, Math.floor(Number(keep) || 0));
+  return (Array.isArray(files) ? files : [])
+    .filter((f) => classifySavedBackupFile(f?.name).kind === 'safety')
+    .slice(keepCount);
 }
 
 // ============================================================================
@@ -322,7 +357,9 @@ function readLocalStorageFiltered({ includeApiKey = false } = {}) {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (!key) continue;
+      // Only this app's own keys belong in a backup; anything else sharing
+      // the origin must not be captured or later restored over.
+      if (!key || !key.startsWith('pia_')) continue;
       if (!includeApiKey && SECRET_KEY_PATTERN.test(key)) continue;
       let val = localStorage.getItem(key);
       if (val === null) continue;
@@ -643,6 +680,10 @@ export async function listSavedBackups() {
         };
       })
       .filter((f) => f.name && /\.(json|xlsx)$/i.test(f.name))
+      .map((f) => {
+        const { kind, label } = classifySavedBackupFile(f.name);
+        return { ...f, kind, kindLabel: label };
+      })
       .sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || b.name.localeCompare(a.name));
 
     return {
@@ -679,6 +720,28 @@ export async function deleteSavedBackupFile(filename) {
     directory: fsMod.Directory.Documents,
   });
   return { ok: true };
+}
+
+/**
+ * Deletes automatic pre-restore safety snapshots beyond the newest `keep`.
+ * Manual backups and Excel reports are never touched. No-op off Android,
+ * where the saved-backups folder is not listable.
+ */
+export async function pruneAutoSafetyBackups({ keep = AUTO_SAFETY_KEEP_COUNT } = {}) {
+  const { available, files } = await listSavedBackups();
+  if (!available) return { ok: true, available: false, deleted: [], kept: 0 };
+  const toDelete = selectAutoSafetyFilesToPrune(files, keep);
+  const deleted = [];
+  for (const file of toDelete) {
+    try {
+      await deleteSavedBackupFile(file.name);
+      deleted.push(file.name);
+    } catch {
+      // A single undeletable snapshot must not block the rest.
+    }
+  }
+  const safetyCount = files.filter((f) => f.kind === 'safety').length;
+  return { ok: true, available: true, deleted, kept: safetyCount - deleted.length };
 }
 
 export async function shareSavedBackupFile(filename, { email = '' } = {}) {
@@ -989,8 +1052,156 @@ export async function sendBackupToEmail({
 }
 
 // ============================================================================
-// Strict Integrity Validation (SHA-256) & Safe Restore (+ Auto Safety Snapshot)
+// Backup Validation (v2 SHA-256 + legacy v1/array/object conversion) &
+// Safe Restore (+ Auto Safety Snapshot)
 // ============================================================================
+// Identity field per known IndexedDB store. Rows without one cannot be
+// restored (replaceAllIndexedDBData drops them), so validation normalizes
+// them away up front and the preview counts match what will actually land.
+const STORE_IDENTITY_FIELDS = {
+  invoices: 'id',
+  sales: 'id',
+  settings: 'key',
+  salePrices: 'key',
+  customItems: 'key',
+  itemPacks: 'key',
+};
+
+function normalizeStoreRows(rows, identityField) {
+  const byIdentity = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const identity = row[identityField];
+    if (identity === undefined || identity === null || identity === '') continue;
+    // Last occurrence wins, mirroring IndexedDB put() during restore.
+    byIdentity.set(String(identity), row);
+  }
+  return Array.from(byIdentity.values());
+}
+
+function normalizeLocalStorageDump(rawDump) {
+  const out = {};
+  if (!rawDump || typeof rawDump !== 'object' || Array.isArray(rawDump)) return out;
+  for (const [key, value] of Object.entries(rawDump)) {
+    // Only this app's own keys are ever restored; a backup must not be able
+    // to write arbitrary keys into the origin's localStorage.
+    if (!key.startsWith('pia_')) continue;
+    out[key] = typeof value === 'string' ? value : JSON.stringify(value);
+  }
+  return out;
+}
+
+/**
+ * Normalizes raw backup `data` into the canonical v2 shape. Returns
+ * { data } or { error } when a known store has an invalid type.
+ */
+function normalizeBackupData(rawData) {
+  const data = {};
+  for (const [storeName, identityField] of Object.entries(STORE_IDENTITY_FIELDS)) {
+    const rows = rawData?.[storeName];
+    if (rows !== undefined && !Array.isArray(rows)) {
+      return { error: `بيانات جدول «${storeName}» في النسخة الاحتياطية غير صالحة.` };
+    }
+    data[storeName] = normalizeStoreRows(rows, identityField);
+  }
+  // Preserve any extra dynamic object stores verbatim.
+  for (const [storeName, rows] of Object.entries(rawData || {})) {
+    if (
+      !(storeName in STORE_IDENTITY_FIELDS) &&
+      storeName !== 'customersAndDebts' &&
+      storeName !== 'localStorage' &&
+      Array.isArray(rows)
+    ) {
+      data[storeName] = rows;
+    }
+  }
+  // Derived data is always rebuilt from sales, never trusted from the file.
+  data.customersAndDebts = buildCustomersAndDebts(data.sales);
+  data.localStorage = normalizeLocalStorageDump(rawData?.localStorage);
+  return { data };
+}
+
+function countBackupRecords(data) {
+  let total = Object.keys(data.localStorage || {}).length;
+  for (const storeName of Object.keys(STORE_IDENTITY_FIELDS)) {
+    total += Array.isArray(data[storeName]) ? data[storeName].length : 0;
+  }
+  return total;
+}
+
+function detectIncludesApiKey(data) {
+  const settingsRow = (data.settings || []).find((r) => r?.key === 'geminiApiKey');
+  if (typeof settingsRow?.value === 'string' && settingsRow.value) return true;
+  return Object.keys(data.localStorage || {}).some((k) => SECRET_KEY_PATTERN.test(k));
+}
+
+async function buildValidatedBackupResult({ data, meta, format, integrityOk }) {
+  const stats = computeDatasetStats(data);
+  const sha256 = await computeSha256Hex(JSON.stringify(data));
+  const fullMeta = { ...meta, counts: stats.counts, totals: stats.totals };
+  return {
+    ok: true,
+    format,
+    legacy: format !== 'v2',
+    integrityOk,
+    sha256,
+    meta: fullMeta,
+    payload: {
+      meta: fullMeta,
+      data,
+      integrity: { algorithm: 'sha256', sha256 },
+    },
+  };
+}
+
+/**
+ * Converts pre-v2 backup shapes into canonical v2 data:
+ * 1) v1 full backup ({ app, schemaVersion: 1, indexedDB: {...}, localStorage })
+ * 2) Legacy object ({ invoices: [...], sales: [...], settings: {...}|[...] })
+ * 3) Legacy raw array of invoices ([...])
+ * Returns { rawData, createdAtISO, sourceSchemaVersion, format },
+ * { error } for a recognizable-but-foreign file, or null when unrecognized.
+ */
+function convertLegacyBackup(parsed) {
+  if (Array.isArray(parsed)) {
+    return {
+      format: 'legacy-array',
+      sourceSchemaVersion: 'legacy',
+      createdAtISO: '',
+      rawData: { invoices: parsed },
+    };
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  if (parsed.indexedDB && typeof parsed.indexedDB === 'object' && !Array.isArray(parsed.indexedDB)) {
+    if (parsed.app && parsed.app !== BACKUP_APP_ID) {
+      return { error: 'تم رفض الملف: هذه النسخة الاحتياطية صادرة من تطبيق مختلف.' };
+    }
+    return {
+      format: 'v1',
+      sourceSchemaVersion: 1,
+      createdAtISO: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '',
+      rawData: { ...parsed.indexedDB, localStorage: parsed.localStorage },
+    };
+  }
+
+  if (Array.isArray(parsed.invoices) || Array.isArray(parsed.sales)) {
+    const settings = Array.isArray(parsed.settings)
+      ? parsed.settings
+      : parsed.settings && typeof parsed.settings === 'object'
+        ? Object.entries(parsed.settings).map(([key, value]) => ({ key, value }))
+        : [];
+    return {
+      format: 'legacy-object',
+      sourceSchemaVersion: 'legacy',
+      createdAtISO: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '',
+      rawData: { ...parsed, settings },
+    };
+  }
+
+  return null;
+}
+
 export async function validateAndParseBackup(rawInput) {
   const text = String(rawInput || '').trim();
   if (!text) {
@@ -1004,21 +1215,44 @@ export async function validateAndParseBackup(rawInput) {
     return { ok: false, error: 'الملف تالف أو ليس بصيغة JSON صالحة.' };
   }
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, error: 'بنية ملف النسخة الاحتياطية غير صالحة.' };
+  const meta = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.meta : null;
+  const rawData = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.data : null;
+
+  // --- Legacy shapes (no v2 meta/data envelope): convert, then validate. ---
+  if (!meta || !rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
+    const legacy = convertLegacyBackup(parsed);
+    if (!legacy) {
+      return {
+        ok: false,
+        error: 'هذا الملف لا يبدو نسخة احتياطية صالحة من تطبيق مدقق الفواتير والكاشير.',
+      };
+    }
+    if (legacy.error) return { ok: false, error: legacy.error };
+
+    const normalized = normalizeBackupData(legacy.rawData);
+    if (normalized.error) return { ok: false, error: normalized.error };
+    if (countBackupRecords(normalized.data) === 0) {
+      return { ok: false, error: 'النسخة الاحتياطية فارغة ولا تحتوي على أي بيانات لاستعادتها.' };
+    }
+    return buildValidatedBackupResult({
+      data: normalized.data,
+      format: legacy.format,
+      // Legacy files carry no integrity hash; the UI must say so instead of
+      // claiming a SHA-256 verification that never happened.
+      integrityOk: false,
+      meta: {
+        schemaVersion: BACKUP_SCHEMA_VERSION,
+        sourceSchemaVersion: legacy.sourceSchemaVersion,
+        appName: BACKUP_APP_NAME,
+        appId: BACKUP_APP_ID,
+        appVersion: 'legacy',
+        createdAtISO: legacy.createdAtISO,
+        includesApiKey: detectIncludesApiKey(normalized.data),
+      },
+    });
   }
 
-  const meta = parsed.meta;
-  const data = parsed.data;
-  const integrity = parsed.integrity;
-
-  if (!meta || typeof meta !== 'object' || !data || typeof data !== 'object' || Array.isArray(data)) {
-    return {
-      ok: false,
-      error: 'هذا الملف غير مطابق لبنية النسخة الاحتياطية v2 أو يخص تطبيقاً آخر.',
-    };
-  }
-
+  // --- Current v2 envelope: strict identity, schema and SHA-256 checks. ---
   if (meta.appName !== BACKUP_APP_NAME && meta.appId !== BACKUP_APP_ID) {
     return {
       ok: false,
@@ -1026,14 +1260,21 @@ export async function validateAndParseBackup(rawInput) {
     };
   }
 
-  if (Number(meta.schemaVersion) !== BACKUP_SCHEMA_VERSION) {
+  const schemaVersion = Number(meta.schemaVersion);
+  if (Number.isFinite(schemaVersion) && schemaVersion > BACKUP_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      error: `هذه النسخة من إصدار أحدث (v${schemaVersion}) — حدّث التطبيق أولاً ثم أعد الاستعادة.`,
+    };
+  }
+  if (schemaVersion !== BACKUP_SCHEMA_VERSION) {
     return {
       ok: false,
       error: `إصدار مخطط النسخة غير مدعوم (${meta.schemaVersion ?? 'غير معروف'}).`,
     };
   }
 
-  const claimedHash = String(integrity?.sha256 || '').trim().toLowerCase();
+  const claimedHash = String(parsed.integrity?.sha256 || '').trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(claimedHash)) {
     return {
       ok: false,
@@ -1041,7 +1282,7 @@ export async function validateAndParseBackup(rawInput) {
     };
   }
 
-  const computedHash = await computeSha256Hex(JSON.stringify(data));
+  const computedHash = await computeSha256Hex(JSON.stringify(rawData));
   if (computedHash !== claimedHash) {
     return {
       ok: false,
@@ -1049,26 +1290,23 @@ export async function validateAndParseBackup(rawInput) {
     };
   }
 
-  const verifiedStats = computeDatasetStats(data);
-  return {
-    ok: true,
+  const normalized = normalizeBackupData(rawData);
+  if (normalized.error) return { ok: false, error: normalized.error };
+  if (countBackupRecords(normalized.data) === 0) {
+    return { ok: false, error: 'النسخة الاحتياطية فارغة ولا تحتوي على أي بيانات لاستعادتها.' };
+  }
+
+  return buildValidatedBackupResult({
+    data: normalized.data,
+    format: 'v2',
     integrityOk: true,
-    sha256: computedHash,
     meta: {
       ...meta,
-      counts: verifiedStats.counts,
-      totals: verifiedStats.totals,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      sourceSchemaVersion: BACKUP_SCHEMA_VERSION,
+      includesApiKey: Boolean(meta.includesApiKey) || detectIncludesApiKey(normalized.data),
     },
-    payload: {
-      meta: {
-        ...meta,
-        counts: verifiedStats.counts,
-        totals: verifiedStats.totals,
-      },
-      data,
-      integrity: { algorithm: 'sha256', sha256: computedHash },
-    },
-  };
+  });
 }
 
 export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = true } = {}) {
@@ -1094,6 +1332,8 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
   }
 
   // 2. Save automatic emergency safety snapshot of CURRENT state before replacing anything!
+  // If that snapshot cannot be saved, abort: restoring without a way back
+  // is exactly the data-loss scenario the snapshot exists to prevent.
   let safetySnapshot = null;
   if (saveSafetySnapshot) {
     try {
@@ -1104,7 +1344,12 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
         mimeType: 'application/json;charset=utf-8',
       });
     } catch {
-      safetySnapshot = { ok: false, error: 'تعذر حفظ نسخة الأمان الطارئة' };
+      safetySnapshot = null;
+    }
+    if (!safetySnapshot?.ok) {
+      throw new Error(
+        'تم إلغاء الاستعادة: تعذر حفظ نسخة الأمان من بياناتك الحالية أولاً، فلم يتم تغيير أي شيء. حرّر مساحة أو جرّب حفظ نسخة يدوية ثم أعد المحاولة.'
+      );
     }
   }
 
@@ -1143,20 +1388,34 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
       const v = localStorage.getItem(k);
       if (v !== null) savedMeta[k] = v;
     }
-    const entries = Object.entries(lsDump);
-    if (entries.length > 0) {
-      const toRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith('pia_') && !PRESERVED_META_LS_KEYS.has(k)) {
-          toRemove.push(k);
-        }
+    // Exact restore: clear this app's current keys even when the backup
+    // carries none, so stale settings from the pre-restore state cannot
+    // leak into the restored one. Backup metadata keys are preserved.
+    const toRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('pia_') && !PRESERVED_META_LS_KEYS.has(k)) {
+        toRemove.push(k);
       }
-      for (const k of toRemove) localStorage.removeItem(k);
-      for (const [k, v] of entries) {
-        if (!k || PRESERVED_META_LS_KEYS.has(k)) continue;
-        localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
-        restoredLsKeys += 1;
+    }
+    for (const k of toRemove) localStorage.removeItem(k);
+    for (const [k, v] of Object.entries(lsDump)) {
+      if (!k.startsWith('pia_') || PRESERVED_META_LS_KEYS.has(k)) continue;
+      localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+      restoredLsKeys += 1;
+    }
+    // Mirror critical settings that may exist only in IndexedDB (legacy
+    // backups in particular) into the localStorage keys the UI reads first.
+    const themeRow = incomingSettings.find((r) => r?.key === 'theme');
+    if (themeRow?.value && !localStorage.getItem('pia_theme')) {
+      localStorage.setItem('pia_theme', String(themeRow.value));
+    }
+    const designRow = incomingSettings.find((r) => r?.key === 'documentDesignSettings');
+    if (designRow?.value && !localStorage.getItem('pia_thermal_print_settings')) {
+      try {
+        localStorage.setItem('pia_thermal_print_settings', JSON.stringify(designRow.value));
+      } catch {
+        // ignore quota error
       }
     }
     for (const [k, v] of Object.entries(savedMeta)) {
@@ -1164,9 +1423,22 @@ export async function safeRestoreBackup(validatedResult, { saveSafetySnapshot = 
     }
   }
 
+  // Retention: keep only the newest safety snapshots so the folder does
+  // not grow without bound across repeated restores.
+  let prunedSafetySnapshots = 0;
+  if (saveSafetySnapshot) {
+    try {
+      const pruned = await pruneAutoSafetyBackups();
+      prunedSafetySnapshots = pruned.deleted.length;
+    } catch {
+      prunedSafetySnapshots = 0;
+    }
+  }
+
   return {
     ok: true,
     safetySnapshot,
+    prunedSafetySnapshots,
     counts: {
       ...payload.meta.counts,
       ...restoredCounts,
