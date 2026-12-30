@@ -925,6 +925,66 @@ export function getSalePriceSync(name, unit) {
   return salePricesCache.get(key) || null;
 }
 
+/**
+ * Finds the most recent saved sale price matching BOTH (itemName + unit) exactly.
+ * Checks both `salePrices` store and saved `sales` invoices so prices from past
+ * invoices (including previous free-entry sales) are also found.
+ * Returns null if either name or unit is empty, or if no saved price > 0 exists.
+ */
+export function getLatestSavedSalePriceSync(name, unit) {
+  const cleanName = String(name || '').trim();
+  const cleanUnit = String(unit || '').trim();
+  if (!cleanName || !cleanUnit) return null;
+
+  const normName = normalizeArabic(cleanName);
+  const canonUnit = normalizeUnit(cleanUnit);
+  if (!normName || !canonUnit) return null;
+
+  let best = null;
+  const sp = salePricesCache.get(`${normName}__${canonUnit}`);
+  if (sp && Number(sp.price) > 0) {
+    best = {
+      name: sp.name || cleanName,
+      unit: sp.unit || cleanUnit,
+      canonicalUnit: canonUnit,
+      price: Number(sp.price),
+      updatedAt: Number(sp.updatedAt) || 0,
+      source: 'salePrices',
+    };
+  }
+
+  // getSalesSync() is sorted newest-first (date desc, seq desc, updatedAt desc)
+  const allSales = getSalesSync();
+  for (const sale of allSales) {
+    const items = Array.isArray(sale?.items) ? sale.items : [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      const itPrice = Number(it?.unitPrice);
+      if (!Number.isFinite(itPrice) || itPrice <= 0) continue;
+      if (
+        normalizeArabic(it?.name || '') === normName &&
+        normalizeUnit(it?.unit || '') === canonUnit
+      ) {
+        const saleTs = Number(sale.updatedAt || sale.createdAt) || 0;
+        if (!best || saleTs > best.updatedAt) {
+          best = {
+            name: String(it.name || cleanName).trim(),
+            unit: String(it.unit || cleanUnit).trim(),
+            canonicalUnit: canonUnit,
+            price: itPrice,
+            updatedAt: saleTs,
+            source: 'sales',
+          };
+        }
+        // First match in sorted sales is the latest sale invoice match
+        return best;
+      }
+    }
+  }
+
+  return best;
+}
+
 export function getAllSalePricesSync() {
   return Array.from(salePricesCache.values()).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
@@ -936,8 +996,13 @@ export async function saveSalePrice(name, unit, price) {
   const numPrice = Number(price);
   if (!cleanName || !Number.isFinite(numPrice) || numPrice <= 0) return null;
   const cleanUnit = String(unit || 'حبة').trim() || 'حبة';
+  const key = salePriceKey(cleanName, cleanUnit);
+  const existing = salePricesCache.get(key);
+  if (existing && Math.abs(Number(existing.price) - numPrice) < 1e-6) {
+    return existing;
+  }
   const entry = {
-    key: salePriceKey(cleanName, cleanUnit),
+    key,
     name: cleanName,
     unit: cleanUnit,
     canonicalUnit: normalizeUnit(cleanUnit),
@@ -961,20 +1026,29 @@ export async function saveSalePrice(name, unit, price) {
 
 export async function saveSalePricesBulk(entries = []) {
   const now = Date.now();
-  const records = [];
+  const dedupMap = new Map();
   for (const it of entries) {
     const cleanName = String(it?.name || '').trim();
     const numPrice = Number(it?.price);
     if (!cleanName || !Number.isFinite(numPrice) || numPrice <= 0) continue;
     const cleanUnit = String(it?.unit || 'حبة').trim() || 'حبة';
-    const rec = {
-      key: salePriceKey(cleanName, cleanUnit),
+    const key = salePriceKey(cleanName, cleanUnit);
+    dedupMap.set(key, {
+      key,
       name: cleanName,
       unit: cleanUnit,
       canonicalUnit: normalizeUnit(cleanUnit),
       price: numPrice,
       updatedAt: now,
-    };
+    });
+  }
+
+  const records = [];
+  for (const rec of dedupMap.values()) {
+    const existing = salePricesCache.get(rec.key);
+    if (existing && Math.abs(Number(existing.price) - rec.price) < 1e-6) {
+      continue;
+    }
     salePricesCache.set(rec.key, rec);
     records.push(rec);
   }

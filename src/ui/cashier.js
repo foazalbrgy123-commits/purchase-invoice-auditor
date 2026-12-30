@@ -8,6 +8,7 @@ import {
   getAllSalePricesSync,
   getCustomItemsSync,
   getItemPackSync,
+  getLatestSavedSalePriceSync,
   getNextSaleNumber,
   getSalePriceSync,
   getSalesByDateSync,
@@ -76,9 +77,9 @@ const FREE_SUGGEST_STORAGE_KEY = 'pia_free_mode_suggest_items';
 
 export function getFreeModeSuggestItems() {
   try {
-    return localStorage.getItem(FREE_SUGGEST_STORAGE_KEY) === '1';
+    return localStorage.getItem(FREE_SUGGEST_STORAGE_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -768,7 +769,7 @@ export function renderCashierView({
                   return `<div class="cashier-hint-note cashier-free-note cashier-free-note-wrap">
                   <div class="cashier-free-note-text">
                     ${icon('zap')}
-                    <span>وضع <strong>إدخال حر سريع</strong> نشط — لهذه الفاتورة فقط ولا تُحفظ في القاعدة الدائمة.</span>
+                    <span>وضع <strong>إدخال حر سريع</strong> نشط — تُجلب التسعيرة تلقائياً حسب (الصنف + الوحدة) وتُحفظ فقط إذا كانت جديدة أو متغيرة.</span>
                   </div>
                   <button
                     type="button"
@@ -1037,6 +1038,29 @@ export function renderCashierView({
       if (priceInput) priceInput.value = '';
       updateRowDom(root, idx);
     }
+  }
+
+  function applyFreeModeAutoPrice(idx, root) {
+    const it = saleDraft.items[idx];
+    if (!it) return;
+    const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+    const name = String(it.name || '').trim();
+    const unit = String(it.unit || '').trim();
+    if (!name || !unit) {
+      it.unitPrice = '';
+      if (priceInput) priceInput.value = '';
+      updateRowDom(root, idx);
+      return;
+    }
+    const found = getLatestSavedSalePriceSync(name, unit);
+    if (found && Number(found.price) > 0) {
+      it.unitPrice = found.price;
+      if (priceInput) priceInput.value = String(found.price);
+    } else {
+      it.unitPrice = '';
+      if (priceInput) priceInput.value = '';
+    }
+    updateRowDom(root, idx);
   }
 
   let popoverDocListener = null;
@@ -1347,11 +1371,20 @@ export function renderCashierView({
 
     const nq = normalizeArabic(queryText || '');
     const rawQ = String(queryText || '').trim().toLowerCase();
-    const matches = nq || rawQ
-      ? suggestions
-          .filter((s) => (nq && s.normName.includes(nq)) || (s.barcode && s.barcode.toLowerCase().includes(rawQ)))
-          .slice(0, 20)
-      : suggestions.slice(0, 20);
+    const rawMatches = nq || rawQ
+      ? suggestions.filter(
+          (s) => (nq && s.normName.includes(nq)) || (s.barcode && s.barcode.toLowerCase().includes(rawQ))
+        )
+      : suggestions;
+    const seenNames = new Set();
+    const matches = [];
+    for (const m of rawMatches) {
+      const key = m.normName || normalizeArabic(m.name);
+      if (!key || seenNames.has(key)) continue;
+      seenNames.add(key);
+      matches.push(m);
+      if (matches.length >= 20) break;
+    }
 
     // Ensure backdrop + portal exist (reuse when filtering same row to eliminate flicker)
     let backdrop = acState.backdropEl;
@@ -1451,14 +1484,18 @@ export function renderCashierView({
           if (nameInput) nameInput.value = pickedName;
 
           if (saleDraft.freeEntryMode) {
-            // Free mode with unitless suggestions: insert item NAME only without forcing unit/price or saving permanently
+            // Free mode with unitless suggestions: populate item NAME only, clear Unit (and Price), focus Unit for manual entry
             it.freeEntry = true;
+            it.unit = '';
+            it.unitPrice = '';
+            const unitInput = root.querySelector(`input[data-cfield="unit"][data-idx="${idx}"]`);
+            if (unitInput) unitInput.value = '';
+            const priceInput = root.querySelector(`[data-cfield="unitPrice"][data-idx="${idx}"]`);
+            if (priceInput) priceInput.value = '';
             closeAllAutocomplete(root);
             updateRowDom(root, idx);
-            const unitInput = root.querySelector(`input[data-cfield="unit"][data-idx="${idx}"]`);
             if (unitInput) {
               unitInput.focus();
-              scheduleSelectAll(unitInput);
             } else {
               const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
               if (qtyInput) {
@@ -1882,12 +1919,20 @@ export function renderCashierView({
       closeAllAutocomplete(root);
       closeFloatingPopover(root);
       saleDraft.freeEntryMode = !saleDraft.freeEntryMode;
+      if (saleDraft.freeEntryMode) {
+        // Clear untouched default "حبة" on empty rows so user types unit manually
+        for (const it of saleDraft.items || []) {
+          if (!String(it.name || '').trim() && !toNumber(it.unitPrice, 0) && it.unit === 'حبة') {
+            it.unit = '';
+          }
+        }
+      }
       rerender(root.querySelector('#cashier-root'));
       showToast(
         saleDraft.freeEntryMode
           ? getFreeModeSuggestItems()
-            ? 'تم تفعيل «إدخال حر» مع إظهار الأصناف بدون خيارات الوحدات'
-            : 'تم تفعيل وضع «إدخال حر سريع» (بدون قوائم وبدون حفظ دائم)'
+            ? 'تم تفعيل «إدخال حر سريع» — اختر الصنف ثم اكتب الوحدة لجلب آخر سعر تلقائياً'
+            : 'تم تفعيل وضع «إدخال حر سريع»'
           : 'تم الرجوع للوضع العادي بالمقترحات وقائمة الوحدات',
         'default',
         2400
@@ -1931,7 +1976,7 @@ export function renderCashierView({
       const freeModeNow = Boolean(saleDraft.freeEntryMode);
       saleDraft.items.push({
         name: '',
-        unit: 'حبة',
+        unit: freeModeNow ? '' : 'حبة',
         qty: 1,
         unitPrice: '',
         ...(freeModeNow ? { freeEntry: true } : {}),
@@ -1969,8 +2014,8 @@ export function renderCashierView({
       }
       targetInput.focus({ preventScroll: true });
       scheduleTextCaretAtEnd(targetInput);
-      // Keep floating autocomplete card aligned once smooth scroll settles (normal mode only)
-      if (!saleDraft.freeEntryMode) {
+      // Keep floating autocomplete card aligned once smooth scroll settles
+      if (!saleDraft.freeEntryMode || getFreeModeSuggestItems()) {
         requestAnimationFrame(() => {
           if (acState.portalEl && acState.inputEl === targetInput) {
             positionAutocompleteCard(acState.portalEl, targetInput);
@@ -1994,7 +2039,7 @@ export function renderCashierView({
       const freeModeNow = Boolean(saleDraft.freeEntryMode);
       saleDraft.items.push({
         name: '',
-        unit: 'حبة',
+        unit: freeModeNow ? '' : 'حبة',
         qty: 1,
         unitPrice: '',
         ...(freeModeNow ? { freeEntry: true } : {}),
@@ -2009,7 +2054,7 @@ export function renderCashierView({
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.removeRow);
         if (saleDraft.items.length <= 1) {
-          saleDraft.items = [{ name: '', unit: 'حبة', qty: 1, unitPrice: '' }];
+          saleDraft.items = [{ name: '', unit: saleDraft.freeEntryMode ? '' : 'حبة', qty: 1, unitPrice: '' }];
         } else {
           saleDraft.items.splice(idx, 1);
         }
@@ -2079,17 +2124,26 @@ export function renderCashierView({
       });
     });
 
-    // Free-entry direct text input for Unit (never saved to permanent customUnits!)
+    // Free-entry direct text input for Unit (auto-fetches last saved price matching item name + unit)
     root.querySelectorAll('input[data-cfield="unit"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
+      let lastLookupKey = `${normalizeArabic(saleDraft.items[idx]?.name || '')}__${normalizeUnit(input.value || '')}`;
+      const runAutoLookup = (force = false) => {
+        const it = saleDraft.items[idx];
+        if (!it) return;
+        const curKey = `${normalizeArabic(it.name || '')}__${normalizeUnit(it.unit || '')}`;
+        if (!force && curKey === lastLookupKey) return;
+        lastLookupKey = curKey;
+        applyFreeModeAutoPrice(idx, root);
+      };
       input.addEventListener('focus', () => {
-        scheduleSelectAll(input);
+        if (input.value) scheduleSelectAll(input);
       });
       input.addEventListener('input', () => {
         if (!saleDraft.items[idx]) return;
         saleDraft.items[idx].unit = input.value;
         saleDraft.items[idx].freeEntry = true;
-        updateRowDom(root, idx);
+        runAutoLookup(true);
       });
       input.addEventListener('keydown', (e) => {
         if (isNextKey(e)) {
@@ -2097,10 +2151,16 @@ export function renderCashierView({
           if (saleDraft.items[idx]) {
             saleDraft.items[idx].unit = input.value;
             saleDraft.items[idx].freeEntry = true;
+            runAutoLookup(false);
           }
           const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
           focusNumericSmart(qtyInput);
         }
+      });
+      input.addEventListener('blur', () => {
+        if (!saleDraft.items[idx]) return;
+        saleDraft.items[idx].unit = input.value;
+        runAutoLookup(false);
       });
     });
 
@@ -2204,16 +2264,25 @@ export function renderCashierView({
         return;
       }
 
-      // Collect ONLY non-free-entry items for permanent DB storage (salePrices & customItems)
-      const persistableItems = (saleDraft.items || [])
+      // Collect non-free-entry items for permanent customItems catalog storage
+      const persistableCustomItems = (saleDraft.items || [])
         .filter((raw) => !raw.freeEntry)
         .map((raw) => ({
           name: String(raw.name || '').trim(),
           unit: String(raw.unit || 'حبة').trim() || 'حبة',
           qty: Math.max(0, toNumber(raw.qty, 0)),
-          unitPrice: Math.max(0, toNumber(raw.unitPrice, 0)),
         }))
         .filter((it) => it.name && it.qty > 0);
+
+      // Collect all items with a valid price for smart non-duplicate pricing storage
+      // (saveSalePricesBulk skips saving when the latest price for (name + unit) is identical)
+      const priceEntriesToCheck = (candidate.items || [])
+        .filter((it) => it.name && it.qty > 0 && it.unitPrice > 0)
+        .map((it) => ({
+          name: it.name,
+          unit: it.unit,
+          price: it.unitPrice,
+        }));
 
       const wasEditing = Boolean(saleDraft.isEditing && saleDraft.invoiceNumber);
       let seq = candidate.seq;
@@ -2230,23 +2299,22 @@ export function renderCashierView({
         invoiceNumber,
       });
 
-      // Persist last sale prices & custom item names ONLY for items NOT entered in Free-Entry mode
-      if (persistableItems.length > 0) {
-        await Promise.all([
-          saveSalePricesBulk(
-            persistableItems.map((it) => ({
-              name: it.name,
-              unit: it.unit,
-              price: it.unitPrice,
-            }))
-          ),
+      const persistTasks = [];
+      if (priceEntriesToCheck.length > 0) {
+        persistTasks.push(saveSalePricesBulk(priceEntriesToCheck));
+      }
+      if (persistableCustomItems.length > 0) {
+        persistTasks.push(
           addCustomItemsBulk(
-            persistableItems.map((it) => ({
+            persistableCustomItems.map((it) => ({
               name: it.name,
               unit: it.unit,
             }))
-          ),
-        ]);
+          )
+        );
+      }
+      if (persistTasks.length > 0) {
+        await Promise.all(persistTasks);
       }
 
       showToast(
