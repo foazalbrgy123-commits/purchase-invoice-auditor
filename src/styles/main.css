@@ -3630,9 +3630,17 @@ body.cashier-table-kb-open .cashier-entry-actions {
   padding-bottom: 100px;
 }
 
-/* Auto-hide bottom nav bar while typing / mobile keyboard open */
-body.cashier-kb-open .bottom-nav.cashier-bottom-nav {
+/* Auto-hide bottom nav bar (including .fc-bottom-nav) while typing / mobile keyboard open */
+body.cashier-kb-open .bottom-nav,
+body.scan-kb-open .bottom-nav,
+body.pia-kb-bar-open .bottom-nav {
   display: none !important;
+  pointer-events: none !important;
+}
+
+/* Temporary tap shield right after closing keyboard toolbar so stray taps never hit Settings */
+body.pia-nav-tap-guard .bottom-nav {
+  pointer-events: none !important;
 }
 
 body.cashier-kb-open .app-main {
@@ -5193,17 +5201,17 @@ body.scan-kb-open #scan-root {
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 105;
+  z-index: 120;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 34px;
-  max-height: calc(36px + env(safe-area-inset-bottom, 0px));
-  padding: 3px 8px calc(3px + env(safe-area-inset-bottom, 0px));
+  min-height: 36px;
+  max-height: calc(40px + env(safe-area-inset-bottom, 0px));
+  padding: 4px 10px calc(4px + env(safe-area-inset-bottom, 0px));
   background: #f1f5f9;
   border-top: 1.5px solid #0d3b94;
-  box-shadow: 0 -4px 12px rgba(13, 59, 148, 0.14);
+  box-shadow: 0 -4px 14px rgba(13, 59, 148, 0.16);
   transform: translateY(115%);
   opacity: 0;
   pointer-events: none;

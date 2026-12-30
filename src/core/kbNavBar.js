@@ -258,12 +258,26 @@ function stepField(delta) {
   updateBarState();
 }
 
+let navTapGuardTimer = null;
+
+function activateNavTapGuard(durationMs = 450) {
+  if (typeof document === 'undefined' || !document.body) return;
+  document.body.classList.add('pia-nav-tap-guard');
+  if (navTapGuardTimer) clearTimeout(navTapGuardTimer);
+  navTapGuardTimer = setTimeout(() => {
+    navTapGuardTimer = null;
+    document.body.classList.remove('pia-nav-tap-guard');
+  }, durationMs);
+}
+
 function handleDone() {
+  // Shield bottom nav BEFORE hiding the bar or blurring so any trailing Android tap/click cannot hit Settings
+  activateNavTapGuard(500);
   dismissKeyboardNavPopups();
   const el = document.activeElement;
   activeInput = null;
   hideBar();
-  document.body.classList.remove('cashier-table-kb-open');
+  document.body.classList.remove('cashier-table-kb-open', 'cashier-kb-open', 'scan-kb-open');
   if (el && typeof el.blur === 'function') {
     el.blur();
   }
@@ -319,7 +333,7 @@ export function initKeyboardNavBar() {
   doneBtn = barEl.querySelector('[data-kb-nav="done"]');
   labelEl = barEl.querySelector('#pia-kb-field-label');
 
-  // Keep Android soft keyboard open by preventing default focus steal on pointerdown/mousedown
+  // Keep Android soft keyboard open for Prev/Next by preventing default focus steal on pointerdown/mousedown
   const bindNavButton = (btn, action) => {
     let lastHandled = 0;
     const run = (e) => {
@@ -342,9 +356,47 @@ export function initKeyboardNavBar() {
     });
   };
 
+  // For Done: trigger ONLY after finger lifts (click/pointerup) and shield bottom nav immediately on pointerdown
+  // so Android WebView can NEVER pass the tap through onto the Settings icon or any nav button.
+  const bindDoneButton = (btn, action) => {
+    let lastHandled = 0;
+    const runOnce = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastHandled < 320) return;
+      lastHandled = now;
+      action();
+    };
+    btn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      activateNavTapGuard(600);
+    });
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      activateNavTapGuard(600);
+    });
+    btn.addEventListener('click', runOnce);
+    btn.addEventListener('pointerup', (e) => {
+      e.stopPropagation();
+      activateNavTapGuard(600);
+      // Fallback for WebViews that suppress click after mousedown preventDefault
+      setTimeout(() => {
+        if (barEl?.classList.contains('open')) {
+          const now = Date.now();
+          if (now - lastHandled >= 320) {
+            lastHandled = now;
+            action();
+          }
+        }
+      }, 40);
+    });
+  };
+
   bindNavButton(prevBtn, () => stepField(-1));
   bindNavButton(nextBtn, () => stepField(1));
-  bindNavButton(doneBtn, () => handleDone());
+  bindDoneButton(doneBtn, () => handleDone());
 
   document.addEventListener('focusin', (e) => {
     const target = e.target;
