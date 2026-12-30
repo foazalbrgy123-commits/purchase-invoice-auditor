@@ -8897,3 +8897,251 @@ section.card[data-acc].is-open .acc-chevron {
   opacity: 0.6;
 }
 
+/* ============================================================================
+   Smart Accountant Pro («المحاسب الذكي برو») Settings Layout & Cairo Typography
+   Clean flat white rows • muted gray group labels • right outline icons • thin dividers
+   ============================================================================ */
+.settings-pro-view {
+  --font-settings: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
+  font-family: var(--font-settings);
+  gap: 0 !important;
+  background: var(--surface);
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  padding-bottom: 12px;
+  box-shadow: var(--shadow-xs);
+}
+
+.settings-pro-view button,
+.settings-pro-view input,
+.settings-pro-view select,
+.settings-pro-view textarea,
+.settings-pro-view label,
+.settings-pro-view h2,
+.settings-pro-view h3,
+.settings-pro-view h4,
+.settings-pro-view p,
+.settings-pro-view span,
+.settings-pro-view strong {
+  font-family: var(--font-settings);
+}
+
+.sap-settings-tophead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 16px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.sap-settings-tophead-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: #6b7280;
+  flex-shrink: 0;
+}
+
+.sap-settings-tophead-ic svg {
+  width: 24px;
+  height: 24px;
+  stroke-width: 1.9;
+}
+
+.sap-settings-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.sap-settings-sub {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+/* Muted gray section divider header (matches «المخازن» / «الحسابات» in Screenshot 2) */
+.sap-group-label,
+.settings-pro-view .settings-group-title {
+  margin: 0;
+  padding: 14px 16px 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #64748b;
+  background: var(--surface-subtle);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  letter-spacing: 0;
+}
+
+:root[data-theme='dark'] .sap-group-label,
+:root[data-theme='dark'] .settings-pro-view .settings-group-title {
+  color: #94a3b8;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+/* Flush flat white accordion rows */
+.settings-pro-view section.card[data-acc] {
+  margin: 0 !important;
+  padding: 0 !important;
+  background: var(--surface) !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  gap: 0 !important;
+}
+
+.settings-pro-view section.card[data-acc]:last-of-type {
+  border-bottom: 0 !important;
+}
+
+.settings-pro-view .acc-head {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 0 16px !important;
+  min-height: 54px;
+  align-items: center;
+  gap: 0 8px;
+  transition: background var(--t-fast);
+}
+
+.settings-pro-view .acc-head > h3 {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.settings-pro-view .acc-head:active {
+  background: var(--surface-hover);
+}
+
+.settings-pro-view .acc-toggle-btn {
+  gap: 12px;
+  min-height: 52px;
+  padding: 10px 0;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+  width: 100%;
+}
+
+/* Clean gray outline icons matching Screenshot 2 */
+.settings-pro-view .acc-toggle-btn > svg,
+.settings-pro-view .acc-toggle-btn > span > svg {
+  width: 22px;
+  height: 22px;
+  color: #6b7280;
+  stroke-width: 1.75;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .settings-pro-view .acc-toggle-btn > svg {
+  color: #94a3b8;
+}
+
+/* Minimal flat chevron instead of bulky filled circle */
+.settings-pro-view .acc-chevron {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  box-shadow: none;
+  flex-shrink: 0;
+}
+
+.settings-pro-view section.card[data-acc].is-open .acc-chevron {
+  transform: rotate(180deg);
+  color: var(--brand);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.settings-pro-view .acc-head > .badge,
+.settings-pro-view .acc-head > .bk-status-badge {
+  font-size: 0.68rem;
+  font-weight: 600;
+  margin: -6px 0 10px;
+  margin-inline-start: 34px;
+  flex-shrink: 0;
+}
+
+.settings-pro-view .acc-body {
+  padding: 0 16px;
+}
+
+.settings-pro-view section.card[data-acc].is-open .acc-body {
+  padding: 8px 16px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* Flatten inner backup menu rows to match Screenshot 2 crisp typography */
+.settings-pro-view .bkm-group {
+  border-top: 0;
+  padding-top: 8px;
+  gap: 6px;
+}
+
+.settings-pro-view .bkm-group-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #64748b;
+  padding-inline: 2px;
+}
+
+.settings-pro-view .bkm-list {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.settings-pro-view .bkm-row {
+  min-height: 50px;
+  padding: 10px 12px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.settings-pro-view .bkm-ic {
+  width: 30px;
+  height: 30px;
+  background: transparent;
+  color: #6b7280;
+}
+
+.settings-pro-view .bkm-ic svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.75;
+}
+
+.settings-pro-view .bkm-ic-brand {
+  color: var(--brand);
+  background: transparent;
+}
+
+.settings-pro-view .bkm-ic-accent {
+  color: var(--accent);
+  background: transparent;
+}
+
+:root[data-theme='dark'] .settings-pro-view .bkm-ic {
+  color: #94a3b8;
+}
+
+.settings-pro-view .settings-save-bar {
+  margin: 12px 12px 0;
+}
+
+

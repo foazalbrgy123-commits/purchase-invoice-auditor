@@ -167,11 +167,16 @@ export function renderSettingsView({
   const hasNativeBackupFs = isNativeFilesystemAvailable();
 
   const html = `
-    <div class="stack view-enter">
-      <div>
-        <h2 class="section-title" style="font-size:1.08rem;">الإعدادات والتحديثات</h2>
-        <p class="text-xs text-muted" style="margin:2px 0 0;">قواعد التدقيق والنسخ الاحتياطي أولاً، ثم الطباعة والذكاء الاصطناعي والصيانة</p>
+    <div class="stack view-enter settings-pro-view">
+      <div class="sap-settings-tophead">
+        <span class="sap-settings-tophead-ic">${icon('settings')}</span>
+        <div style="min-width:0;">
+          <h2 class="sap-settings-title">الإعدادات</h2>
+          <p class="sap-settings-sub">تهيئة المنشأة، النسخ الاحتياطي، الطباعة، الذكاء الاصطناعي والنظام</p>
+        </div>
       </div>
+
+      <div class="sap-group-label">الإعدادات العامة والمنشأة</div>
 
       <!-- Store & Audit Rules -->
       <section class="card stack-sm" data-acc="audit" data-acc-open="true">
@@ -220,6 +225,8 @@ export function renderSettingsView({
           ${icon('checkCircle')} حفظ الإعدادات
         </button>
       </section>
+
+      <div class="sap-group-label">النسخ الاحتياطي والسحابة</div>
 
       <!-- Professional Backup & Restore (Grouped Menu matching requested layout + v2/SHA-256 + Excel + Native Folder) -->
       <section class="card stack-sm" id="backup-restore-card" data-acc="backup" data-acc-open="true">
@@ -360,6 +367,8 @@ export function renderSettingsView({
         </div>
       </section>
 
+      <div class="sap-group-label">الطباعة وتصميم المستندات</div>
+
       <!-- Classic Bluetooth SPP Printer (APK Mode) / Auto-Switch Status -->
       ${(() => {
         const isApk = isClassicSppAvailable();
@@ -422,6 +431,8 @@ export function renderSettingsView({
         </div>
       </section>
 
+      <div class="sap-group-label">الذكاء الاصطناعي</div>
+
       <!-- AI Configuration -->
       <section class="card stack-sm" data-acc="ai">
         <h3 class="section-title">${icon('sparkles')} تكامل الذكاء الاصطناعي (<bdi>Gemini Vision</bdi>)</h3>
@@ -467,7 +478,7 @@ export function renderSettingsView({
       </section>
 
       <!-- Maintenance: OTA updates + local storage -->
-      <h3 class="settings-group-title">الصيانة</h3>
+      <h3 class="settings-group-title">النظام والصيانة</h3>
 
       <!-- App Updates (Self-Hosted Live OTA for APK + Instant SW for PWA) -->
       ${(() => {
