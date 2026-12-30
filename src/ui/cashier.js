@@ -47,6 +47,7 @@ import {
   closeModal,
   handleThermalBluetoothPrint,
   openModal,
+  openShareInvoiceWhatsAppModal,
   openThermalPdfModal,
   openThermalPreviewModal,
   showToast,
@@ -827,6 +828,9 @@ export function renderCashierView({
             <button type="button" class="btn btn-outlined csc-preview-btn" id="btn-cashier-preview" title="معاينة حرارية / PDF" aria-label="معاينة الفاتورة">
               ${icon('eye')}
             </button>
+            <button type="button" class="btn btn-whatsapp csc-preview-btn" id="btn-cashier-share-wa" title="مشاركة واتساب (PDF / صورة)" aria-label="مشاركة الفاتورة عبر واتساب">
+              ${icon('whatsapp')}
+            </button>
             <button type="button" class="btn btn-cta csc-save-btn cashier-save-print-btn" id="btn-cashier-save-print">
               ${icon('printer')}
               <span>${saleDraft.isEditing ? 'حفظ وطباعة' : 'حفظ وطباعة'}</span>
@@ -913,6 +917,9 @@ export function renderCashierView({
                       </button>
                       <button type="button" class="btn btn-primary btn-sm flex-1" data-reprint-sale="${escapeHtml(s.id)}">
                         ${icon('printer')} <span>إعادة طباعة</span>
+                      </button>
+                      <button type="button" class="btn btn-whatsapp btn-sm" data-share-sale="${escapeHtml(s.id)}" title="مشاركة واتساب (PDF / صورة)" aria-label="مشاركة عبر واتساب">
+                        ${icon('whatsapp')}
                       </button>
                       <button type="button" class="btn btn-soft btn-sm" data-pdf-sale="${escapeHtml(s.id)}" title="تصدير PDF حراري" aria-label="PDF حراري">
                         ${icon('download')}
@@ -1747,6 +1754,14 @@ export function renderCashierView({
         });
       });
 
+      root.querySelectorAll('[data-share-sale]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.shareSale);
+          if (!sale) return;
+          openShareInvoiceWhatsAppModal(sale, settings, getSalesPrintOptions(sale));
+        });
+      });
+
       root.querySelectorAll('[data-pdf-sale]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.pdfSale);
@@ -2254,6 +2269,18 @@ export function renderCashierView({
         return;
       }
       openThermalPreviewModal(previewSale, settings, null, getSalesPrintOptions(previewSale));
+    });
+
+    // Share via WhatsApp button (PDF or PNG image, without forcing save)
+    root.querySelector('#btn-cashier-share-wa')?.addEventListener('click', () => {
+      const shareSale = buildValidatedSaleObject({
+        invoiceNumber: saleDraft.invoiceNumber || 'مسودة',
+      });
+      if (!shareSale) {
+        showToast('أضف صنفاً واحداً على الأقل للمشاركة', 'warn');
+        return;
+      }
+      openShareInvoiceWhatsAppModal(shareSale, settings, getSalesPrintOptions(shareSale));
     });
 
     // Save & Thermal Print button

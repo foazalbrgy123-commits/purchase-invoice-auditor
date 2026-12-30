@@ -1282,3 +1282,172 @@ export function canSharePdfFile(file) {
     return false;
   }
 }
+
+/**
+ * Generates a crisp PNG image Blob & File for a thermal/sales receipt using the
+ * exact same canvas pipeline as thermal preview/PDF.
+ */
+export async function generateThermalImageBlob(
+  invoice,
+  settings = {},
+  thermalSettings = null,
+  { htmlBuilder = null, filename = 'receipt.png' } = {}
+) {
+  const m = getThermalMetrics(thermalSettings || getThermalSettings());
+  const canvas = await renderThermalReceiptCanvas(invoice, settings, {
+    threshold: 190,
+    thermalSettings: m.prefs,
+    htmlBuilder,
+  });
+
+  const blob = await new Promise((resolve, reject) => {
+    try {
+      canvas.toBlob(
+        (b) => {
+          if (b) resolve(b);
+          else reject(new Error('تعذر تحويل الفاتورة إلى صورة'));
+        },
+        'image/png',
+        0.95
+      );
+    } catch (err) {
+      reject(err);
+    }
+  });
+
+  const safeName = String(filename || 'receipt.png').replace(/\.pdf$/i, '.png');
+  const finalName = /\.png$/i.test(safeName) ? safeName : `${safeName}.png`;
+  const file =
+    typeof File !== 'undefined'
+      ? new File([blob], finalName, { type: 'image/png' })
+      : null;
+
+  return {
+    blob,
+    file,
+    filename: finalName,
+    widthPx: canvas.width,
+    heightPx: canvas.height,
+    dataUrl: canvas.toDataURL('image/png'),
+  };
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error('تعذر قراءة الملف'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function isUserShareCancel(err) {
+  const name = String(err?.name || '');
+  const msg = String(err?.message || '').toLowerCase();
+  return name === 'AbortError' || msg.includes('cancel') || msg.includes('abort');
+}
+
+/**
+ * Shares a PDF or Image Blob via:
+ * 1) Capacitor Native Share Sheet on Android/iOS (with file URI written to Cache)
+ * 2) Web Share API with files (mobile browsers)
+ * 3) Direct download fallback (desktop / unsupported WebViews)
+ *
+ * Returns { ok: boolean, mode: 'native-share' | 'web-share' | 'downloaded' | 'cancelled', filename }.
+ */
+export async function shareBlobViaNativeOrWeb({
+  blob,
+  file = null,
+  filename = 'invoice.pdf',
+  mimeType = 'application/pdf',
+  title = 'مشاركة فاتورة',
+  text = '',
+  dialogTitle = 'مشاركة الفاتورة عبر واتساب',
+} = {}) {
+  if (!blob) throw new Error('لا يوجد ملف جاهز للمشاركة');
+  const safeExt = mimeType === 'image/png' ? 'png' : 'pdf';
+  const finalName = filename || `invoice.${safeExt}`;
+
+  // 1) Native Capacitor APK Share Sheet (Android/iOS)
+  try {
+    const capMod = await import('@capacitor/core');
+    const Capacitor = capMod?.Capacitor;
+    const isNative = Boolean(
+      Capacitor &&
+        typeof Capacitor.isNativePlatform === 'function' &&
+        Capacitor.isNativePlatform()
+    );
+    if (isNative) {
+      const [fsMod, shareMod] = await Promise.all([
+        import('@capacitor/filesystem'),
+        import('@capacitor/share'),
+      ]);
+      if (fsMod?.Filesystem && fsMod?.Directory && shareMod?.Share) {
+        const base64Data = await blobToBase64(blob);
+        // Use an ASCII-safe temp filename for Android FileProvider URI reliability
+        const cacheName = `invoice-${Date.now()}.${safeExt}`;
+        const cachePath = `shared_invoices/${cacheName}`;
+        await fsMod.Filesystem.writeFile({
+          path: cachePath,
+          data: base64Data,
+          directory: fsMod.Directory.Cache,
+          recursive: true,
+        });
+        const uriRes = await fsMod.Filesystem.getUri({
+          path: cachePath,
+          directory: fsMod.Directory.Cache,
+        });
+        if (uriRes?.uri) {
+          await shareMod.Share.share({
+            title,
+            text,
+            url: uriRes.uri,
+            dialogTitle,
+          });
+          return { ok: true, mode: 'native-share', filename: finalName };
+        }
+      }
+    }
+  } catch (err) {
+    if (isUserShareCancel(err)) {
+      return { ok: false, mode: 'cancelled', filename: finalName };
+    }
+    // Fall through to Web Share / download fallback
+  }
+
+  // 2) Web Share API with attached file
+  const fileObj =
+    file ||
+    (typeof File !== 'undefined'
+      ? new File([blob], finalName, { type: mimeType })
+      : null);
+  try {
+    if (
+      fileObj &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      (!navigator.canShare || navigator.canShare({ files: [fileObj] }))
+    ) {
+      await navigator.share({
+        title,
+        text,
+        files: [fileObj],
+      });
+      return { ok: true, mode: 'web-share', filename: finalName };
+    }
+  } catch (err) {
+    if (isUserShareCancel(err)) {
+      return { ok: false, mode: 'cancelled', filename: finalName };
+    }
+    // Fall through to download fallback
+  }
+
+  // 3) Download fallback
+  downloadPdfBlob(blob, finalName);
+  return { ok: true, mode: 'downloaded', filename: finalName };
+}
+

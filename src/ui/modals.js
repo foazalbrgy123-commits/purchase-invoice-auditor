@@ -42,7 +42,9 @@ import {
   canSharePdfFile,
   downloadPdfBlob,
   generateInvoicePdfBlob,
+  generateThermalImageBlob,
   generateThermalPdfBlob,
+  shareBlobViaNativeOrWeb,
   printA4Report,
   renderThermalReceiptCanvas,
 } from '../core/printer.js';
@@ -452,12 +454,17 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
       ` : ''}
 
       <!-- Quick Print & PDF Export Actions -->
-      <div class="no-print form-grid-2">
-        <button type="button" class="btn btn-secondary" id="btn-detail-thermal">
-          ${icon('printer')} طباعة حرارية
-        </button>
-        <button type="button" class="btn btn-soft" id="btn-detail-pdf">
-          ${icon('download')} تصدير PDF
+      <div class="no-print stack-sm" style="gap:6px;">
+        <div class="form-grid-2">
+          <button type="button" class="btn btn-secondary" id="btn-detail-thermal">
+            ${icon('printer')} طباعة حرارية
+          </button>
+          <button type="button" class="btn btn-soft" id="btn-detail-pdf">
+            ${icon('download')} تصدير PDF
+          </button>
+        </div>
+        <button type="button" class="btn btn-whatsapp btn-block" id="btn-detail-share-wa">
+          ${icon('whatsapp')} <span>مشاركة عبر واتساب (PDF / صورة)</span>
         </button>
       </div>
 
@@ -514,6 +521,9 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
       });
       root.querySelector('#btn-detail-pdf')?.addEventListener('click', () => {
         openPdfExportModal(invoice, settings);
+      });
+      root.querySelector('#btn-detail-share-wa')?.addEventListener('click', () => {
+        openShareInvoiceWhatsAppModal(invoice, settings, { preferA4Pdf: true });
       });
       root.querySelector('#btn-detail-dispute')?.addEventListener('click', () => {
         openDisputeModal(invoice, settings);
@@ -1133,6 +1143,7 @@ export function openThermalPreviewModal(
       ? `<div style="display:flex;flex-wrap:wrap;gap:6px;width:100%;">
           <button type="button" class="btn btn-primary flex-1" id="btn-prev-ble-print">${icon('printer')} <span>طباعة BLE</span></button>
           <button type="button" class="btn btn-secondary flex-1" id="btn-prev-pdf-dl">${icon('download')} <span>PDF حراري</span></button>
+          <button type="button" class="btn btn-whatsapp btn-block" id="btn-prev-share-wa">${icon('whatsapp')} <span>مشاركة واتساب (PDF / صورة)</span></button>
         </div>`
       : `<button type="button" class="btn btn-primary btn-block" data-modal-close>إغلاق المعاينة</button>`,
     async onMount(root) {
@@ -1141,6 +1152,9 @@ export function openThermalPreviewModal(
       });
       root.querySelector('#btn-prev-pdf-dl')?.addEventListener('click', () => {
         openThermalPdfModal(targetInvoice, settings, { ...options, thermalSettings: m.prefs });
+      });
+      root.querySelector('#btn-prev-share-wa')?.addEventListener('click', () => {
+        openShareInvoiceWhatsAppModal(targetInvoice, settings, { ...options, thermalSettings: m.prefs });
       });
 
       const stage = root.querySelector('#quick-thermal-preview-stage');
@@ -1240,13 +1254,12 @@ export function openThermalPdfModal(invoice, settings, options = {}) {
               <button type="button" class="btn btn-secondary flex-1" id="btn-th-pdf-download">
                 ${icon('download')} <span>تنزيل مجدداً</span>
               </button>
-              ${
-                canShare
-                  ? `<button type="button" class="btn btn-whatsapp btn-block" id="btn-th-pdf-share">
-                      ${icon('share')} <span>مشاركة / ESCPrint Service</span>
-                    </button>`
-                  : ''
-              }
+              <button type="button" class="btn btn-whatsapp flex-1" id="btn-th-pdf-share">
+                ${icon('whatsapp')} <span>مشاركة PDF</span>
+              </button>
+              <button type="button" class="btn btn-soft flex-1" id="btn-th-img-share">
+                ${icon('share')} <span>مشاركة كصورة</span>
+              </button>
             </div>
           `;
 
@@ -1259,17 +1272,51 @@ export function openThermalPdfModal(invoice, settings, options = {}) {
             showToast('تم تنزيل ملف PDF الحراري مجدداً', 'ok');
           });
           footerEl.querySelector('#btn-th-pdf-share')?.addEventListener('click', async () => {
+            const label = invoice.customerName || invoice.supplierName || '';
+            const num = invoice.invoiceNumber || '';
             try {
-              await navigator.share({
-                title: `فاتورة حرارية — ${invoice.supplierName || ''}`,
-                text: `ملف PDF حراري 72mm للفاتورة #${invoice.invoiceNumber || ''}`,
-                files: [generated.file],
+              const res = await shareBlobViaNativeOrWeb({
+                blob: generated.blob,
+                file: generated.file,
+                filename: generated.filename,
+                mimeType: 'application/pdf',
+                title: `فاتورة ${num ? `#${num}` : ''}${label ? ` — ${label}` : ''}`.trim(),
+                text: `فاتورة PDF ${num ? `#${num}` : ''}`.trim(),
+                dialogTitle: 'مشاركة الفاتورة PDF عبر واتساب',
               });
-            } catch (err) {
-              if (err?.name !== 'AbortError') {
-                downloadPdfBlob(generated.blob, generated.filename);
-                showToast('تعذرت المشاركة المباشرة — تم تنزيل الملف بدلاً من ذلك', 'warn');
+              if (res.mode === 'downloaded') {
+                showToast('تم تنزيل ملف PDF — يمكنك إرفاقه في واتساب', 'ok');
               }
+            } catch (err) {
+              downloadPdfBlob(generated.blob, generated.filename);
+              showToast('تعذرت المشاركة المباشرة — تم تنزيل الملف بدلاً من ذلك', 'warn');
+            }
+          });
+          footerEl.querySelector('#btn-th-img-share')?.addEventListener('click', async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+              const imgRes = await generateThermalImageBlob(invoice, settings, m.prefs, {
+                htmlBuilder: options.htmlBuilder || null,
+                filename: String(options.filename || 'receipt.pdf').replace(/\.pdf$/i, '.png'),
+              });
+              const num = invoice.invoiceNumber || '';
+              const shareRes = await shareBlobViaNativeOrWeb({
+                blob: imgRes.blob,
+                file: imgRes.file,
+                filename: imgRes.filename,
+                mimeType: 'image/png',
+                title: `صورة فاتورة ${num ? `#${num}` : ''}`.trim(),
+                text: `صورة الفاتورة ${num ? `#${num}` : ''}`.trim(),
+                dialogTitle: 'مشاركة صورة الفاتورة عبر واتساب',
+              });
+              if (shareRes.mode === 'downloaded') {
+                showToast('تم تنزيل صورة الفاتورة — يمكنك إرسالها عبر واتساب', 'ok');
+              }
+            } catch (err) {
+              showToast(err?.message || 'تعذرت مشاركة صورة الفاتورة', 'danger');
+            } finally {
+              btn.disabled = false;
             }
           });
         }
@@ -1349,13 +1396,9 @@ export function openPdfExportModal(invoice, settings) {
               <button type="button" class="btn btn-soft flex-1" id="btn-pdf-native-print">
                 ${icon('printer')} طباعة / حفظ A4
               </button>
-              ${
-                canShare
-                  ? `<button type="button" class="btn btn-whatsapp btn-block" id="btn-pdf-share">
-                      ${icon('share')} مشاركة PDF من الجوال
-                    </button>`
-                  : ''
-              }
+              <button type="button" class="btn btn-whatsapp btn-block" id="btn-pdf-share">
+                ${icon('whatsapp')} مشاركة PDF عبر واتساب
+              </button>
             </div>
           `;
 
@@ -1368,16 +1411,21 @@ export function openPdfExportModal(invoice, settings) {
           });
           footerEl.querySelector('#btn-pdf-share')?.addEventListener('click', async () => {
             try {
-              await navigator.share({
+              const res = await shareBlobViaNativeOrWeb({
+                blob: generated.blob,
+                file: generated.file,
+                filename: generated.filename,
+                mimeType: 'application/pdf',
                 title: `تقرير تدقيق — ${invoice.supplierName || ''}`,
                 text: `تقرير تدقيق فاتورة مشتريات #${invoice.invoiceNumber || ''}`,
-                files: [generated.file],
+                dialogTitle: 'مشاركة تقرير PDF عبر واتساب',
               });
-            } catch (err) {
-              if (err?.name !== 'AbortError') {
-                downloadPdfBlob(generated.blob, generated.filename);
-                showToast('تعذرت المشاركة المباشرة — تم تنزيل الملف بدلاً من ذلك', 'warn');
+              if (res.mode === 'downloaded') {
+                showToast('تم تنزيل ملف PDF — يمكنك إرفاقه في واتساب', 'ok');
               }
+            } catch {
+              downloadPdfBlob(generated.blob, generated.filename);
+              showToast('تعذرت المشاركة المباشرة — تم تنزيل الملف بدلاً من ذلك', 'warn');
             }
           });
         }
@@ -1394,6 +1442,127 @@ export function openPdfExportModal(invoice, settings) {
           `;
         }
       }
+    },
+  });
+}
+
+/**
+ * Clean chooser modal for sharing any sales or purchase invoice via WhatsApp
+ * as either a PDF document or a crisp PNG image.
+ * Works on Capacitor Android (native Share Sheet), mobile Web Share API, and
+ * falls back gracefully to direct file download on desktop browsers.
+ */
+export function openShareInvoiceWhatsAppModal(invoice, settings = {}, options = {}) {
+  if (!invoice) return;
+  const m = getThermalMetrics(options.thermalSettings || getThermalSettings());
+  const num = String(invoice.invoiceNumber || '').trim();
+  const party = String(invoice.customerName || invoice.supplierName || '').trim();
+  const isSales = Boolean(options.htmlBuilder);
+  const titleLabel = num ? `مشاركة الفاتورة #${num} عبر واتساب` : 'مشاركة الفاتورة عبر واتساب';
+  const baseFilename = options.filename || `invoice-${num || 'receipt'}.pdf`;
+  const pdfFilename = /\.pdf$/i.test(baseFilename) ? baseFilename : `${baseFilename}.pdf`;
+  const pngFilename = pdfFilename.replace(/\.pdf$/i, '.png');
+
+  openModal({
+    title: titleLabel,
+    stack: true,
+    bodyHtml: `
+      <div class="stack-sm" id="share-wa-body">
+        <div class="card-subtle text-sm" style="line-height:1.6;">
+          ${party ? `<div><strong>${isSales ? 'العميل' : 'المورد'}:</strong> ${escapeHtml(party)}</div>` : ''}
+          ${num ? `<div><strong>رقم الفاتورة:</strong> <span class="num">#${escapeHtml(num)}</span></div>` : ''}
+          <div class="text-xs text-muted mt-1">اختر صيغة الملف لإرساله مباشرة عبر واتساب (أو أي تطبيق مشاركة):</div>
+        </div>
+        <div class="stack-sm" id="share-wa-actions">
+          <button type="button" class="btn btn-whatsapp btn-block" id="btn-share-wa-pdf">
+            ${icon('download')} <span>مشاركة كـ ملف PDF عبر واتساب</span>
+          </button>
+          <button type="button" class="btn btn-primary btn-block" id="btn-share-wa-img">
+            ${icon('share')} <span>مشاركة كـ صورة (PNG) عبر واتساب</span>
+          </button>
+        </div>
+        <div id="share-wa-status" class="text-xs text-muted" style="text-align:center;"></div>
+      </div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-secondary btn-block" data-modal-close>إغلاق</button>`,
+    onMount(root) {
+      const statusEl = root.querySelector('#share-wa-status');
+      const pdfBtn = root.querySelector('#btn-share-wa-pdf');
+      const imgBtn = root.querySelector('#btn-share-wa-img');
+
+      const setBusy = (busy, message = '') => {
+        if (pdfBtn) pdfBtn.disabled = busy;
+        if (imgBtn) imgBtn.disabled = busy;
+        if (statusEl) {
+          statusEl.innerHTML = busy
+            ? `<div class="ai-progress" style="justify-content:center;"><span class="spinner"></span><span>${escapeHtml(message)}</span></div>`
+            : escapeHtml(message);
+        }
+      };
+
+      pdfBtn?.addEventListener('click', async () => {
+        setBusy(true, 'جاري تجهيز ملف PDF...');
+        try {
+          const generated = options.preferA4Pdf
+            ? await generateInvoicePdfBlob(invoice, settings)
+            : await generateThermalPdfBlob(invoice, settings, m.prefs, {
+                htmlBuilder: options.htmlBuilder || null,
+                filename: pdfFilename,
+              });
+          const res = await shareBlobViaNativeOrWeb({
+            blob: generated.blob,
+            file: generated.file,
+            filename: generated.filename || pdfFilename,
+            mimeType: 'application/pdf',
+            title: `فاتورة ${num ? `#${num}` : ''}${party ? ` — ${party}` : ''}`.trim(),
+            text: `فاتورة PDF ${num ? `#${num}` : ''}`.trim(),
+            dialogTitle: 'مشاركة الفاتورة PDF عبر واتساب',
+          });
+          if (res.mode === 'downloaded') {
+            setBusy(false, 'تم تنزيل ملف PDF — يمكنك إرفاقه في واتساب');
+            showToast('تم تنزيل ملف PDF — يمكنك إرفاقه في واتساب', 'ok');
+          } else if (res.mode === 'cancelled') {
+            setBusy(false, '');
+          } else {
+            setBusy(false, 'تم فتح قائمة المشاركة بنجاح');
+            showToast('تم تجهيز الفاتورة PDF للمشاركة', 'ok');
+          }
+        } catch (err) {
+          setBusy(false, err?.message || 'تعذر تجهيز ملف PDF');
+          showToast(err?.message || 'تعذر تجهيز ملف PDF', 'danger');
+        }
+      });
+
+      imgBtn?.addEventListener('click', async () => {
+        setBusy(true, 'جاري تجهيز صورة الفاتورة...');
+        try {
+          const generated = await generateThermalImageBlob(invoice, settings, m.prefs, {
+            htmlBuilder: options.htmlBuilder || null,
+            filename: pngFilename,
+          });
+          const res = await shareBlobViaNativeOrWeb({
+            blob: generated.blob,
+            file: generated.file,
+            filename: generated.filename || pngFilename,
+            mimeType: 'image/png',
+            title: `صورة فاتورة ${num ? `#${num}` : ''}${party ? ` — ${party}` : ''}`.trim(),
+            text: `صورة الفاتورة ${num ? `#${num}` : ''}`.trim(),
+            dialogTitle: 'مشاركة صورة الفاتورة عبر واتساب',
+          });
+          if (res.mode === 'downloaded') {
+            setBusy(false, 'تم تنزيل صورة الفاتورة — يمكنك إرسالها عبر واتساب');
+            showToast('تم تنزيل صورة الفاتورة — يمكنك إرسالها عبر واتساب', 'ok');
+          } else if (res.mode === 'cancelled') {
+            setBusy(false, '');
+          } else {
+            setBusy(false, 'تم فتح قائمة المشاركة بنجاح');
+            showToast('تم تجهيز صورة الفاتورة للمشاركة', 'ok');
+          }
+        } catch (err) {
+          setBusy(false, err?.message || 'تعذر تجهيز صورة الفاتورة');
+          showToast(err?.message || 'تعذر تجهيز صورة الفاتورة', 'danger');
+        }
+      });
     },
   });
 }
