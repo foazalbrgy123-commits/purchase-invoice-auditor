@@ -187,21 +187,30 @@ function buildMergedSuggestions(purchaseCatalog, customItems, salePrices) {
     }
   }
 
-  // 3. Manually added cashier items
+  // 3. Manually added or Excel-imported cashier items
   for (const ci of customItems) {
     const norm = normalizeArabic(ci.name);
     if (!norm) continue;
-    if (!byNormName.has(norm)) {
+    const existing = byNormName.get(norm);
+    if (existing) {
+      if (!existing.barcode && ci.barcode) existing.barcode = ci.barcode;
+      if (existing.lastPurchasePrice === null && Number(ci.purchasePrice) > 0) {
+        existing.lastPurchasePrice = Number(ci.purchasePrice);
+        existing.lastPurchaseUnit = ci.defaultUnit || existing.defaultUnit;
+        existing.currency = ci.purchaseCurrency || existing.currency || 'YER';
+      }
+    } else {
       byNormName.set(norm, {
         name: ci.name,
         normName: norm,
+        barcode: ci.barcode || '',
         defaultUnit: ci.defaultUnit || 'حبة',
-        lastPurchasePrice: null,
-        lastPurchaseUnit: null,
+        lastPurchasePrice: Number(ci.purchasePrice) > 0 ? Number(ci.purchasePrice) : null,
+        lastPurchaseUnit: Number(ci.purchasePrice) > 0 ? (ci.defaultUnit || 'حبة') : null,
         lastSalePrice: null,
         lastSaleUnit: null,
-        currency: 'YER',
-        source: 'custom',
+        currency: ci.purchaseCurrency || 'YER',
+        source: ci.source === 'excel' ? 'excel' : 'custom',
       });
     }
   }
@@ -211,9 +220,11 @@ function buildMergedSuggestions(purchaseCatalog, customItems, salePrices) {
 
 /**
  * Finds the latest recorded supplier purchase price for an item (screen-only hint).
- * Prefers exact normalized (name + unit) match, falls back to same normalized name.
+ * Prefers exact normalized (name + unit) match from real supplier invoices,
+ * falls back to same normalized name, then optionally falls back to Excel-imported
+ * customItem.purchasePrice (NO fake supplier invoices created!).
  */
-function findLatestPurchaseHint(name, unit, purchaseCatalog) {
+function findLatestPurchaseHint(name, unit, purchaseCatalog, customItems = []) {
   const nName = normalizeArabic(name || '');
   if (!nName) return null;
   const nUnit = normalizeUnit(unit || 'حبة');
@@ -234,13 +245,31 @@ function findLatestPurchaseHint(name, unit, purchaseCatalog) {
       };
     }
   }
-  return anyUnitMatch;
+  if (anyUnitMatch) return anyUnitMatch;
+
+  // Screen-only fallback from imported catalog purchase price (no fake purchase invoice)
+  const items = Array.isArray(customItems) ? customItems : [];
+  for (const ci of items) {
+    if ((ci.key || normalizeArabic(ci.name)) !== nName) continue;
+    if (Number(ci.purchasePrice) > 0) {
+      const ciUnit = ci.defaultUnit || 'حبة';
+      return {
+        price: Number(ci.purchasePrice),
+        unit: ciUnit,
+        currency: ci.purchaseCurrency || 'YER',
+        exactUnit: normalizeUnit(ciUnit) === nUnit,
+        fromCatalog: true,
+      };
+    }
+  }
+  return null;
 }
 
 function formatPurchaseHintText(hint, fallbackCur = 'YER', itemName = '', selectedUnit = '') {
   if (!hint || !hint.price) return '';
   const cur = hint.currency || fallbackCur;
   const numOnly = formatMoneyPlain(hint.price, cur).replace(/\s+\S+$/, '');
+  const labelPrefix = hint.fromCatalog ? 'شراء (دليل):' : 'آخر شراء:';
   if (!hint.exactUnit && itemName && selectedUnit) {
     const pack = resolveItemPackInfo(itemName, getItemPackSync);
     if (
@@ -250,10 +279,10 @@ function formatPurchaseHintText(hint, fallbackCur = 'YER', itemName = '', select
     ) {
       const unitCost = roundMoney(hint.price / pack.packSize, 2);
       const costNum = formatMoneyPlain(unitCost, cur).replace(/\s+\S+$/, '');
-      return `آخر شراء: ${numOnly}/${hint.unit} (≈ ${costNum}/${pack.subUnit || selectedUnit})`;
+      return `${labelPrefix} ${numOnly}/${hint.unit} (≈ ${costNum}/${pack.subUnit || selectedUnit})`;
     }
   }
-  return `آخر شراء: ${numOnly} / ${hint.unit}`;
+  return `${labelPrefix} ${numOnly} / ${hint.unit}`;
 }
 
 function calcSaleTotals(draft) {
@@ -414,7 +443,7 @@ export function renderCashierView({
     const qty = Math.max(0, toNumber(it.qty, 0));
     const price = Math.max(0, toNumber(it.unitPrice, 0));
     const lineTotal = roundMoney(qty * price, 2);
-    const hint = freeMode ? null : findLatestPurchaseHint(it.name, it.unit, purchaseCatalog);
+    const hint = freeMode ? null : findLatestPurchaseHint(it.name, it.unit, purchaseCatalog, customItems);
     const hintText = hint ? formatPurchaseHintText(hint, cur, it.name, it.unit) : '';
     const numTotal = formatMoneyPlain(lineTotal, cur).replace(/\s+\S+$/, '');
     const unitLabel = getUnitDisplayLabel(it.unit);
@@ -930,7 +959,7 @@ export function renderCashierView({
       if (saleDraft.freeEntryMode) {
         hintSlot.textContent = '';
       } else {
-        const hint = findLatestPurchaseHint(it.name, it.unit, purchaseCatalog);
+        const hint = findLatestPurchaseHint(it.name, it.unit, purchaseCatalog, customItems);
         hintSlot.textContent = formatPurchaseHintText(hint, cur, it.name, it.unit);
       }
     }
@@ -1285,8 +1314,11 @@ export function renderCashierView({
     if (!inputEl) return;
 
     const nq = normalizeArabic(queryText || '');
-    const matches = nq
-      ? suggestions.filter((s) => s.normName.includes(nq)).slice(0, 20)
+    const rawQ = String(queryText || '').trim().toLowerCase();
+    const matches = nq || rawQ
+      ? suggestions
+          .filter((s) => (nq && s.normName.includes(nq)) || (s.barcode && s.barcode.toLowerCase().includes(rawQ)))
+          .slice(0, 20)
       : suggestions.slice(0, 20);
 
     // Ensure backdrop + portal exist (reuse when filtering same row to eliminate flicker)

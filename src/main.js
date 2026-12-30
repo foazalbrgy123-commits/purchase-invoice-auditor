@@ -93,6 +93,7 @@ const loadReportsMod = () => loadModule('reports', () => import('./ui/reports.js
 const loadSupplierMod = () => loadModule('supplier', () => import('./ui/supplier.js'));
 const loadSettingsMod = () => loadModule('settings', () => import('./ui/settings.js'));
 const loadBackupSettingsMod = () => loadModule('backupSettings', () => import('./ui/backupSettingsView.js'));
+const loadItemsMod = () => loadModule('items', () => import('./ui/itemsView.js'));
 const loadPrintDesignerMod = () => loadModule('printDesigner', () => import('./ui/printDesigner.js'));
 const loadSeedMod = () => loadModule('seed', () => import('./core/seed.js'));
 
@@ -123,7 +124,7 @@ function createFallbackDraft(settings = {}) {
 }
 
 let currentTab = 'home'; // Fintech Clean Home Overview
-let settingsView = 'main'; // 'main' | 'print-design' | 'backup-settings'
+let settingsView = 'main'; // 'main' | 'print-design' | 'backup-settings' | 'items'
 let exitBypassOnce = false;
 let historyFilter = 'all';
 let scanMode = 'image';
@@ -472,7 +473,7 @@ function getShellHtml() {
     </div>
 
     ${
-      currentTab === 'settings' && (settingsView === 'print-design' || settingsView === 'backup-settings')
+      currentTab === 'settings' && (settingsView === 'print-design' || settingsView === 'backup-settings' || settingsView === 'items')
         ? ''
         : `
       <nav class="bottom-nav fc-bottom-nav" aria-label="شريط التنقل">
@@ -659,7 +660,9 @@ async function navigate(tab, opts = {}) {
     pendingHistoryFilter = opts.filter;
   } else if (tab === 'settings') {
     settingsView =
-      opts.view === 'print-design' || opts.view === 'backup-settings' ? opts.view : 'main';
+      opts.view === 'print-design' || opts.view === 'backup-settings' || opts.view === 'items'
+        ? opts.view
+        : 'main';
   }
   document.body.classList.remove('cashier-kb-open', 'scan-kb-open');
   document.getElementById('cashier-floating-ac')?.remove();
@@ -710,7 +713,7 @@ async function handleBackPress(source = 'button') {
     closeAssistantSheet();
     return 'handled';
   }
-  if (currentTab === 'settings' && (settingsView === 'print-design' || settingsView === 'backup-settings')) {
+  if (currentTab === 'settings' && (settingsView === 'print-design' || settingsView === 'backup-settings' || settingsView === 'items')) {
     await goBack(navOpts);
     return 'navigated';
   }
@@ -960,7 +963,9 @@ function render() {
       ? 'جاري تحميل مصمم المستندات والخطوط...'
       : currentTab === 'settings' && settingsView === 'backup-settings'
         ? 'جاري تحميل إعدادات النسخ الاحتياطي...'
-        : currentTab === 'scan'
+        : currentTab === 'settings' && settingsView === 'items'
+          ? 'جاري تحميل دليل الأصناف...'
+          : currentTab === 'scan'
           ? 'جاري تحميل شاشة الفحص والتدقيق...'
           : currentTab === 'history'
             ? 'جاري تحميل سجل الفواتير...'
@@ -1171,6 +1176,15 @@ function render() {
               goBack();
             },
           });
+        } else if (settingsView === 'items') {
+          const { renderItemsView } = await loadItemsMod();
+          if (seq !== renderSeq) return;
+          view = renderItemsView({
+            settings,
+            onBack() {
+              goBack();
+            },
+          });
         } else {
           const { renderSettingsView } = await loadSettingsMod();
           if (seq !== renderSeq) return;
@@ -1191,6 +1205,13 @@ function render() {
             onOpenBackupSettings() {
               pushNavState();
               settingsView = 'backup-settings';
+              pushHistoryState();
+              render();
+              window.scrollTo({ top: 0, behavior: 'instant' });
+            },
+            onOpenItems() {
+              pushNavState();
+              settingsView = 'items';
               pushHistoryState();
               render();
               window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1334,7 +1355,7 @@ async function bootstrap() {
     currentTab = tabParam;
   }
   const viewParam = params.get('view');
-  if (currentTab === 'settings' && (viewParam === 'print-design' || viewParam === 'backup-settings')) {
+  if (currentTab === 'settings' && (viewParam === 'print-design' || viewParam === 'backup-settings' || viewParam === 'items')) {
     settingsView = viewParam;
   }
   const subParam = params.get('sub');

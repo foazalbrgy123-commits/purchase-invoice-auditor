@@ -63,6 +63,7 @@ import {
   getSavedClassicPrinterLocal,
   isClassicSppAvailable,
 } from '../core/nativeBluetoothPrinter.js';
+import { getCustomItemsSync } from '../core/db.js';
 import { getDocFontMeta, getThermalSettings } from '../core/thermalSettings.js';
 import { applyInstantUpdate, checkForUpdates, triggerInstallPrompt } from '../core/updater.js';
 import { CURRENCIES, copyToClipboard, escapeHtml, formatBytes, toNumber } from '../core/utils.js';
@@ -134,6 +135,7 @@ export function renderSettingsView({
   onSaveSettings,
   onOpenPrintDesigner,
   onOpenBackupSettings,
+  onOpenItems,
   onLoadDemo,
   onClearAll,
 }) {
@@ -165,6 +167,7 @@ export function renderSettingsView({
   const driveAutoOn = isDriveAutoEnabled();
   const bkIncludeApiKey = getIncludeApiKeyPref();
   const hasNativeBackupFs = isNativeFilesystemAvailable();
+  const catalogItemsCount = getCustomItemsSync().length;
 
   const html = `
     <div class="stack view-enter settings-pro-view">
@@ -172,11 +175,21 @@ export function renderSettingsView({
         <span class="sap-settings-tophead-ic">${icon('settings')}</span>
         <div style="min-width:0;">
           <h2 class="sap-settings-title">الإعدادات</h2>
-          <p class="sap-settings-sub">تهيئة المنشأة، النسخ الاحتياطي، الطباعة، الذكاء الاصطناعي والنظام</p>
+          <p class="sap-settings-sub">تهيئة المنشأة، الأصناف، النسخ الاحتياطي، الطباعة، الذكاء الاصطناعي والنظام</p>
         </div>
       </div>
 
       <div class="sap-group-label">الإعدادات العامة والمنشأة</div>
+
+      <!-- Items Catalog & Smart Accountant Pro Excel Import -->
+      <button type="button" class="sap-nav-row" id="btn-open-items-settings">
+        <span class="sap-nav-row-ic">${icon('package')}</span>
+        <span class="sap-nav-row-body">
+          <span class="sap-nav-row-title">الأصناف واستيراد إكسل</span>
+          <span class="sap-nav-row-sub">رفع قائمة المحاسب الذكي برو (<bdi>.xlsx</bdi>) • <span class="num">${catalogItemsCount}</span> صنف محفوظ</span>
+        </span>
+        <span class="sap-nav-row-chev">${icon('chevronLeft')}</span>
+      </button>
 
       <!-- Store & Audit Rules -->
       <section class="card stack-sm" data-acc="audit" data-acc-open="true">
@@ -709,6 +722,10 @@ export function renderSettingsView({
         el?.addEventListener('change', markSettingsDirty);
       });
       refreshDirtyUi();
+
+      root.querySelector('#btn-open-items-settings')?.addEventListener('click', () => {
+        onOpenItems?.();
+      });
 
       root.querySelector('#btn-open-print-designer')?.addEventListener('click', () => {
         onOpenPrintDesigner?.();

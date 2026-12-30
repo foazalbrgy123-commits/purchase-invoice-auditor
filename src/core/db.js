@@ -994,35 +994,108 @@ export async function saveSalePricesBulk(entries = []) {
   return records;
 }
 
+export async function deleteSalePrice(name, unit) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return;
+  const key = salePriceKey(cleanName, unit || 'حبة');
+  salePricesCache.delete(key);
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('salePrices', 'readwrite');
+    tx.objectStore('salePrices').delete(key);
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  emit();
+}
+
 export function getCustomItemsSync() {
   return Array.from(customItemsCache.values()).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
   );
 }
 
-export async function addCustomItem(name, defaultUnit = 'حبة') {
+export function getCustomItemSync(nameOrKey) {
+  const raw = String(nameOrKey || '').trim();
+  if (!raw) return null;
+  return customItemsCache.get(raw) || customItemsCache.get(customItemKey(raw)) || null;
+}
+
+function mergeCustomItemRecord(prev, input, now) {
+  const cleanName = String(input?.name || prev?.name || '').trim();
+  const key = customItemKey(cleanName);
+  if (!cleanName || !key) return null;
+
+  const cleanUnit = String(input?.unit || input?.defaultUnit || prev?.defaultUnit || 'حبة').trim() || 'حبة';
+  const replaceDefaultUnit = Boolean(input?.replaceDefaultUnit);
+  const baseDefault = replaceDefaultUnit ? cleanUnit : (prev?.defaultUnit || cleanUnit);
+  const extraUnits = Array.isArray(prev?.extraUnits) ? [...prev.extraUnits] : [];
+  const addExtraUnit = (u) => {
+    const clean = String(u || '').trim();
+    if (!clean) return;
+    const norm = normalizeUnit(clean);
+    if (normalizeUnit(baseDefault) === norm) return;
+    if (!extraUnits.some((x) => normalizeUnit(x) === norm)) {
+      extraUnits.push(clean);
+    }
+  };
+  if (replaceDefaultUnit && prev?.defaultUnit) addExtraUnit(prev.defaultUnit);
+  addExtraUnit(cleanUnit);
+  if (Array.isArray(input?.extraUnits)) {
+    input.extraUnits.forEach(addExtraUnit);
+  }
+
+  const nextBarcode =
+    input?.barcode !== undefined
+      ? String(input.barcode || '').trim()
+      : String(prev?.barcode || '').trim();
+  const nextCategory =
+    input?.category !== undefined
+      ? String(input.category || '').trim()
+      : String(prev?.category || '').trim();
+  const nextCurrency =
+    input?.purchaseCurrency !== undefined || input?.currency !== undefined
+      ? String(input.purchaseCurrency || input.currency || 'YER').trim() || 'YER'
+      : String(prev?.purchaseCurrency || 'YER').trim() || 'YER';
+
+  let nextPurchasePrice = Number(prev?.purchasePrice) > 0 ? Number(prev.purchasePrice) : 0;
+  if (input?.purchasePrice !== undefined) {
+    const p = Number(input.purchasePrice);
+    if (Number.isFinite(p) && p > 0) {
+      nextPurchasePrice = p;
+    } else if (input?.clearPurchasePrice || input?.purchasePrice === null || input?.purchasePrice === 0 || input?.purchasePrice === '') {
+      if (input?.clearPurchasePrice || input?.replaceMeta) nextPurchasePrice = 0;
+    }
+  }
+
+  const nextSource = input?.source || prev?.source || 'manual';
+
+  const rec = {
+    key,
+    name: replaceDefaultUnit || input?.replaceName ? cleanName : (prev?.name || cleanName),
+    defaultUnit: baseDefault,
+    ...(extraUnits.length ? { extraUnits } : {}),
+    ...(nextBarcode ? { barcode: nextBarcode } : {}),
+    ...(nextPurchasePrice > 0 ? { purchasePrice: nextPurchasePrice, purchaseCurrency: nextCurrency } : {}),
+    ...(nextCategory ? { category: nextCategory } : {}),
+    ...(nextSource ? { source: nextSource } : {}),
+    updatedAt: now,
+  };
+  return rec;
+}
+
+export async function addCustomItem(name, defaultUnit = 'حبة', meta = {}) {
   const cleanName = String(name || '').trim();
   if (!cleanName) return null;
   const key = customItemKey(cleanName);
   if (!key) return null;
-  const cleanUnit = String(defaultUnit || 'حبة').trim() || 'حبة';
   const prev = customItemsCache.get(key);
-  const extraUnits = Array.isArray(prev?.extraUnits) ? [...prev.extraUnits] : [];
-  const normUnit = normalizeUnit(cleanUnit);
-  if (
-    prev?.defaultUnit &&
-    normalizeUnit(prev.defaultUnit) !== normUnit &&
-    !extraUnits.some((u) => normalizeUnit(u) === normUnit)
-  ) {
-    extraUnits.push(cleanUnit);
-  }
-  const entry = {
-    key,
-    name: cleanName,
-    defaultUnit: prev?.defaultUnit || cleanUnit,
-    ...(extraUnits.length ? { extraUnits } : {}),
-    updatedAt: Date.now(),
-  };
+  const entry = mergeCustomItemRecord(prev, { ...meta, name: cleanName, defaultUnit }, Date.now());
+  if (!entry) return null;
   customItemsCache.set(key, entry);
   try {
     const db = await openDatabase();
@@ -1035,34 +1108,20 @@ export async function addCustomItem(name, defaultUnit = 'حبة') {
   } catch {
     persistFallback();
   }
+  emit();
   return entry;
 }
 
-export async function addCustomItemsBulk(items = []) {
+export async function addCustomItemsBulk(items = [], { emitEvent = false } = {}) {
   const now = Date.now();
   const recordsByKey = new Map();
   for (const it of items) {
     const cleanName = String(it?.name || '').trim();
     const key = customItemKey(cleanName);
     if (!cleanName || !key) continue;
-    const cleanUnit = String(it?.unit || it?.defaultUnit || 'حبة').trim() || 'حبة';
     const prev = recordsByKey.get(key) || customItemsCache.get(key);
-    const extraUnits = Array.isArray(prev?.extraUnits) ? [...prev.extraUnits] : [];
-    const baseDefault = prev?.defaultUnit || cleanUnit;
-    const normUnit = normalizeUnit(cleanUnit);
-    if (
-      normalizeUnit(baseDefault) !== normUnit &&
-      !extraUnits.some((u) => normalizeUnit(u) === normUnit)
-    ) {
-      extraUnits.push(cleanUnit);
-    }
-    const rec = {
-      key,
-      name: cleanName,
-      defaultUnit: baseDefault,
-      ...(extraUnits.length ? { extraUnits } : {}),
-      updatedAt: now,
-    };
+    const rec = mergeCustomItemRecord(prev, it, now);
+    if (!rec) continue;
     recordsByKey.set(key, rec);
     customItemsCache.set(key, rec);
   }
@@ -1080,7 +1139,28 @@ export async function addCustomItemsBulk(items = []) {
   } catch {
     persistFallback();
   }
+  if (emitEvent) emit();
   return records;
+}
+
+export async function deleteCustomItem(nameOrKey) {
+  const raw = String(nameOrKey || '').trim();
+  if (!raw) return;
+  const key = customItemsCache.has(raw) ? raw : customItemKey(raw);
+  if (!key) return;
+  customItemsCache.delete(key);
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction('customItems', 'readwrite');
+    tx.objectStore('customItems').delete(key);
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    persistFallback();
+  }
+  emit();
 }
 
 // ============================================================================
@@ -1138,6 +1218,58 @@ export async function saveItemPack(
   }
   emit();
   return entry;
+}
+
+export async function saveItemPacksBulk(entries = [], { preserveManual = true } = {}) {
+  const now = Date.now();
+  const records = [];
+  for (const it of entries) {
+    const cleanName = String(it?.name || '').trim();
+    const numPack = Math.round(Number(it?.packSize));
+    if (!cleanName || !Number.isFinite(numPack) || numPack <= 0) continue;
+    const key = itemPackKey(cleanName);
+    if (!key) continue;
+    const prev = itemPacksCache.get(key);
+    const incomingSource = it?.source || 'extracted';
+    if (
+      preserveManual &&
+      incomingSource === 'extracted' &&
+      prev &&
+      (prev.source === 'manual' || prev.source === 'user' || prev.source === 'chat')
+    ) {
+      continue;
+    }
+    const entry = {
+      key,
+      name: cleanName || prev?.name || '',
+      packSize: numPack,
+      subUnit: String(it?.subUnit || prev?.subUnit || 'حبة').trim() || 'حبة',
+      parentUnit: String(it?.parentUnit || prev?.parentUnit || '').trim(),
+      source: incomingSource,
+      updatedAt: now,
+    };
+    itemPacksCache.set(key, entry);
+    records.push(entry);
+  }
+  if (!records.length) return [];
+  try {
+    const db = await openDatabase();
+    if (db.objectStoreNames.contains('itemPacks')) {
+      const tx = db.transaction('itemPacks', 'readwrite');
+      const store = tx.objectStore('itemPacks');
+      records.forEach((r) => store.put(r));
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+    } else {
+      persistFallback();
+    }
+  } catch {
+    persistFallback();
+  }
+  emit();
+  return records;
 }
 
 export async function deleteItemPack(name) {
