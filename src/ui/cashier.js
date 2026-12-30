@@ -72,6 +72,24 @@ const BASE_CASHIER_UNITS = [
 const NO_AUTOFILL_ATTRS =
   'autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none"';
 
+const FREE_SUGGEST_STORAGE_KEY = 'pia_free_mode_suggest_items';
+
+export function getFreeModeSuggestItems() {
+  try {
+    return localStorage.getItem(FREE_SUGGEST_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setFreeModeSuggestItems(enabled) {
+  try {
+    localStorage.setItem(FREE_SUGGEST_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 // Android-compatible cursor/caret placement helpers
 function scheduleTextCaretAtEnd(el) {
   if (!el) return;
@@ -529,7 +547,7 @@ export function renderCashierView({
               enterkeyhint="next"
               ${NO_AUTOFILL_ATTRS}
             />
-            ${freeMode ? '' : `<div class="ac-slot" data-ac-slot="${idx}"></div>`}
+            ${freeMode && !getFreeModeSuggestItems() ? '' : `<div class="ac-slot" data-ac-slot="${idx}"></div>`}
           </div>
         </td>
         <td class="col-unit">${unitCellHtml}</td>
@@ -745,10 +763,24 @@ export function renderCashierView({
           </div>
           ${
             freeMode
-              ? `<div class="cashier-hint-note cashier-free-note">
-                  ${icon('zap')}
-                  <span>وضع <strong>إدخال حر سريع</strong> نشط — لهذه الفاتورة فقط ولا تُحفظ في القاعدة الدائمة.</span>
-                </div>`
+              ? (() => {
+                  const suggestOn = getFreeModeSuggestItems();
+                  return `<div class="cashier-hint-note cashier-free-note cashier-free-note-wrap">
+                  <div class="cashier-free-note-text">
+                    ${icon('zap')}
+                    <span>وضع <strong>إدخال حر سريع</strong> نشط — لهذه الفاتورة فقط ولا تُحفظ في القاعدة الدائمة.</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="free-suggest-pill ${suggestOn ? 'active' : ''}"
+                    id="btn-cashier-free-suggest"
+                    aria-pressed="${suggestOn ? 'true' : 'false'}"
+                  >
+                    ${icon(suggestOn ? 'checkCircle' : 'list')}
+                    <span>الأصناف بدون وحدات: <strong>${suggestOn ? 'مفعّل' : 'متوقف'}</strong></span>
+                  </button>
+                </div>`;
+                })()
               : `<div class="cashier-hint-note">
                   ${icon('info')}
                   <span>تلميح «آخر شراء» للشاشة فقط ولا يُطبع أبداً.</span>
@@ -1362,6 +1394,8 @@ export function renderCashierView({
       acState = { idx, inputEl, backdropEl: backdrop, portalEl: portal, repositionFn: reposition };
     }
 
+    const isUnitlessFree = Boolean(saleDraft.freeEntryMode);
+
     if (!matches.length) {
       portal.innerHTML = `
         <div class="cashier-ac-empty">
@@ -1372,22 +1406,24 @@ export function renderCashierView({
       portal.innerHTML = matches
         .map((m, mi) => {
           let priceHintHtml = '';
-          if (m.lastSalePrice) {
-            const sNum = formatMoneyPlain(m.lastSalePrice, cur).replace(/\s+\S+$/, '');
-            const sUnit = m.lastSaleUnit || m.defaultUnit || 'حبة';
-            priceHintHtml = `<span class="ac-row-price sale" dir="rtl"><span class="num">${escapeHtml(sNum)}</span> / ${escapeHtml(sUnit)}</span>`;
-          } else if (m.lastPurchasePrice) {
-            const pNum = formatMoneyPlain(m.lastPurchasePrice, m.currency || cur).replace(/\s+\S+$/, '');
-            const pUnit = m.lastPurchaseUnit || m.defaultUnit || 'حبة';
-            priceHintHtml = `<span class="ac-row-price purchase" dir="rtl">شراء: <span class="num">${escapeHtml(pNum)}</span> / ${escapeHtml(pUnit)}</span>`;
-          } else {
-            priceHintHtml = `<span class="ac-row-price purchase">${escapeHtml(m.defaultUnit || 'حبة')}</span>`;
+          if (!isUnitlessFree) {
+            if (m.lastSalePrice) {
+              const sNum = formatMoneyPlain(m.lastSalePrice, cur).replace(/\s+\S+$/, '');
+              const sUnit = m.lastSaleUnit || m.defaultUnit || 'حبة';
+              priceHintHtml = `<span class="ac-row-price sale" dir="rtl"><span class="num">${escapeHtml(sNum)}</span> / ${escapeHtml(sUnit)}</span>`;
+            } else if (m.lastPurchasePrice) {
+              const pNum = formatMoneyPlain(m.lastPurchasePrice, m.currency || cur).replace(/\s+\S+$/, '');
+              const pUnit = m.lastPurchaseUnit || m.defaultUnit || 'حبة';
+              priceHintHtml = `<span class="ac-row-price purchase" dir="rtl">شراء: <span class="num">${escapeHtml(pNum)}</span> / ${escapeHtml(pUnit)}</span>`;
+            } else {
+              priceHintHtml = `<span class="ac-row-price purchase">${escapeHtml(m.defaultUnit || 'حبة')}</span>`;
+            }
           }
 
           return `
             <button
               type="button"
-              class="cashier-ac-row"
+              class="cashier-ac-row ${isUnitlessFree ? 'free-unitless-row' : ''}"
               role="option"
               data-ac-pick="${idx}"
               data-ac-mi="${mi}"
@@ -1410,11 +1446,31 @@ export function renderCashierView({
           const it = saleDraft.items[idx];
           if (!it) return;
           it.name = pickedName;
-          it.unit = pickedUnit;
-          if (!activeUnits.includes(pickedUnit)) activeUnits.push(pickedUnit);
 
           const nameInput = root.querySelector(`[data-cfield="name"][data-idx="${idx}"]`);
           if (nameInput) nameInput.value = pickedName;
+
+          if (saleDraft.freeEntryMode) {
+            // Free mode with unitless suggestions: insert item NAME only without forcing unit/price or saving permanently
+            it.freeEntry = true;
+            closeAllAutocomplete(root);
+            updateRowDom(root, idx);
+            const unitInput = root.querySelector(`input[data-cfield="unit"][data-idx="${idx}"]`);
+            if (unitInput) {
+              unitInput.focus();
+              scheduleSelectAll(unitInput);
+            } else {
+              const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
+              if (qtyInput) {
+                qtyInput.focus();
+                scheduleNumericFocusCaret(qtyInput);
+              }
+            }
+            return;
+          }
+
+          it.unit = pickedUnit;
+          if (!activeUnits.includes(pickedUnit)) activeUnits.push(pickedUnit);
 
           const labelEl = root.querySelector(`[data-unit-label="${idx}"]`);
           if (labelEl) labelEl.textContent = getUnitDisplayLabel(pickedUnit);
@@ -1829,10 +1885,27 @@ export function renderCashierView({
       rerender(root.querySelector('#cashier-root'));
       showToast(
         saleDraft.freeEntryMode
-          ? 'تم تفعيل وضع «إدخال حر سريع» (بدون قوائم وبدون حفظ دائم)'
+          ? getFreeModeSuggestItems()
+            ? 'تم تفعيل «إدخال حر» مع إظهار الأصناف بدون خيارات الوحدات'
+            : 'تم تفعيل وضع «إدخال حر سريع» (بدون قوائم وبدون حفظ دائم)'
           : 'تم الرجوع للوضع العادي بالمقترحات وقائمة الوحدات',
         'default',
-        2200
+        2400
+      );
+    });
+
+    // Free-Entry sub-toggle: show item name suggestions WITHOUT unit options
+    root.querySelector('#btn-cashier-free-suggest')?.addEventListener('click', () => {
+      closeAllAutocomplete(root);
+      const next = !getFreeModeSuggestItems();
+      setFreeModeSuggestItems(next);
+      rerender(root.querySelector('#cashier-root'));
+      showToast(
+        next
+          ? 'تم تفعيل ظهور أسماء الأصناف بدون خيارات الوحدات في الفاتورة الحرة'
+          : 'تم إيقاف مقترحات الأصناف في الوضع الحر',
+        'default',
+        2400
       );
     });
 
@@ -1946,9 +2019,10 @@ export function renderCashierView({
 
     root.querySelectorAll('[data-cfield="name"]').forEach((input) => {
       const idx = Number(input.dataset.idx);
+      const canSuggestNow = () => !saleDraft.freeEntryMode || getFreeModeSuggestItems();
       input.addEventListener('focus', () => {
         scheduleTextCaretAtEnd(input);
-        if (!saleDraft.freeEntryMode) {
+        if (canSuggestNow()) {
           renderAutocomplete(root, idx, input.value);
         }
       });
@@ -1957,7 +2031,8 @@ export function renderCashierView({
         saleDraft.items[idx].name = input.value;
         if (saleDraft.freeEntryMode) {
           saleDraft.items[idx].freeEntry = true;
-        } else {
+        }
+        if (canSuggestNow()) {
           renderAutocomplete(root, idx, input.value);
         }
         updateRowDom(root, idx);
@@ -1973,6 +2048,7 @@ export function renderCashierView({
               applyAutoSalePrice(idx, root);
             }
           }
+          closeAllAutocomplete(root);
           if (saleDraft.freeEntryMode) {
             // Free-entry chain: الصنف -> الوحدة (محدّدة بالكامل) -> الكمية -> السعر -> صف جديد
             const unitInput = root.querySelector(`[data-cfield="unit"][data-idx="${idx}"]`);
@@ -1982,19 +2058,19 @@ export function renderCashierView({
             }
           } else {
             // Normal mode: close autocomplete & keep manual text, jump straight to الكمية
-            closeAllAutocomplete(root);
             const qtyInput = root.querySelector(`[data-cfield="qty"][data-idx="${idx}"]`);
             focusNumericSmart(qtyInput);
           }
         }
       });
       input.addEventListener('blur', () => {
-        if (saleDraft.freeEntryMode) return;
+        if (saleDraft.freeEntryMode && !getFreeModeSuggestItems()) return;
         setTimeout(() => {
           if (document.activeElement !== input && acState.inputEl === input) {
             closeAllAutocomplete(root);
           }
         }, 160);
+        if (saleDraft.freeEntryMode) return;
         // Check if exact name matches saved sale price and price is empty
         const it = saleDraft.items[idx];
         if (it && String(it.name || '').trim() && !toNumber(it.unitPrice, 0)) {

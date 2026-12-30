@@ -29,6 +29,21 @@ import { openDisputeModal, openImageLightbox, showToast } from './modals.js';
 const ADD_UNIT_SENTINEL = '__ADD_CUSTOM_UNIT__';
 const NO_AUTOFILL_ATTRS =
   'autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none"';
+const FREE_SUGGEST_STORAGE_KEY = 'pia_free_mode_suggest_items';
+function getFreeModeSuggestItems() {
+  try {
+    return localStorage.getItem(FREE_SUGGEST_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function setFreeModeSuggestItems(enabled) {
+  try {
+    localStorage.setItem(FREE_SUGGEST_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
 
 const SAMPLE_TEXT = `المورد: مؤسسة البركة للجملة
 رقم الفاتورة: BRK-9021
@@ -663,10 +678,24 @@ export function renderScanView({
           })}
           ${
             freeMode
-              ? `<div class="cashier-hint-note cashier-free-note">
-                  ${icon('zap')}
-                  <span>وضع <strong>إدخال حر سريع</strong> نشط — تسلسل سريع: <strong>الصنف ← الوحدة ← الكمية ← السعر ← المسجل ← صف جديد</strong> بدون مقترحات أو قوائم.</span>
-                </div>`
+              ? (() => {
+                  const suggestOn = getFreeModeSuggestItems();
+                  return `<div class="cashier-hint-note cashier-free-note cashier-free-note-wrap">
+                  <div class="cashier-free-note-text">
+                    ${icon('zap')}
+                    <span>وضع <strong>إدخال حر سريع</strong> نشط — تسلسل سريع: <strong>الصنف ← الوحدة ← الكمية ← السعر ← المسجل ← صف جديد</strong>.</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="free-suggest-pill ${suggestOn ? 'active' : ''}"
+                    id="btn-scan-free-suggest"
+                    aria-pressed="${suggestOn ? 'true' : 'false'}"
+                  >
+                    ${icon(suggestOn ? 'checkCircle' : 'list')}
+                    <span>الأصناف بدون وحدات: <strong>${suggestOn ? 'مفعّل' : 'متوقف'}</strong></span>
+                  </button>
+                </div>`;
+                })()
               : ''
           }
           <div class="cashier-table-wrap">
@@ -1119,7 +1148,8 @@ export function renderScanView({
   }
 
   function renderFloatingAutocomplete(root, idx, queryText) {
-    if (draft.freeEntryMode) return;
+    const isUnitlessFree = Boolean(draft.freeEntryMode);
+    if (isUnitlessFree && !getFreeModeSuggestItems()) return;
     closeFloatingPopover(root);
     const inputEl = root.querySelector(`[data-field="name"][data-idx="${idx}"]`);
     if (!inputEl) return;
@@ -1177,6 +1207,18 @@ export function renderScanView({
     } else {
       portal.innerHTML = matches
         .map((m, mi) => {
+          if (isUnitlessFree) {
+            return `
+              <button
+                type="button"
+                class="cashier-ac-row scan-ac-row free-unitless-row"
+                role="option"
+                data-scan-ac-idx="${mi}"
+              >
+                <span class="ac-row-name">${escapeHtml(m.name)}</span>
+              </button>
+            `;
+          }
           const pNum =
             m.unitPrice > 0
               ? formatMoneyPlain(m.unitPrice, m.currency || draft.currency || 'YER').replace(/\s+\S+$/, '')
@@ -1208,9 +1250,22 @@ export function renderScanView({
           e.preventDefault();
           e.stopPropagation();
           const chosen = matches[Number(btn.dataset.scanAcIdx)];
-          if (chosen) {
-            pickCatalogItem(root, idx, chosen.name, chosen.unit);
+          if (!chosen) return;
+          if (draft.freeEntryMode) {
+            // Free mode with unitless suggestions: insert item NAME only without forcing unit options
+            if (draft.items[idx]) draft.items[idx].name = chosen.name;
+            const nameInp = root.querySelector(`[data-field="name"][data-idx="${idx}"]`);
+            if (nameInp) nameInp.value = chosen.name;
+            closeAllAc(root);
+            refreshLiveAuditOnly(root);
+            const unitInp = root.querySelector(`input[data-field="unit"][data-idx="${idx}"]`);
+            if (unitInp) {
+              unitInp.focus({ preventScroll: true });
+              scheduleSelectAll(unitInp, 30);
+            }
+            return;
           }
+          pickCatalogItem(root, idx, chosen.name, chosen.unit);
         });
       });
     }
@@ -1600,8 +1655,24 @@ export function renderScanView({
       rerender(root.querySelector('#scan-root'));
       showToast(
         draft.freeEntryMode
-          ? 'تم تفعيل وضع «إدخال حر سريع» (الصنف ← الوحدة ← الكمية ← سعر الشراء ← صف جديد)'
+          ? getFreeModeSuggestItems()
+            ? 'تم تفعيل «إدخال حر» مع إظهار الأصناف بدون خيارات الوحدات'
+            : 'تم تفعيل وضع «إدخال حر سريع» (الصنف ← الوحدة ← الكمية ← سعر الشراء ← صف جديد)'
           : 'تم الرجوع للوضع العادي بالمقترحات وقائمة الوحدات',
+        'default',
+        2400
+      );
+    });
+
+    root.querySelector('#btn-scan-free-suggest')?.addEventListener('click', () => {
+      closeAllAc(root);
+      const next = !getFreeModeSuggestItems();
+      setFreeModeSuggestItems(next);
+      rerender(root.querySelector('#scan-root'));
+      showToast(
+        next
+          ? 'تم تفعيل ظهور أسماء الأصناف بدون خيارات الوحدات في الفاتورة الحرة'
+          : 'تم إيقاف مقترحات الأصناف في الوضع الحر',
         'default',
         2400
       );
@@ -1611,6 +1682,7 @@ export function renderScanView({
     const linesContainer = root.querySelector('#lines-container');
     const isNextKey = (e) =>
       e.key === 'Enter' || e.keyCode === 13 || (e.key === 'Tab' && !e.shiftKey);
+    const canSuggestNow = () => !draft.freeEntryMode || getFreeModeSuggestItems();
 
     linesContainer?.addEventListener('input', (e) => {
       const row = e.target.closest('[data-line-idx]');
@@ -1622,11 +1694,13 @@ export function renderScanView({
       e.target.removeAttribute?.('aria-invalid');
       draft.items[idx][field] = e.target.value;
 
-      if (field === 'name' && !draft.freeEntryMode) {
+      if (field === 'name' && canSuggestNow()) {
         renderFloatingAutocomplete(root, idx, e.target.value);
-        const subrow = linesContainer.querySelector(`[data-subrow-idx="${idx}"]`);
-        const simSlot = subrow?.querySelector('.similar-slot');
-        if (simSlot) simSlot.innerHTML = renderSimilarHintHtml(e.target.value, idx);
+        if (!draft.freeEntryMode) {
+          const subrow = linesContainer.querySelector(`[data-subrow-idx="${idx}"]`);
+          const simSlot = subrow?.querySelector('.similar-slot');
+          if (simSlot) simSlot.innerHTML = renderSimilarHintHtml(e.target.value, idx);
+        }
       }
 
       refreshLiveAuditOnly(root);
@@ -1647,7 +1721,7 @@ export function renderScanView({
 
       if (field === 'name') {
         scheduleTextCaretAtEnd(el);
-        if (!draft.freeEntryMode) {
+        if (canSuggestNow()) {
           renderFloatingAutocomplete(root, idx, el.value);
         }
       } else if (field === 'qty' || field === 'unitPrice' || field === 'lineTotal') {
@@ -1659,7 +1733,7 @@ export function renderScanView({
 
     linesContainer?.addEventListener('focusout', (e) => {
       const el = e.target;
-      if (el.dataset?.field === 'name' && !draft.freeEntryMode) {
+      if (el.dataset?.field === 'name' && canSuggestNow()) {
         setTimeout(() => {
           if (document.activeElement !== el && acState.inputEl === el) {
             closeAllAc(root);
