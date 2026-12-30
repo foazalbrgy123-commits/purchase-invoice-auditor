@@ -1032,8 +1032,11 @@ function mergeCustomItemRecord(prev, input, now) {
 
   const cleanUnit = String(input?.unit || input?.defaultUnit || prev?.defaultUnit || 'حبة').trim() || 'حبة';
   const replaceDefaultUnit = Boolean(input?.replaceDefaultUnit);
+  const replaceExtraUnits = Boolean(input?.replaceExtraUnits);
   const baseDefault = replaceDefaultUnit ? cleanUnit : (prev?.defaultUnit || cleanUnit);
-  const extraUnits = Array.isArray(prev?.extraUnits) ? [...prev.extraUnits] : [];
+  const extraUnits = replaceExtraUnits
+    ? []
+    : (Array.isArray(prev?.extraUnits) ? [...prev.extraUnits] : []);
   const addExtraUnit = (u) => {
     const clean = String(u || '').trim();
     if (!clean) return;
@@ -1043,8 +1046,8 @@ function mergeCustomItemRecord(prev, input, now) {
       extraUnits.push(clean);
     }
   };
-  if (replaceDefaultUnit && prev?.defaultUnit) addExtraUnit(prev.defaultUnit);
-  addExtraUnit(cleanUnit);
+  if (replaceDefaultUnit && !replaceExtraUnits && prev?.defaultUnit) addExtraUnit(prev.defaultUnit);
+  if (!replaceExtraUnits) addExtraUnit(cleanUnit);
   if (Array.isArray(input?.extraUnits)) {
     input.extraUnits.forEach(addExtraUnit);
   }
@@ -1161,6 +1164,45 @@ export async function deleteCustomItem(nameOrKey) {
     persistFallback();
   }
   emit();
+}
+
+export async function clearAllCatalogItems({
+  includeSalePrices = true,
+  includeItemPacks = true,
+} = {}) {
+  const counts = {
+    customItems: customItemsCache.size,
+    salePrices: includeSalePrices ? salePricesCache.size : 0,
+    itemPacks: includeItemPacks ? itemPacksCache.size : 0,
+  };
+  customItemsCache.clear();
+  if (includeSalePrices) salePricesCache.clear();
+  if (includeItemPacks) itemPacksCache.clear();
+
+  try {
+    const db = await openDatabase();
+    const targetStores = ['customItems'];
+    if (includeSalePrices) targetStores.push('salePrices');
+    if (includeItemPacks) targetStores.push('itemPacks');
+    const presentStores = targetStores.filter((name) => db.objectStoreNames.contains(name));
+    if (presentStores.length) {
+      const tx = db.transaction(presentStores, 'readwrite');
+      for (const name of presentStores) {
+        tx.objectStore(name).clear();
+      }
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('تعذر مسح قائمة الأصناف'));
+      });
+    } else {
+      persistFallback();
+    }
+  } catch {
+    persistFallback();
+  }
+  emit();
+  return counts;
 }
 
 // ============================================================================

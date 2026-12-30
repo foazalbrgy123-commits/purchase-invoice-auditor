@@ -3,6 +3,7 @@
 
 import {
   addCustomItem,
+  clearAllCatalogItems,
   deleteCustomItem,
   deleteItemPack,
   deleteSalePrice,
@@ -10,6 +11,7 @@ import {
   getAllItemPacksSync,
   getAllSalePricesSync,
   getCustomItemsSync,
+  getCustomUnits,
   saveItemPack,
   saveSafetySnapshotToIdb,
   saveSalePrice,
@@ -30,6 +32,51 @@ import { escapeHtml, formatMoneyPlain, normalizeArabic, normalizeUnit, toNumber 
 import { closeModal, openModal, showToast } from './modals.js';
 
 const PAGE_SIZE = 60;
+const DEFAULT_UNIT_SUGGESTIONS = [
+  'حبة',
+  'كرتون',
+  'شدة',
+  'باكت',
+  'كيلو',
+  'علبة',
+  'كيس',
+  'دبة',
+  'قرطاس',
+  'وزن',
+  'نص',
+  'ربع',
+  'قطمة',
+  'سطل',
+  'عروسة',
+  'درزن',
+  'قارورة',
+  'رول',
+  'تنك',
+];
+
+function getAllUnitSuggestions() {
+  const seen = new Set();
+  const out = [];
+  for (const u of [...DEFAULT_UNIT_SUGGESTIONS, ...getCustomUnits()]) {
+    const clean = cleanImportName(u);
+    const norm = normalizeUnit(clean);
+    if (!clean || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(clean);
+  }
+  return out;
+}
+
+async function deleteSingleItemCompletely(item) {
+  if (!item) return;
+  await deleteCustomItem(item.key || item.name);
+  if (Array.isArray(item.salePricesList)) {
+    for (const sp of item.salePricesList) {
+      await deleteSalePrice(item.name, sp.unit);
+    }
+  }
+  await deleteItemPack(item.name);
+}
 
 function buildUnifiedItemsList() {
   const map = new Map();
@@ -122,45 +169,205 @@ function formatShortNum(val, cur = 'YER') {
   return formatMoneyPlain(val, cur).replace(/\s+\S+$/, '');
 }
 
+function buildInitialUnitRows(item) {
+  if (!item) {
+    return [{ unit: 'حبة', price: '', isDefault: true }];
+  }
+  const priceByNorm = new Map();
+  if (Array.isArray(item.salePricesList)) {
+    for (const sp of item.salePricesList) {
+      const n = normalizeUnit(sp.unit || 'حبة');
+      if (Number(sp.price) > 0) priceByNorm.set(n, Number(sp.price));
+    }
+  }
+  const rows = [];
+  const seen = new Set();
+  const pushUnit = (u, isDefault = false) => {
+    const clean = cleanImportUnit(u);
+    const norm = normalizeUnit(clean);
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    const price = priceByNorm.get(norm);
+    rows.push({
+      unit: clean,
+      price: price > 0 ? String(price) : (isDefault && item.salePrice > 0 ? String(item.salePrice) : ''),
+      isDefault,
+    });
+  };
+  pushUnit(item.unit || 'حبة', true);
+  if (Array.isArray(item.extraUnits)) {
+    item.extraUnits.forEach((u) => pushUnit(u, false));
+  }
+  if (Array.isArray(item.salePricesList)) {
+    item.salePricesList.forEach((sp) => pushUnit(sp.unit, false));
+  }
+  if (!rows.length) rows.push({ unit: 'حبة', price: '', isDefault: true });
+  return rows;
+}
+
+function openDeleteAllItemsModal({ totalItems, onCleared }) {
+  const salePricesCount = getAllSalePricesSync().length;
+  const packsCount = getAllItemPacksSync().length;
+
+  const body = `
+    <div class="stack-sm">
+      <div class="items-danger-callout">
+        <strong>تنبيه: إجراء حذف شامل لدليل الأصناف المحلي</strong>
+        <p class="text-xs" style="margin:4px 0 0;">
+          سيتم حذف <strong class="num">${totalItems}</strong> صنف من دليل الأصناف المحلي.
+          لن تُمس <strong>فواتير المشتريات</strong> ولا <strong>سجل مبيعات الكاشير السريع</strong> إطلاقاً.
+        </p>
+      </div>
+      <div class="stack-xs">
+        <label class="items-mode-opt">
+          <input type="checkbox" id="chk-delall-prices" checked />
+          <div>
+            <div class="fw-bold text-xs">حذف أسعار البيع المحفوظة أيضاً (<span class="num">${salePricesCount}</span> سعر)</div>
+            <div class="text-xs text-muted">ينظّف أسعار الوحدات السابقة لتبدأ بقائمة نظيفة عند إعادة الاستيراد.</div>
+          </div>
+        </label>
+        <label class="items-mode-opt">
+          <input type="checkbox" id="chk-delall-packs" checked />
+          <div>
+            <div class="fw-bold text-xs">حذف قياسات التعبئة المحفوظة أيضاً (<span class="num">${packsCount}</span> تعبئة)</div>
+            <div class="text-xs text-muted">ألغِ التحديد إذا كنت تريد الاحتفاظ بعدد حبات الكرتون التي علّمتها للمساعد.</div>
+          </div>
+        </label>
+        <label class="items-mode-opt items-confirm-chk">
+          <input type="checkbox" id="chk-delall-confirm" />
+          <div class="fw-bold text-xs">أؤكد رغبتي في حذف جميع الأصناف المحلية (${totalItems} صنف)</div>
+        </label>
+      </div>
+      <p class="text-xs text-muted" style="margin:0;">
+        تُحفظ لقطة أمان صامتة داخل الجهاز تلقائياً قبل التنفيذ.
+      </p>
+    </div>
+  `;
+
+  const footer = `
+    <div class="row" style="gap:8px;width:100%;justify-content:flex-end;">
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-delall-cancel">إلغاء</button>
+      <button type="button" class="btn btn-danger btn-sm" id="btn-delall-confirm" disabled>
+        ${icon('trash')} حذف الكل نهائياً
+      </button>
+    </div>
+  `;
+
+  const overlay = openModal({
+    title: 'حذف جميع الأصناف',
+    bodyHtml: body,
+    footerHtml: footer,
+  });
+
+  const chkConfirm = overlay.querySelector('#chk-delall-confirm');
+  const btnConfirm = overlay.querySelector('#btn-delall-confirm');
+  chkConfirm?.addEventListener('change', () => {
+    if (btnConfirm) btnConfirm.disabled = !chkConfirm.checked;
+  });
+  overlay.querySelector('#btn-delall-cancel')?.addEventListener('click', () => closeModal());
+  btnConfirm?.addEventListener('click', async () => {
+    if (!chkConfirm?.checked || btnConfirm.disabled) return;
+    btnConfirm.disabled = true;
+    btnConfirm.textContent = 'جاري الحذف...';
+    const includeSalePrices = Boolean(overlay.querySelector('#chk-delall-prices')?.checked);
+    const includeItemPacks = Boolean(overlay.querySelector('#chk-delall-packs')?.checked);
+    try {
+      try {
+        const snapData = await exportAllIndexedDBData();
+        await saveSafetySnapshotToIdb({
+          id: `pre_clear_items_${Date.now()}`,
+          createdAtISO: new Date().toISOString(),
+          json: JSON.stringify({ meta: { reason: 'pre-clear-all-items' }, data: snapData }),
+        });
+      } catch {
+        // non-blocking
+      }
+      const res = await clearAllCatalogItems({ includeSalePrices, includeItemPacks });
+      closeModal();
+      showToast(`تم حذف ${res.customItems} صنف من دليل الأصناف المحلي`, 'ok', 4200);
+      onCleared?.(res);
+    } catch (err) {
+      btnConfirm.disabled = false;
+      btnConfirm.innerHTML = `${icon('trash')} حذف الكل نهائياً`;
+      showToast(err?.message || 'تعذر حذف الأصناف', 'danger', 4200);
+    }
+  });
+}
+
 function openItemEditModal({ item = null, defaultCurrency = 'YER', onSaved }) {
   const isEdit = Boolean(item);
+  const unitSuggestions = getAllUnitSuggestions();
+  let unitRows = buildInitialUnitRows(item);
+
+  const unitDatalistHtml = `<datalist id="itm-units-list">${unitSuggestions
+    .map((u) => `<option value="${escapeHtml(u)}"></option>`)
+    .join('')}</datalist>`;
+
+  const renderUnitRowsHtml = () =>
+    unitRows
+      .map(
+        (r, idx) => `
+      <div class="itm-unit-row" data-unit-idx="${idx}">
+        <label class="itm-unit-def ${r.isDefault ? 'active' : ''}" title="تعيين كوحدة افتراضية">
+          <input type="radio" name="itm-def-unit" value="${idx}" ${r.isDefault ? 'checked' : ''} />
+          <span>افتراضية</span>
+        </label>
+        <input
+          type="text"
+          class="input itm-u-name"
+          list="itm-units-list"
+          data-u-field="unit"
+          data-u-idx="${idx}"
+          value="${escapeHtml(r.unit)}"
+          placeholder="الوحدة"
+          aria-label="اسم الوحدة ${idx + 1}"
+        />
+        <input
+          type="text"
+          inputmode="decimal"
+          class="input num itm-u-price"
+          data-u-field="price"
+          data-u-idx="${idx}"
+          value="${escapeHtml(r.price)}"
+          placeholder="سعر البيع"
+          aria-label="سعر بيع الوحدة ${idx + 1}"
+        />
+        <button
+          type="button"
+          class="itm-unit-del"
+          data-u-remove="${idx}"
+          aria-label="حذف الوحدة"
+          title="حذف الوحدة"
+          ${unitRows.length <= 1 ? 'disabled' : ''}
+        >${icon('trash')}</button>
+      </div>`
+      )
+      .join('');
+
   const body = `
     <div class="stack-sm">
       <div class="field">
         <label for="itm-name">اسم الصنف *</label>
         <input id="itm-name" class="input" value="${escapeHtml(item?.name || '')}" placeholder="مثال: حليب ممتاز 24×170 جم" />
       </div>
-      <div class="form-grid-2">
-        <div class="field">
-          <label for="itm-unit">الوحدة الأساسية</label>
-          <input id="itm-unit" class="input" list="itm-units-list" value="${escapeHtml(item?.unit || 'حبة')}" placeholder="حبة / كرتون / قرطاس" />
-          <datalist id="itm-units-list">
-            <option value="حبة"></option>
-            <option value="كرتون"></option>
-            <option value="شدة"></option>
-            <option value="باكت"></option>
-            <option value="كيلو"></option>
-            <option value="علبة"></option>
-            <option value="كيس"></option>
-            <option value="دبة"></option>
-            <option value="قرطاس"></option>
-            <option value="وزن"></option>
-            <option value="نص"></option>
-            <option value="ربع"></option>
-            <option value="قطمة"></option>
-            <option value="سطل"></option>
-            <option value="عروسة"></option>
-          </datalist>
+
+      <div class="itm-units-box">
+        <div class="row-between" style="gap:6px;">
+          <span class="text-xs fw-bold">وحدات الصنف وأسعار البيع</span>
+          <button type="button" class="btn btn-secondary btn-sm itm-add-unit-btn" id="btn-itm-add-unit">
+            ${icon('plus')} إضافة وحدة
+          </button>
         </div>
+        ${unitDatalistHtml}
+        <div class="stack-xs" id="itm-units-container">
+          ${renderUnitRowsHtml()}
+        </div>
+      </div>
+
+      <div class="form-grid-2">
         <div class="field">
           <label for="itm-barcode">الباركود (اختياري)</label>
           <input id="itm-barcode" class="input num" dir="ltr" value="${escapeHtml(item?.barcode || '')}" placeholder="6291102160103" />
-        </div>
-      </div>
-      <div class="form-grid-2">
-        <div class="field">
-          <label for="itm-sale">سعر البيع</label>
-          <input id="itm-sale" type="text" inputmode="decimal" class="input num" value="${escapeHtml(item?.salePrice > 0 ? item.salePrice : '')}" placeholder="0" />
         </div>
         <div class="field">
           <label for="itm-purchase">سعر الشراء (تلميح)</label>
@@ -174,11 +381,11 @@ function openItemEditModal({ item = null, defaultCurrency = 'YER', onSaved }) {
         </div>
         <div class="field">
           <label for="itm-subunit">اسم الوحدة الصغرى</label>
-          <input id="itm-subunit" class="input" value="${escapeHtml(item?.packSubUnit || 'حبة')}" placeholder="حبة / علبة / كيلو" />
+          <input id="itm-subunit" class="input" list="itm-units-list" value="${escapeHtml(item?.packSubUnit || 'حبة')}" placeholder="حبة / علبة / كيلو" />
         </div>
       </div>
       <p class="text-xs text-muted" style="margin:0;">
-        ملاحظة: سعر الشراء يُحفظ كتلميح مرجعي فقط في الكاشير السريع ولا يُنشئ فاتورة مشتريات وهمية.
+        يمكنك إضافة أكثر من وحدة لنفس الصنف (مثل: كرتون، شدة، حبة) مع سعر بيع خاص لكل وحدة، واختيار الوحدة الافتراضية.
       </p>
     </div>
   `;
@@ -198,35 +405,140 @@ function openItemEditModal({ item = null, defaultCurrency = 'YER', onSaved }) {
   `;
 
   const overlay = openModal({
-    title: isEdit ? 'تعديل الصنف' : 'إضافة صنف جديد',
+    title: isEdit ? 'تعديل الصنف والوحدات' : 'إضافة صنف جديد',
     bodyHtml: body,
     footerHtml: footer,
+  });
+
+  const unitsContainer = overlay.querySelector('#itm-units-container');
+  const syncUnitInputsFromDom = () => {
+    if (!unitsContainer) return;
+    unitsContainer.querySelectorAll('[data-u-field="unit"]').forEach((inp) => {
+      const idx = Number(inp.dataset.uIdx);
+      if (unitRows[idx]) unitRows[idx].unit = inp.value;
+    });
+    unitsContainer.querySelectorAll('[data-u-field="price"]').forEach((inp) => {
+      const idx = Number(inp.dataset.uIdx);
+      if (unitRows[idx]) unitRows[idx].price = inp.value;
+    });
+    const checkedDef = unitsContainer.querySelector('input[name="itm-def-unit"]:checked');
+    const defIdx = checkedDef ? Number(checkedDef.value) : 0;
+    unitRows.forEach((r, i) => {
+      r.isDefault = i === defIdx;
+    });
+  };
+
+  const reRenderUnitRows = () => {
+    if (!unitsContainer) return;
+    if (!unitRows.some((r) => r.isDefault) && unitRows.length) unitRows[0].isDefault = true;
+    unitsContainer.innerHTML = renderUnitRowsHtml();
+    unitsContainer.querySelectorAll('input[name="itm-def-unit"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        syncUnitInputsFromDom();
+        unitsContainer.querySelectorAll('.itm-unit-def').forEach((lbl, i) => {
+          lbl.classList.toggle('active', unitRows[i]?.isDefault);
+        });
+      });
+    });
+    unitsContainer.querySelectorAll('[data-u-remove]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        syncUnitInputsFromDom();
+        if (unitRows.length <= 1) return;
+        const idx = Number(btn.dataset.uRemove);
+        unitRows.splice(idx, 1);
+        reRenderUnitRows();
+      });
+    });
+  };
+
+  reRenderUnitRows();
+
+  overlay.querySelector('#btn-itm-add-unit')?.addEventListener('click', () => {
+    syncUnitInputsFromDom();
+    unitRows.push({ unit: '', price: '', isDefault: false });
+    reRenderUnitRows();
+    const allNameInputs = unitsContainer?.querySelectorAll('[data-u-field="unit"]');
+    const lastInp = allNameInputs?.[allNameInputs.length - 1];
+    lastInp?.focus();
   });
 
   overlay.querySelector('#btn-itm-cancel')?.addEventListener('click', () => closeModal());
 
   overlay.querySelector('#btn-itm-save')?.addEventListener('click', async () => {
+    syncUnitInputsFromDom();
     const name = cleanImportName(overlay.querySelector('#itm-name')?.value);
     if (!name) {
       showToast('يرجى إدخال اسم الصنف', 'warn');
       overlay.querySelector('#itm-name')?.focus();
       return;
     }
-    const unit = cleanImportUnit(overlay.querySelector('#itm-unit')?.value);
+
     const rawBarcode = overlay.querySelector('#itm-barcode')?.value || '';
     const barcode = rawBarcode.trim() ? cleanBarcode(rawBarcode) : '';
     if (rawBarcode.trim() && !barcode) {
       showToast('صيغة الباركود غير صالحة (4-32 حرفاً أو رقماً)', 'warn');
       return;
     }
-    const salePrice = cleanImportPrice(overlay.querySelector('#itm-sale')?.value);
+
+    // Deduplicate & normalize unit rows while keeping default unit choice
+    const dedupedUnits = [];
+    const seenNormUnits = new Set();
+    let defaultUnitName = '';
+
+    for (const r of unitRows) {
+      const rawU = cleanImportName(r.unit);
+      if (!rawU) continue;
+      const cleanU = cleanImportUnit(rawU);
+      const normU = normalizeUnit(cleanU);
+      const price = cleanImportPrice(r.price);
+      if (seenNormUnits.has(normU)) {
+        const existing = dedupedUnits.find((x) => x.norm === normU);
+        if (existing) {
+          if (price > 0) existing.price = price;
+          if (r.isDefault) defaultUnitName = existing.unit;
+        }
+        continue;
+      }
+      seenNormUnits.add(normU);
+      dedupedUnits.push({ unit: cleanU, norm: normU, price });
+      if (r.isDefault) defaultUnitName = cleanU;
+    }
+
+    if (!dedupedUnits.length) {
+      showToast('أضف وحدة واحدة على الأقل للصنف', 'warn');
+      return;
+    }
+
+    if (!defaultUnitName) defaultUnitName = dedupedUnits[0].unit;
+    const defaultNorm = normalizeUnit(defaultUnitName);
+    const extraUnits = dedupedUnits
+      .filter((u) => u.norm !== defaultNorm)
+      .map((u) => u.unit);
+
     const purchasePrice = cleanImportPrice(overlay.querySelector('#itm-purchase')?.value);
     const packSize = Math.round(toNumber(overlay.querySelector('#itm-pack')?.value, 0));
     const subUnit = cleanImportUnit(overlay.querySelector('#itm-subunit')?.value || 'حبة');
 
-    await addCustomItem(name, unit, {
-      replaceDefaultUnit: isEdit,
-      replaceName: isEdit,
+    // If item was renamed, remove old record & prices cleanly
+    const renamed = isEdit && item?.key && normalizeArabic(name) !== item.key;
+    if (renamed) {
+      await deleteSingleItemCompletely(item);
+    } else if (isEdit && Array.isArray(item?.salePricesList)) {
+      // Remove stale salePrices for deleted or zeroed units
+      for (const oldSp of item.salePricesList) {
+        const oldNorm = normalizeUnit(oldSp.unit || 'حبة');
+        const nextMatch = dedupedUnits.find((u) => u.norm === oldNorm);
+        if (!nextMatch || nextMatch.price <= 0) {
+          await deleteSalePrice(item.name, oldSp.unit);
+        }
+      }
+    }
+
+    await addCustomItem(name, defaultUnitName, {
+      replaceDefaultUnit: true,
+      replaceExtraUnits: true,
+      extraUnits,
+      replaceName: true,
       replaceMeta: true,
       barcode,
       purchasePrice: purchasePrice > 0 ? purchasePrice : 0,
@@ -235,33 +547,27 @@ function openItemEditModal({ item = null, defaultCurrency = 'YER', onSaved }) {
       source: isEdit ? (item?.source || 'manual') : 'manual',
     });
 
-    if (salePrice > 0) {
-      await saveSalePrice(name, unit, salePrice);
-    } else if (isEdit && item?.salePrice > 0) {
-      await deleteSalePrice(item.name, item.unit);
+    for (const u of dedupedUnits) {
+      if (u.price > 0) {
+        await saveSalePrice(name, u.unit, u.price);
+      }
     }
 
     if (packSize >= 2 && packSize <= 2000) {
-      await saveItemPack(name, packSize, subUnit, { parentUnit: unit, source: 'manual' });
+      await saveItemPack(name, packSize, subUnit, { parentUnit: defaultUnitName, source: 'manual' });
     } else if (isEdit && item?.packSize >= 2 && !String(overlay.querySelector('#itm-pack')?.value || '').trim()) {
       await deleteItemPack(item.name);
     }
 
     closeModal();
-    showToast(isEdit ? 'تم تحديث بيانات الصنف' : 'تمت إضافة الصنف بنجاح', 'ok');
+    showToast(isEdit ? 'تم تحديث بيانات ووحدات الصنف' : 'تمت إضافة الصنف بنجاح', 'ok');
     onSaved?.();
   });
 
   overlay.querySelector('#btn-itm-delete')?.addEventListener('click', async () => {
     if (!item) return;
     if (!confirm(`هل تريد حذف الصنف «${item.name}» من قائمة الأصناف؟`)) return;
-    await deleteCustomItem(item.key || item.name);
-    if (Array.isArray(item.salePricesList)) {
-      for (const sp of item.salePricesList) {
-        await deleteSalePrice(item.name, sp.unit);
-      }
-    }
-    await deleteItemPack(item.name);
+    await deleteSingleItemCompletely(item);
     closeModal();
     showToast('تم حذف الصنف', 'default');
     onSaved?.();
@@ -645,6 +951,9 @@ export function renderItemsView({ settings = {}, onBack }) {
           <button type="button" class="btn btn-secondary btn-sm" id="btn-items-download-tpl">
             ${icon('download')} نموذج Excel
           </button>
+          <button type="button" class="btn btn-danger-outline btn-sm" id="btn-items-delete-all">
+            ${icon('trash')} حذف الكل
+          </button>
         </div>
       </div>
 
@@ -678,6 +987,7 @@ export function renderItemsView({ settings = {}, onBack }) {
       const moreWrap = root.querySelector('#items-more-wrap');
       const moreBtn = root.querySelector('#btn-items-show-more');
       const totalBadge = root.querySelector('#items-total-badge');
+      const delAllBtn = root.querySelector('#btn-items-delete-all');
       const fileInput = root.querySelector('#items-excel-file-input');
 
       const getFiltered = () => {
@@ -691,6 +1001,7 @@ export function renderItemsView({ settings = {}, onBack }) {
           if (!q && !qRaw) return true;
           if (normalizeArabic(it.name).includes(q)) return true;
           if (normalizeArabic(it.unit).includes(q)) return true;
+          if (it.extraUnits.some((u) => normalizeArabic(u).includes(q))) return true;
           if (it.barcode && it.barcode.toLowerCase().includes(qRaw)) return true;
           return false;
         });
@@ -698,6 +1009,7 @@ export function renderItemsView({ settings = {}, onBack }) {
 
       const renderList = () => {
         if (totalBadge) totalBadge.innerHTML = `<span class="num">${allItems.length}</span> صنف`;
+        if (delAllBtn) delAllBtn.disabled = allItems.length === 0;
         const filtered = getFiltered();
         if (!filtered.length) {
           listEl.innerHTML = `
@@ -721,24 +1033,33 @@ export function renderItemsView({ settings = {}, onBack }) {
             const saleText = it.salePrice > 0 ? formatShortNum(it.salePrice, defaultCurrency) : '';
             const purchaseText = it.purchasePrice > 0 ? formatShortNum(it.purchasePrice, it.purchaseCurrency || defaultCurrency) : '';
             return `
-              <button type="button" class="items-row" data-item-key="${escapeHtml(it.key)}">
-                <div class="items-row-main">
-                  <div class="items-row-name">${escapeHtml(it.name)}</div>
-                  <div class="items-row-meta">
-                    <span class="items-tag">${escapeHtml(it.unit)}${extraCount ? ` +${extraCount}` : ''}</span>
-                    ${it.barcode ? `<span class="items-tag mono" dir="ltr">${escapeHtml(it.barcode)}</span>` : ''}
-                    ${it.packSize >= 2 ? `<span class="items-tag pack">تعبئة ${it.packSize} ${escapeHtml(it.packSubUnit)}</span>` : ''}
-                    ${purchaseText ? `<span class="items-tag purchase">شراء ${purchaseText}</span>` : ''}
+              <div class="items-row-wrap">
+                <button type="button" class="items-row" data-item-key="${escapeHtml(it.key)}">
+                  <div class="items-row-main">
+                    <div class="items-row-name">${escapeHtml(it.name)}</div>
+                    <div class="items-row-meta">
+                      <span class="items-tag">${escapeHtml(it.unit)}${extraCount ? ` +${extraCount}` : ''}</span>
+                      ${it.barcode ? `<span class="items-tag mono" dir="ltr">${escapeHtml(it.barcode)}</span>` : ''}
+                      ${it.packSize >= 2 ? `<span class="items-tag pack">تعبئة ${it.packSize} ${escapeHtml(it.packSubUnit)}</span>` : ''}
+                      ${purchaseText ? `<span class="items-tag purchase">شراء ${purchaseText}</span>` : ''}
+                    </div>
                   </div>
-                </div>
-                <div class="items-row-price">
-                  ${
-                    saleText
-                      ? `<strong class="num">${saleText}</strong><span class="text-xs text-muted">بيع</span>`
-                      : `<span class="text-xs text-muted">بدون سعر</span>`
-                  }
-                </div>
-              </button>`;
+                  <div class="items-row-price">
+                    ${
+                      saleText
+                        ? `<strong class="num">${saleText}</strong><span class="text-xs text-muted">بيع</span>`
+                        : `<span class="text-xs text-muted">بدون سعر</span>`
+                    }
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  class="items-row-del"
+                  data-item-del="${escapeHtml(it.key)}"
+                  aria-label="حذف ${escapeHtml(it.name)}"
+                  title="حذف الصنف"
+                >${icon('trash')}</button>
+              </div>`;
           })
           .join('');
 
@@ -755,6 +1076,20 @@ export function renderItemsView({ settings = {}, onBack }) {
                 renderList();
               },
             });
+          });
+        });
+
+        listEl.querySelectorAll('[data-item-del]').forEach((delBtn) => {
+          delBtn.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            const key = delBtn.dataset.itemDel;
+            const target = allItems.find((x) => x.key === key);
+            if (!target) return;
+            if (!confirm(`هل تريد حذف الصنف «${target.name}» من دليل الأصناف؟`)) return;
+            await deleteSingleItemCompletely(target);
+            allItems = buildUnifiedItemsList();
+            renderList();
+            showToast(`تم حذف «${target.name}»`, 'default');
           });
         });
 
@@ -829,6 +1164,21 @@ export function renderItemsView({ settings = {}, onBack }) {
         } catch (err) {
           showToast(err?.message || 'تعذر إنشاء نموذج الإكسل', 'danger');
         }
+      });
+
+      delAllBtn?.addEventListener('click', () => {
+        if (!allItems.length) return;
+        openDeleteAllItemsModal({
+          totalItems: allItems.length,
+          onCleared() {
+            allItems = buildUnifiedItemsList();
+            visibleCount = PAGE_SIZE;
+            searchQuery = '';
+            const searchInp = root.querySelector('#items-search-input');
+            if (searchInp) searchInp.value = '';
+            renderList();
+          },
+        });
       });
 
       root.querySelector('#items-search-input')?.addEventListener('input', (ev) => {

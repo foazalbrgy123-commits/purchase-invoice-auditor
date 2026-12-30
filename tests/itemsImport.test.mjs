@@ -16,11 +16,17 @@ import {
   parseExcelItemsBuffer,
 } from '../src/core/itemsImport.js';
 import {
+  addCustomItem,
+  clearAllCatalogItems,
+  deleteCustomItem,
   getAllItemPacksSync,
   getAllSalePricesSync,
+  getCustomItemSync,
   getCustomItemsSync,
+  getInvoicesSync,
   replaceAllIndexedDBData,
   saveItemPack,
+  saveSalePrice,
 } from '../src/core/db.js';
 
 const REAL_EXCEL_PATH =
@@ -230,4 +236,55 @@ describe('itemsImport helpers', () => {
       assert.ok(parsed.topUnits.some((u) => u.unit === 'كرتون'));
     }
   );
+
+  it('replaces item units cleanly, deletes single items, and clears all catalog items without touching invoices', async () => {
+    await replaceAllIndexedDBData({
+      invoices: [
+        { id: 'inv_keep_1', supplierName: 'مورد تجريبي', date: '2026-12-30', items: [] },
+      ],
+    });
+
+    await addCustomItem('شاي كبوس', 'كرتون', {
+      replaceDefaultUnit: true,
+      replaceExtraUnits: true,
+      extraUnits: ['شدة', 'باكت'],
+    });
+    await saveSalePrice('شاي كبوس', 'كرتون', 12000);
+    await saveSalePrice('شاي كبوس', 'شدة', 2100);
+    await saveItemPack('شاي كبوس', 6, 'شدة', { parentUnit: 'كرتون', source: 'manual' });
+
+    let rec = getCustomItemSync('شاي كبوس');
+    assert.equal(rec.defaultUnit, 'كرتون');
+    assert.deepEqual(rec.extraUnits, ['شدة', 'باكت']);
+
+    // Replace units: remove 'باكت', make 'شدة' default
+    await addCustomItem('شاي كبوس', 'شدة', {
+      replaceDefaultUnit: true,
+      replaceExtraUnits: true,
+      extraUnits: ['كرتون'],
+    });
+    rec = getCustomItemSync('شاي كبوس');
+    assert.equal(rec.defaultUnit, 'شدة');
+    assert.deepEqual(rec.extraUnits, ['كرتون']);
+
+    // Delete single item
+    await addCustomItem('سكر الأسرة', 'كيس');
+    assert.equal(getCustomItemsSync().length, 2);
+    await deleteCustomItem('سكر الأسرة');
+    assert.equal(getCustomItemsSync().length, 1);
+
+    // Clear all catalog items, preserving packs if requested, and ALWAYS preserving invoices
+    const res = await clearAllCatalogItems({ includeSalePrices: true, includeItemPacks: false });
+    assert.equal(res.customItems, 1);
+    assert.equal(res.salePrices, 2);
+    assert.equal(getCustomItemsSync().length, 0);
+    assert.equal(getAllSalePricesSync().length, 0);
+    assert.equal(getAllItemPacksSync().length, 1);
+    assert.equal(getInvoicesSync().length, 1);
+
+    // Clear including packs
+    await clearAllCatalogItems({ includeSalePrices: true, includeItemPacks: true });
+    assert.equal(getAllItemPacksSync().length, 0);
+    assert.equal(getInvoicesSync().length, 1);
+  });
 });
