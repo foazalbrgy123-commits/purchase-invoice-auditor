@@ -34,12 +34,14 @@ import {
   compressInvoiceImage,
   escapeHtml,
   formatDateArabic,
+  formatItemsCount,
   formatMoney,
   formatMoneyPlain,
   normalizeArabic,
   normalizeUnit,
   roundMoney,
   todayISO,
+  toLatinDigits,
   toNumber,
   uid,
 } from '../core/utils.js';
@@ -331,7 +333,13 @@ function calcSaleTotals(draft) {
 function formatSaleTime(ts) {
   if (!ts) return '';
   try {
-    return new Date(ts).toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit' });
+    return toLatinDigits(
+      new Date(ts).toLocaleTimeString('ar-YE-u-nu-latn', {
+        hour: '2-digit',
+        minute: '2-digit',
+        numberingSystem: 'latn',
+      })
+    );
   } catch {
     return '';
   }
@@ -904,7 +912,7 @@ export function renderCashierView({
                           <span class="badge ${isCredit ? 'badge-warn' : 'badge-ok'}">${isCredit ? 'آجل' : 'نقد'}</span>
                         </div>
                         <div class="text-xs text-muted mt-1">
-                          ${escapeHtml(formatSaleTime(s.updatedAt || s.createdAt))} • ${itemCount} ${itemCount === 1 ? 'صنف' : itemCount === 2 ? 'صنفان' : 'أصناف'}${Number(s.discount) > 0 ? ` • خصم: ${escapeHtml(formatMoneyPlain(s.discount, s.currency || cur))}` : ''}${Number(s.previousBalance) > 0 ? ` • <strong style="color:#c2410c;">الرصيد عليكم: ${escapeHtml(formatMoneyPlain(isCredit ? Number(s.previousBalance) + Number(s.total || 0) : Number(s.previousBalance), s.currency || cur))}</strong>` : ''}
+                          <span dir="ltr" class="num">${escapeHtml(formatSaleTime(s.updatedAt || s.createdAt))}</span> • ${escapeHtml(formatItemsCount(itemCount))}${Number(s.discount) > 0 ? ` • خصم: ${escapeHtml(formatMoneyPlain(s.discount, s.currency || cur))}` : ''}${Number(s.previousBalance) > 0 ? ` • <strong style="color:#c2410c;">الرصيد عليكم: ${escapeHtml(formatMoneyPlain(isCredit ? Number(s.previousBalance) + Number(s.total || 0) : Number(s.previousBalance), s.currency || cur))}</strong>` : ''}
                         </div>
                       </div>
                       <div class="cashier-sale-amount">
@@ -912,19 +920,19 @@ export function renderCashierView({
                       </div>
                     </div>
                     <div class="cashier-sale-actions mt-2">
-                      <button type="button" class="btn btn-secondary btn-sm flex-1" data-edit-sale="${escapeHtml(s.id)}">
+                      <button type="button" class="btn btn-secondary btn-sm cashier-sale-text-btn" data-edit-sale="${escapeHtml(s.id)}">
                         ${icon('edit')} <span>تعديل</span>
                       </button>
-                      <button type="button" class="btn btn-primary btn-sm flex-1" data-reprint-sale="${escapeHtml(s.id)}">
+                      <button type="button" class="btn btn-primary btn-sm cashier-sale-text-btn" data-reprint-sale="${escapeHtml(s.id)}">
                         ${icon('printer')} <span>إعادة طباعة</span>
                       </button>
-                      <button type="button" class="btn btn-whatsapp btn-sm" data-share-sale="${escapeHtml(s.id)}" title="مشاركة واتساب (PDF / صورة)" aria-label="مشاركة عبر واتساب">
+                      <button type="button" class="btn btn-whatsapp btn-sm cashier-sale-icon-btn" data-share-sale="${escapeHtml(s.id)}" title="مشاركة واتساب (PDF / صورة)" aria-label="مشاركة عبر واتساب">
                         ${icon('whatsapp')}
                       </button>
-                      <button type="button" class="btn btn-soft btn-sm" data-pdf-sale="${escapeHtml(s.id)}" title="تصدير PDF حراري" aria-label="PDF حراري">
+                      <button type="button" class="btn btn-soft btn-sm cashier-sale-icon-btn" data-pdf-sale="${escapeHtml(s.id)}" title="تصدير PDF حراري" aria-label="PDF حراري">
                         ${icon('download')}
                       </button>
-                      <button type="button" class="btn btn-danger btn-sm" data-delete-sale="${escapeHtml(s.id)}" title="حذف الفاتورة" aria-label="حذف الفاتورة">
+                      <button type="button" class="btn btn-danger btn-sm cashier-sale-icon-btn" data-delete-sale="${escapeHtml(s.id)}" title="حذف الفاتورة" aria-label="حذف الفاتورة">
                         ${icon('trash')}
                       </button>
                     </div>

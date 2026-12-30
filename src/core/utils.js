@@ -167,6 +167,21 @@ export function formatInvoicesCount(n) {
   return `${count} فاتورة`;
 }
 
+export function toLatinDigits(value) {
+  return String(value ?? '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+}
+
+export function formatItemsCount(n) {
+  const count = Math.max(0, Math.floor(Number(n) || 0));
+  if (count === 0) return 'لا توجد أصناف';
+  if (count === 1) return 'صنف واحد';
+  if (count === 2) return 'صنفان';
+  if (count <= 10) return `${count} أصناف`;
+  return `${count} صنف`;
+}
+
 export function formatErrorsCount(n) {
   const count = Number(n) || 0;
   if (count === 0) return 'دون أخطاء';
@@ -190,12 +205,15 @@ export function formatMoneyPlain(val, currencyCode = 'YER') {
 export function formatDateArabic(isoDate) {
   if (!isoDate) return '—';
   const d = new Date(`${isoDate.slice(0, 10)}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  return d.toLocaleDateString('ar-YE', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+  if (Number.isNaN(d.getTime())) return toLatinDigits(isoDate);
+  return toLatinDigits(
+    d.toLocaleDateString('ar-YE-u-nu-latn', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      numberingSystem: 'latn',
+    })
+  );
 }
 
 export function todayISO() {

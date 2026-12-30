@@ -788,12 +788,13 @@ export function renderSettingsView({
         const fileItemHtml = (f) => {
           const isJson = /\.json$/i.test(f.name);
           const dateStr = f.mtime
-            ? new Date(f.mtime).toLocaleString('ar-YE', {
+            ? new Date(f.mtime).toLocaleString('ar-YE-u-nu-latn', {
                 year: 'numeric',
                 month: 'short',
                 day: 'numeric',
                 hour: '2-digit',
                 minute: '2-digit',
+                numberingSystem: 'latn',
               })
             : 'محفوظ محلياً';
           const sizeStr = f.size > 0 ? formatBytes(f.size) : '';
@@ -879,12 +880,13 @@ export function renderSettingsView({
         const incoming = check.meta;
         const fmtDt = (iso) =>
           iso
-            ? new Date(iso).toLocaleString('ar-YE', {
+            ? new Date(iso).toLocaleString('ar-YE-u-nu-latn', {
                 year: 'numeric',
                 month: 'short',
                 day: 'numeric',
                 hour: '2-digit',
                 minute: '2-digit',
+                numberingSystem: 'latn',
               })
             : 'غير محدد';
         const fmtNum = (v) => (Number(v) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });

@@ -74,18 +74,20 @@ function formatPrintDateTime(prefs) {
   const parts = [];
   if (prefs.showPrintDate) {
     parts.push(
-      now.toLocaleDateString('ar-YE', {
+      now.toLocaleDateString('ar-YE-u-nu-latn', {
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
+        numberingSystem: 'latn',
       })
     );
   }
   if (prefs.showTime) {
     parts.push(
-      now.toLocaleTimeString('ar-YE', {
+      now.toLocaleTimeString('ar-YE-u-nu-latn', {
         hour: '2-digit',
         minute: '2-digit',
+        numberingSystem: 'latn',
       })
     );
   }
@@ -995,12 +997,13 @@ export function buildA4ReportHtml(invoice, settings = {}, { forPrint = false } =
   const items = Array.isArray(invoice.items) ? invoice.items : [];
   const lineResults = Array.isArray(a.lineResults) ? a.lineResults : [];
   const issues = a.issues || [];
-  const printedAt = new Date().toLocaleString('ar-YE', {
+  const printedAt = new Date().toLocaleString('ar-YE-u-nu-latn', {
     year: 'numeric',
     month: 'long',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    numberingSystem: 'latn',
   });
 
   const rowsHtml = items.length

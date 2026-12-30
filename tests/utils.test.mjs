@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { formatMoney, formatMoneyPlain, normalizeArabic, roundMoney, toNumber } from '../src/core/utils.js';
+import {
+  formatDateArabic,
+  formatItemsCount,
+  formatMoney,
+  formatMoneyPlain,
+  normalizeArabic,
+  roundMoney,
+  toLatinDigits,
+  toNumber,
+} from '../src/core/utils.js';
 
 test('toNumber: comma decimal vs thousands', () => {
   assert.equal(toNumber('12,50'), 12.5);
@@ -55,3 +64,23 @@ test('formatMoney handles numeric strings and unknown values', () => {
   assert.equal(formatMoneyPlain(null), '—');
   assert.match(formatMoneyPlain('2500', 'YER'), /2,500/);
 });
+
+test('formatItemsCount handles Arabic plural rules correctly', () => {
+  assert.equal(formatItemsCount(0), 'لا توجد أصناف');
+  assert.equal(formatItemsCount(1), 'صنف واحد');
+  assert.equal(formatItemsCount(2), 'صنفان');
+  assert.equal(formatItemsCount(3), '3 أصناف');
+  assert.equal(formatItemsCount(10), '10 أصناف');
+  assert.equal(formatItemsCount(11), '11 صنف');
+  assert.equal(formatItemsCount(25), '25 صنف');
+});
+
+test('toLatinDigits and formatDateArabic output unified English digits', () => {
+  assert.equal(toLatinDigits('٢٠٢٦/١٢/٣٠ الساعة ٠٨:٤٥'), '2026/12/30 الساعة 08:45');
+  assert.equal(toLatinDigits('۱۲۳۴۵۶'), '123456');
+  const formatted = formatDateArabic('2026-12-30');
+  assert.match(formatted, /2026/);
+  assert.match(formatted, /30/);
+  assert.doesNotMatch(formatted, /[٠-٩]/);
+});
+
