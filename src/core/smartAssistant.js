@@ -27,6 +27,13 @@ import {
 } from './packUtils.js';
 import { buildSupplierGroups, getUnresolvedAlerts } from './suppliers.js';
 import {
+  buildStoreSearchIndex,
+  clearStoreSearchIndexCache,
+  parseNaturalDateRange,
+  parseSearchQueryFilters,
+  runUnifiedStoreSearch,
+} from './assistantSearch.js';
+import {
   arabicSimilarity,
   formatDateArabic,
   formatMoneyPlain,
@@ -44,6 +51,7 @@ function emptyActiveContext() {
     lastItem: null,
     lastCustomer: null,
     lastInvoice: null,
+    lastSearch: null,
     pendingPackQuestion: null,
     updatedAt: 0,
   };
@@ -90,6 +98,7 @@ export function setActiveContext(patch = {}) {
 
 export function clearActiveContext() {
   activeContextCache = emptyActiveContext();
+  clearStoreSearchIndexCache();
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(ACTIVE_CONTEXT_KEY);
@@ -98,6 +107,43 @@ export function clearActiveContext() {
     // ignore
   }
   return activeContextCache;
+}
+
+function buildSearchIndexFromSnap(snap, settings = {}) {
+  const invoices = snap.invoices || getInvoicesSync() || [];
+  const sales = getSalesSync() || [];
+  const salePrices = snap.salePrices || getAllSalePricesSync() || [];
+  const customItems = getCustomItemsSync() || [];
+  const customSuppliers = getCustomSuppliers() || [];
+  const itemPacks = snap.itemPacks || getAllItemPacksSync() || [];
+  const supplierGroups = buildSupplierGroups(invoices, customSuppliers, snap.currency);
+  const unresolvedAlerts = getUnresolvedAlerts(invoices, 'all');
+  return buildStoreSearchIndex({
+    invoices,
+    sales,
+    salePrices,
+    customItems,
+    customSuppliers,
+    itemPacks,
+    supplierGroups,
+    unresolvedAlerts,
+    knownItems: snap.knownItems || [],
+    settings,
+    currency: snap.currency,
+  });
+}
+
+/**
+ * Pre-warms the normalized in-memory search index when the assistant sheet opens
+ * so queries return almost instantaneously.
+ */
+export function warmAssistantIndex(settings = {}) {
+  try {
+    const snap = buildStoreSnapshot(settings);
+    return buildSearchIndexFromSnap(snap, settings);
+  } catch {
+    return null;
+  }
 }
 
 function numStr(val, cur = 'YER') {
@@ -1822,13 +1868,24 @@ function parseOfflineInvoiceCommand(rawQuestion) {
   const clean = parseOfflineDigits(rawQuestion).trim();
   const norm = normalizeArabic(clean);
 
-  // Exclude queries asking about invoices ("كم فواتير اليوم؟", "آخر الفواتير")
-  if (/^(?:كم|اخر|آخر|احدث|أحدث|عرض|اعرض|اذكر|هات|قائمه|سجل)(?=$|[^\p{L}\p{N}])/u.test(norm) && !norm.includes(':')) {
+  // Exclude lookup/filter queries ("كم فواتير اليوم؟", "فاتورة دحان الصايدي", "هي فاتورة من أمس", "فاتورة مبيعات نقدية")
+  if (/^(?:كم|اخر|آخر|احدث|أحدث|عرض|اعرض|اذكر|هات|قائمه|سجل|ابحث|وين|هي|هو|هل)(?=$|[^\p{L}\p{N}])/u.test(norm) && !norm.includes(':')) {
     return null;
   }
 
-  const isInvoiceCmd = /(?:^|\s)(?:جهز|اعمل|سجل|انشئ|اصدر|افتح|اكتب)?\s*فاتوره(?=$|[^\p{L}\p{N}])/u.test(norm);
-  if (!isInvoiceCmd) return null;
+  const hasCreateVerb = /(?:^|\s)(?:جهز|اعمل|سجل|انشئ|اصدر|اكتب|سوي|سولي|اعملي)\s+(?:لي\s+)?فاتوره(?=$|[^\p{L}\p{N}])/u.test(norm);
+  const hasColon = clean.includes(':');
+  const isInvoiceWord = /(?:^|\s)فاتوره(?=$|[^\p{L}\p{N}])/u.test(norm);
+  if (!hasCreateVerb && !hasColon && !isInvoiceWord) return null;
+
+  // Bare "فاتورة ..." WITHOUT verb or colon is ONLY a creation command if it contains real qty/unit tokens
+  if (!hasCreateVerb && !hasColon) {
+    const looksLikeLookup = /(?:^|\s)(?:امس|أمس|البارحه|البارحة|مبارح|اليوم|قبل|اسبوع|الشهر|مبيعات|مشتريات|نقديه|نقدي|كاش|مورد|عميل|تفاصيل|بنود|رقم|#)(?=$|\s)/.test(norm);
+    const hasQtyOrUnit = /\d+(?:\.\d+)?|(?:^|\s)(?:كرتون|كرتونه|كراتين|كرتونين|شده|شدات|شدتين|كيس|اكياس|كيسين|شوال|جوال|علبه|علب|علبتين|قاروره|قوارير|حبه|حبات|حبتين|درزن|باكت|باكيت|بكت|دبه|تنك|كيلو)(?=$|\s)/.test(norm);
+    if (looksLikeLookup || !hasQtyOrUnit) {
+      return null;
+    }
+  }
 
   let paymentType = 'cash';
   if (/(?:اجل|آجل|دين|على\s*الحساب)/.test(norm)) paymentType = 'credit';
@@ -2156,98 +2213,58 @@ export async function runOfflineLocalAgent({ question, settings = {}, fallbackRe
     return packRes;
   }
 
-  // 8. Smart Local Item Search (ignores hamzas, ة/ه, ى/ي, common stop-words)
-  const kws = extractKeywords(q);
-  if (kws.length > 0) {
-    const bestMatches = findBestItemsByKeywords(kws, snap);
-    if (bestMatches.length > 0) {
-      const top = bestMatches[0].item;
-      const topPack = resolveItemPackInfo(top.name, getItemPackSync);
-      setActiveContext({
-        lastItem: {
-          name: top.name,
-          normName: top.normName,
-          unit: top.unit,
-          lastSalePrice: top.lastSalePrice || null,
-          lastPurchasePrice: top.lastPurchasePrice || null,
-          packSize: topPack?.packSize || null,
-          subUnit: topPack?.subUnit || null,
-        },
-      });
+  // 8. Unified Multi-Source Search across ALL store data (sales, purchases, customers, suppliers, items, debts, settings)
+  const ctx = getActiveContext();
+  const parsedFilters = parseSearchQueryFilters(q, ctx.lastSearch, snap.today);
+  const searchIndex = buildSearchIndexFromSnap(snap, settings);
 
-      const lines = [`نتائج البحث المحلي (${bestMatches.length}):`];
-      for (const { item } of bestMatches.slice(0, 5)) {
-        const sameNameEntries = snap.knownItems.filter((x) => x.normName === item.normName);
-        const pack = resolveItemPackInfo(item.name, getItemPackSync);
-        lines.push(`\n• ${item.name}`);
-        for (const entry of sameNameEntries.slice(0, 3)) {
-          const parts = [];
-          if (entry.lastSalePrice > 0) parts.push(`البيع: ${numStr(entry.lastSalePrice, cur)}`);
-          if (entry.lastPurchasePrice > 0) {
-            parts.push(
-              `آخر شراء: ${numStr(entry.lastPurchasePrice, entry.currency || cur)}${entry.lastSupplierName ? ` (${entry.lastSupplierName})` : ''}`
-            );
-          }
-          if (parts.length) {
-            lines.push(`  - [${entry.unit}] ${parts.join(' | ')}`);
-          } else {
-            lines.push(`  - [${entry.unit}] مسجل بدون سعر`);
-          }
-        }
-        if (pack && pack.packSize >= 2) {
-          const { container } = pickContainerAndSubEntries(item.name, pack.subUnit, snap);
-          const refSale = container?.lastSalePrice || 0;
-          const refBuy = container?.lastPurchasePrice || 0;
-          const hintParts = [`${pack.packSize} ${pack.subUnit}`];
-          if (refSale > 0) hintParts.push(`بيع ال${pack.subUnit} ≈ ${numStr(roundMoney(refSale / pack.packSize, 2), cur)}`);
-          else if (refBuy > 0) hintParts.push(`شراء ال${pack.subUnit} ≈ ${numStr(roundMoney(refBuy / pack.packSize, 2), cur)}`);
-          lines.push(`  - التجزئة المحفوظة: ${hintParts.join(' — ')}`);
-        }
-      }
-      return {
-        ok: true,
-        offline: true,
-        localEngine: true,
-        modeBadge: badge,
-        title: 'نتائج البحث المحلي',
-        text: `${fallbackPrefix}${lines.join('\n')}`,
-      };
-    }
+  if (parsedFilters.isSettingsQuery) {
+    const st = searchIndex.settingsSummary;
+    return {
+      ok: true,
+      offline: true,
+      localEngine: true,
+      modeBadge: badge,
+      title: 'إعدادات المتجر',
+      text: [
+        `${fallbackPrefix}إعدادات المنشأة الحالية:`,
+        `• اسم المنشأة: ${st.storeName}`,
+        `• العملة الافتراضية: ${st.defaultCurrency}`,
+        `• الضريبة الافتراضية: ${st.defaultTaxRate}% (${st.taxInclusive ? 'شاملة' : 'غير شاملة'})`,
+        `• هامش التقريب المسموح: ${st.roundingTolerance}`,
+        `• حد تنبيه ارتفاع السعر: ${st.priceSpikePct}%`,
+        `• وضع الذكاء الاصطناعي: ${st.aiMode === 'local' ? 'محلي فقط (أوفلاين)' : 'تلقائي (متصل + أوفلاين)'}`,
+      ].join('\n'),
+    };
+  }
 
-    // Try credit customers / suppliers if no items matched
-    const custMatch = matchCreditCustomer(kws.join(' '), snap.creditCustomers);
-    if (custMatch.customer) {
-      const c = custMatch.customer;
-      setActiveContext({
-        lastCustomer: {
-          customerName: c.customerName,
-          normName: c.normName,
-          creditSalesTotal: c.creditSalesTotal,
-        },
-      });
-      return {
-        ok: true,
-        offline: true,
-        localEngine: true,
-        modeBadge: badge,
-        title: 'حساب عميل آجل',
-        text: `${fallbackPrefix}• ${c.customerName}: آجل ${numStr(c.creditSalesTotal, cur)} (${c.creditInvoicesCount} فاتورة)${c.latestBalanceDue > 0 ? ` — آخر رصيد: ${numStr(c.latestBalanceDue, cur)}` : ''}`,
-      };
-    }
+  const unifiedRes = runUnifiedStoreSearch(searchIndex, parsedFilters);
+  const shouldReturnUnified =
+    parsedFilters.isInvoiceLookupIntent ||
+    parsedFilters.mergedFromContext ||
+    Boolean(parsedFilters.dateRange) ||
+    Boolean(parsedFilters.paymentType) ||
+    Boolean(parsedFilters.invoiceNumberRef) ||
+    unifiedRes.matchedSales.length > 0 ||
+    unifiedRes.matchedPurchases.length > 0 ||
+    unifiedRes.matchedCustomers.length > 0 ||
+    unifiedRes.matchedSuppliers.length > 0 ||
+    unifiedRes.alternateDateMatches.length > 0 ||
+    unifiedRes.suggestions.length > 0 ||
+    unifiedRes.matchedItems.length > 0;
 
-    const supHits = snap.suppliersSummary
-      .filter((s) => kws.some((kw) => normalizeArabic(s.name).includes(kw)))
-      .slice(0, 4);
-    if (supHits.length > 0) {
-      return {
-        ok: true,
-        offline: true,
-        localEngine: true,
-        modeBadge: badge,
-        title: 'نتائج الموردين',
-        text: `${fallbackPrefix}${supHits.map((s) => `• ${s.name}: ${s.invoiceCount} فاتورة — إجمالي ${numStr(s.totalSpend, s.currency)}`).join('\n')}`,
-      };
-    }
+  if (shouldReturnUnified) {
+    const formatted = formatUnifiedSearchReply(unifiedRes, cur, { fallbackPrefix });
+    saveContextFromUnifiedSearch(unifiedRes);
+    return {
+      ok: true,
+      offline: true,
+      localEngine: true,
+      modeBadge: badge,
+      title: formatted.title,
+      text: formatted.text,
+      invoiceCards: formatted.invoiceCards,
+    };
   }
 
   return {
@@ -2255,14 +2272,222 @@ export async function runOfflineLocalAgent({ question, settings = {}, fallbackRe
     offline: true,
     localEngine: true,
     modeBadge: badge,
-    title: 'الوضع المحلي (أوفلاين)',
+    title: 'لم أجد نتيجة',
     text:
-      `${fallbackPrefix}لم أجد نتيجة مطابقة لـ «${q}» في البيانات المحلية.\n\n` +
-      `يمكنك أوفلاين:\n` +
-      `• البحث عن أي صنف: «كم سعر ماء شملان؟»\n` +
-      `• حاسبة التجزئة: «كم سعر الحبة؟» أو «عدّل عدد حبات [صنف] إلى 24»\n` +
-      `• التقارير الفورية: «مبيعات اليوم» / «إجمالي الآجل» / «زيادات الأسعار» / «آخر الفواتير»\n` +
-      `• الأوامر التنفيذية: «عدّل سعر [صنف] إلى 500» / «فاتورة [عميل]: 2 كرتون ماء»`,
+      `${fallbackPrefix}بحثت في كامل النظام (المبيعات، المشتريات، العملاء، الموردين، الأصناف، والإعدادات) ولم أجد نتيجة مطابقة لـ «${q}».\n\n` +
+      `جرّب:\n` +
+      `• كتابة جزء من الاسم (عميل أو مورد أو صنف) أو رقم الفاتورة\n` +
+      `• التحديد بتاريخ طبيعي: «أمس»، «اليوم»، «قبل أسبوع»، «بداية الشهر»\n` +
+      `• التقارير الفورية: «مبيعات اليوم» / «الآجل والديون» / «زيادات الأسعار» / «آخر الفواتير»`,
+  };
+}
+
+function saveContextFromUnifiedSearch(searchRes) {
+  const { filters, invoiceCards, matchedCustomers, matchedSuppliers, matchedItems } = searchRes;
+  const patch = {
+    lastSearch: {
+      rawQuery: filters.rawQuestion || '',
+      entityQuery: filters.entityQuery || '',
+      invoiceNumberRef: filters.invoiceNumberRef || '',
+      scope: filters.scope || 'all',
+      paymentType: filters.paymentType || '',
+      dateRange: filters.dateRange || null,
+      matchedCount: searchRes.totalFound || 0,
+      updatedAt: Date.now(),
+    },
+  };
+  if (invoiceCards.length === 1) {
+    const card = invoiceCards[0];
+    patch.lastInvoice = {
+      id: card.id,
+      type: card.kind,
+      invoiceNumber: card.invoiceNumber,
+      partyName: card.partyName,
+      supplierName: card.kind === 'purchase' ? card.partyName : '',
+      customerName: card.kind === 'sale' ? card.partyName : '',
+      paymentType: card.paymentType,
+      date: card.date,
+      total: card.total,
+      itemsCount: card.itemsTotalCount,
+    };
+    if (card.kind === 'sale' && card.partyName && card.partyName !== 'عميل نقدي') {
+      patch.lastCustomer = {
+        customerName: card.partyName,
+        normName: normalizeArabic(card.partyName),
+      };
+    }
+  } else if (matchedCustomers.length === 1 && matchedCustomers[0].customerName !== 'عميل نقدي') {
+    patch.lastCustomer = {
+      customerName: matchedCustomers[0].customerName,
+      normName: matchedCustomers[0].normName,
+      creditSalesTotal: matchedCustomers[0].creditTotal || 0,
+    };
+  }
+  if (matchedItems.length > 0) {
+    const top = matchedItems[0];
+    patch.lastItem = {
+      name: top.name,
+      normName: top.normName,
+      unit: top.unit,
+      lastSalePrice: top.lastSalePrice || null,
+      lastPurchasePrice: top.lastPurchasePrice || null,
+      packSize: top.packSize || null,
+      subUnit: top.subUnit || null,
+    };
+  }
+  setActiveContext(patch);
+}
+
+function formatUnifiedSearchReply(searchRes, cur, { fallbackPrefix = '' } = {}) {
+  const {
+    filters,
+    matchedSales,
+    matchedPurchases,
+    matchedCustomers,
+    matchedSuppliers,
+    matchedItems,
+    invoiceCards,
+    alternateDateMatches,
+    suggestions,
+  } = searchRes;
+
+  const filterDescParts = [];
+  if (filters.entityQuery) filterDescParts.push(`«${filters.entityQuery}»`);
+  if (filters.invoiceNumberRef) filterDescParts.push(`#${filters.invoiceNumberRef}`);
+  if (filters.scope === 'sales') filterDescParts.push('المبيعات');
+  if (filters.scope === 'purchases') filterDescParts.push('المشتريات');
+  if (filters.paymentType === 'cash') filterDescParts.push('نقدي');
+  if (filters.paymentType === 'credit') filterDescParts.push('آجل');
+  if (filters.dateRange?.label) filterDescParts.push(filters.dateRange.label);
+  const filterLabel = filterDescParts.join(' • ') || `«${filters.rawQuestion}»`;
+
+  const lines = [];
+  const prefix = fallbackPrefix || '';
+
+  // Direct invoice matches (show concise summary above rich Invoice Cards with items & open button!)
+  if (invoiceCards.length > 0) {
+    if (matchedSales.length > 0 && matchedPurchases.length > 0) {
+      lines.push(`وجدت نتائج مطابقة لـ ${filterLabel} في المبيعات (${matchedSales.length}) والمشتريات (${matchedPurchases.length}):`);
+    } else if (invoiceCards.length === 1) {
+      const c = invoiceCards[0];
+      const kindLbl = c.kind === 'sale' ? `فاتورة مبيعات (${c.paymentLabel})` : `فاتورة مشتريات (${c.status})`;
+      lines.push(`تم العثور على ${kindLbl} لـ «${c.partyName}» — رقم #${c.invoiceNumber} بتاريخ ${formatDateArabic(c.date)} بإجمالي ${numStr(c.total, c.currency)}.`);
+    } else {
+      const groupTitle = matchedSales.length > 0 ? 'فواتير المبيعات' : 'فواتير المشتريات';
+      const totalAll = matchedSales.length + matchedPurchases.length;
+      lines.push(`تم العثور على ${totalAll} من ${groupTitle} المطابقة لـ ${filterLabel}:`);
+    }
+
+    if (matchedCustomers.length > 0 && !invoiceCards.every((c) => c.kind === 'sale' && c.partyName === matchedCustomers[0].customerName)) {
+      lines.push('', 'ملخص العملاء المطابقين:');
+      for (const c of matchedCustomers.slice(0, 3)) {
+        lines.push(`• ${c.customerName}: ${c.invoicesCount} فاتورة (نقدي: ${numStr(c.cashTotal, c.currency)} | آجل: ${numStr(c.creditTotal, c.currency)})`);
+      }
+    }
+    if (matchedSuppliers.length > 0 && matchedPurchases.length === 0) {
+      lines.push('', 'الموردون المطابقون:');
+      for (const s of matchedSuppliers.slice(0, 3)) {
+        lines.push(`• ${s.name}: ${s.invoiceCount} فاتورة — إجمالي ${numStr(s.totalSpend, s.currency)}`);
+      }
+    }
+    if (matchedItems.length > 0 && filters.scope === 'all' && matchedSales.length === 0 && matchedPurchases.length === 0) {
+      lines.push('', 'الأصناف المطابقة:');
+      for (const it of matchedItems.slice(0, 4)) {
+        const p = [];
+        if (it.lastSalePrice > 0) p.push(`بيع: ${numStr(it.lastSalePrice, cur)}`);
+        if (it.lastPurchasePrice > 0) p.push(`شراء: ${numStr(it.lastPurchasePrice, it.currency || cur)}`);
+        lines.push(`• ${it.name} (${it.unit})${p.length ? ` — ${p.join(' | ')}` : ''}`);
+      }
+    }
+
+    const totalAll = matchedSales.length + matchedPurchases.length;
+    if (totalAll > invoiceCards.length) {
+      lines.push(`(تُعرض أحدث ${invoiceCards.length} بطاقات فواتير من أصل ${totalAll} نتيجة)`);
+    }
+
+    return {
+      title: invoiceCards.length === 1 ? 'تفاصيل الفاتورة' : 'نتائج البحث الشامل',
+      text: `${prefix}${lines.join('\n')}`,
+      invoiceCards,
+    };
+  }
+
+  // No invoice matched, but customers / suppliers / items matched
+  if (matchedCustomers.length > 0 || matchedSuppliers.length > 0 || matchedItems.length > 0) {
+    lines.push(`نتائج البحث الشامل عن ${filterLabel}:`);
+    if (matchedCustomers.length > 0) {
+      lines.push('', 'العملاء:');
+      for (const c of matchedCustomers.slice(0, 4)) {
+        const parts = [`${c.invoicesCount} فاتورة`];
+        if (c.cashTotal > 0) parts.push(`نقدي: ${numStr(c.cashTotal, c.currency)}`);
+        if (c.creditTotal > 0) parts.push(`آجل: ${numStr(c.creditTotal, c.currency)}`);
+        if (c.latestBalanceDue > 0) parts.push(`رصيد: ${numStr(c.latestBalanceDue, c.currency)}`);
+        lines.push(`• ${c.customerName} — ${parts.join(' | ')}`);
+      }
+    }
+    if (matchedSuppliers.length > 0) {
+      lines.push('', 'الموردون:');
+      for (const s of matchedSuppliers.slice(0, 4)) {
+        lines.push(`• ${s.name}: ${s.invoiceCount} فاتورة — إجمالي ${numStr(s.totalSpend, s.currency)}`);
+      }
+    }
+    if (matchedItems.length > 0) {
+      lines.push('', 'الأصناف والأسعار:');
+      for (const it of matchedItems.slice(0, 5)) {
+        const parts = [];
+        if (it.lastSalePrice > 0) parts.push(`البيع: ${numStr(it.lastSalePrice, cur)}`);
+        if (it.lastPurchasePrice > 0) {
+          parts.push(`آخر شراء: ${numStr(it.lastPurchasePrice, it.currency || cur)}${it.lastSupplierName ? ` (${it.lastSupplierName})` : ''}`);
+        }
+        lines.push(`• ${it.name} [${it.unit}]${parts.length ? ` — ${parts.join(' | ')}` : ' — مسجل بدون سعر'}`);
+      }
+    }
+    return {
+      title: 'نتائج البحث الشامل',
+      text: `${prefix}${lines.join('\n')}`,
+      invoiceCards: [],
+    };
+  }
+
+  // Date/payment filter returned 0 invoices, but same entity DOES have invoices on another date/type!
+  if (alternateDateMatches.length > 0) {
+    const cards = alternateDateMatches.map((doc) => ({
+      kind: doc.kind,
+      id: doc.id,
+      invoiceNumber: doc.invoiceNumber || 'بدون رقم',
+      partyName: doc.partyName,
+      date: doc.date || '',
+      paymentType: doc.paymentType,
+      paymentLabel: doc.paymentLabel,
+      status: doc.status,
+      currency: doc.currency,
+      subtotal: doc.subtotal,
+      discount: doc.discount,
+      total: doc.total,
+      previousBalance: doc.previousBalance || 0,
+      items: (doc.items || []).slice(0, 25),
+      itemsTotalCount: (doc.items || []).length,
+    }));
+    lines.push(`لم أجد فاتورة مطابقة لـ ${filterLabel}، لكن وجدت فواتير أخرى لنفس الاسم بتاريخ/نوع مختلف:`);
+    return {
+      title: 'فواتير بتاريخ أو نوع مختلف',
+      text: `${prefix}${lines.join('\n')}`,
+      invoiceCards: cards,
+    };
+  }
+
+  // Zero matches across ALL sources — show ONLY genuinely close suggestions
+  lines.push(`بحثت في جميع المصادر (المبيعات، المشتريات، العملاء، الموردين، الأصناف) ولم أجد نتيجة لـ ${filterLabel}.`);
+  if (suggestions.length > 0) {
+    lines.push('', 'هل تقصد أحد هذه الأسماء القريبة؟');
+    for (const sug of suggestions) {
+      lines.push(`• ${sug.label} (${sug.kind})`);
+    }
+  }
+  return {
+    title: 'لا توجد نتائج مطابقة',
+    text: `${prefix}${lines.join('\n')}`,
+    invoiceCards: [],
   };
 }
 
@@ -2551,6 +2776,42 @@ function resolveUniqueItemForPack(rawQuery, snap) {
 
 export const GEMINI_TOOL_DECLARATIONS = [
   {
+    name: 'search_all_store',
+    description:
+      'الأداة الأساسية للبحث الشامل الفوري في كل النظام معاً: فواتير المبيعات (نقدي وآجل بكامل بنودها)، فواتير المشتريات (بكامل بنودها)، العملاء، الموردين، الأصناف وأسعارها، الديون، والإعدادات. استخدمها أولاً دائماً عند ذكر أي اسم أو فاتورة أو تاريخ أو رقم فاتورة أو توضيح مثل «من أمس» أو «نقدية»، ولا تفترض أن الاسم لمورد فقط.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: {
+          type: 'STRING',
+          description: 'اسم الشخص/العميل/المورد/الصنف أو رقم الفاتورة أو سؤال البحث. يمكن تركه فارغاً للتصفية بالتاريخ أو نوع الدفع فقط أو متابعة البحث السابق.',
+        },
+        scope: {
+          type: 'STRING',
+          enum: ['all', 'sales', 'purchases', 'customers', 'suppliers', 'items', 'debts', 'settings'],
+          description: 'نطاق البحث (الافتراضي all — لا تقصر البحث على المشتريات إلا إذا طلب المستخدم ذلك صراحة).',
+        },
+        paymentType: {
+          type: 'STRING',
+          enum: ['', 'cash', 'credit'],
+          description: 'تصفية طريقة الدفع للمبيعات: cash للنقدي أو credit للآجل (اختياري).',
+        },
+        dateText: {
+          type: 'STRING',
+          description: 'تعبير تاريخ طبيعي مثل: اليوم، أمس، أول أمس، قبل أسبوع، هذا الأسبوع، بداية الشهر، الشهر الماضي، أو YYYY-MM-DD (اختياري).',
+        },
+        dateFrom: {
+          type: 'STRING',
+          description: 'تاريخ بداية YYYY-MM-DD (اختياري).',
+        },
+        dateTo: {
+          type: 'STRING',
+          description: 'تاريخ نهاية YYYY-MM-DD (اختياري).',
+        },
+      },
+    },
+  },
+  {
     name: 'get_purchase_invoices',
     description:
       'جلب فواتير المشتريات/التدقيق من IndexedDB مع كامل بنودها (items: الاسم، الكمية، الوحدة، السعر، الإجمالي). استخدمها عند السؤال عن تفاصيل أو أصناف فاتورة مشتريات أو فواتير مورد معين.',
@@ -2693,6 +2954,148 @@ export const GEMINI_TOOL_DECLARATIONS = [
 async function executeAssistantTool(name, args = {}, settings = {}, turnState = {}) {
   const safeArgs = args && typeof args === 'object' ? args : {};
 
+  if (name === 'search_all_store') {
+    await loadAllInvoicesBackground();
+    const snap = buildStoreSnapshot(settings);
+    const searchIndex = buildSearchIndexFromSnap(snap, settings);
+    const ctx = getActiveContext();
+
+    const rawQ = String(safeArgs.query || '').trim();
+    const parsedFromText = parseSearchQueryFilters(rawQ, ctx.lastSearch, snap.today);
+    const explicitScope = String(safeArgs.scope || '').trim().toLowerCase();
+    const explicitPay = String(safeArgs.paymentType || '').trim().toLowerCase();
+
+    let dateRange = parsedFromText.dateRange;
+    if (safeArgs.dateFrom && safeArgs.dateTo) {
+      const df = String(safeArgs.dateFrom).slice(0, 10);
+      const dt = String(safeArgs.dateTo).slice(0, 10);
+      dateRange = { from: df, to: dt, label: df === dt ? df : `${df} إلى ${dt}` };
+    } else if (safeArgs.dateText) {
+      const parsedDate = parseNaturalDateRange(safeArgs.dateText, snap.today);
+      if (parsedDate) dateRange = parsedDate;
+    }
+
+    const effectiveFilters = {
+      ...parsedFromText,
+      scope: ['sales', 'purchases', 'customers', 'suppliers', 'items', 'debts', 'settings'].includes(explicitScope)
+        ? explicitScope
+        : parsedFromText.scope,
+      paymentType: explicitPay === 'cash' || explicitPay === 'credit'
+        ? explicitPay
+        : parsedFromText.paymentType,
+      dateRange: dateRange || null,
+    };
+
+    if (effectiveFilters.scope === 'settings') {
+      return {
+        ok: true,
+        type: 'settings_summary',
+        settings: searchIndex.settingsSummary,
+      };
+    }
+
+    const searchRes = runUnifiedStoreSearch(searchIndex, effectiveFilters);
+    saveContextFromUnifiedSearch(searchRes);
+
+    const cardsToAttach =
+      searchRes.invoiceCards.length > 0
+        ? searchRes.invoiceCards
+        : searchRes.alternateDateMatches.map((doc) => ({
+            kind: doc.kind,
+            id: doc.id,
+            invoiceNumber: doc.invoiceNumber || 'بدون رقم',
+            partyName: doc.partyName,
+            date: doc.date || '',
+            paymentType: doc.paymentType,
+            paymentLabel: doc.paymentLabel,
+            status: doc.status,
+            currency: doc.currency,
+            subtotal: doc.subtotal,
+            discount: doc.discount,
+            total: doc.total,
+            previousBalance: doc.previousBalance || 0,
+            items: (doc.items || []).slice(0, 25),
+            itemsTotalCount: (doc.items || []).length,
+          }));
+    if (cardsToAttach.length > 0) {
+      turnState.invoiceCards = cardsToAttach.slice(0, 5);
+    }
+
+    return {
+      ok: true,
+      searchedAllSources: ['sales', 'purchases', 'customers', 'suppliers', 'items', 'debts', 'settings'],
+      effectiveFilters: {
+        entityQuery: effectiveFilters.entityQuery || '',
+        invoiceNumberRef: effectiveFilters.invoiceNumberRef || '',
+        scope: effectiveFilters.scope,
+        paymentType: effectiveFilters.paymentType || '',
+        dateRange: effectiveFilters.dateRange || null,
+      },
+      salesCount: searchRes.matchedSales.length,
+      sales: searchRes.matchedSales.slice(0, 6).map((s) => ({
+        no: s.invoiceNumber || 'بدون رقم',
+        c: s.partyName,
+        d: s.date,
+        pay: s.paymentLabel,
+        tot: s.total,
+        cur: s.currency,
+        items: s.items.slice(0, 25).map((it) => ({
+          n: it.name,
+          q: it.qty,
+          u: it.unit,
+          p: it.unitPrice,
+          lt: it.lineTotal,
+        })),
+      })),
+      purchasesCount: searchRes.matchedPurchases.length,
+      purchases: searchRes.matchedPurchases.slice(0, 6).map((p) => ({
+        no: p.invoiceNumber || 'بدون رقم',
+        sup: p.partyName,
+        d: p.date,
+        st: p.status,
+        tot: p.total,
+        cur: p.currency,
+        items: p.items.slice(0, 25).map((it) => ({
+          n: it.name,
+          q: it.qty,
+          u: it.unit,
+          p: it.unitPrice,
+          lt: it.lineTotal,
+        })),
+      })),
+      customers: searchRes.matchedCustomers.slice(0, 5).map((c) => ({
+        c: c.customerName,
+        cnt: c.invoicesCount,
+        cash: c.cashTotal,
+        credit: c.creditTotal,
+        bal: c.latestBalanceDue,
+      })),
+      suppliers: searchRes.matchedSuppliers.slice(0, 5).map((s) => ({
+        n: s.name,
+        cnt: s.invoiceCount,
+        tot: s.totalSpend,
+      })),
+      items: searchRes.matchedItems.slice(0, 8).map((it) => ({
+        n: it.name,
+        u: it.unit,
+        sp: it.lastSalePrice,
+        pp: it.lastPurchasePrice,
+        sup: it.lastSupplierName || undefined,
+      })),
+      alternateDateMatches: searchRes.alternateDateMatches.map((doc) => ({
+        kind: doc.kind,
+        no: doc.invoiceNumber || 'بدون رقم',
+        party: doc.partyName,
+        d: doc.date,
+        pay: doc.paymentLabel,
+        tot: doc.total,
+      })),
+      suggestions: searchRes.suggestions,
+      cardsAttachedCount: cardsToAttach.length,
+      note: 'البطاقات الكاملة مع بنود الفواتير وزر فتح الفاتورة ستظهر تلقائياً أسفل ردك. اكتب ملخصاً عربياً نظيفاً بدون رموز ** خام وبدون سؤال هل ترغب في التفاصيل.',
+    };
+  }
+
   if (name === 'get_purchase_invoices') {
     await loadAllInvoicesBackground();
     const invoices = getInvoicesSync() || [];
@@ -2715,10 +3118,47 @@ async function executeAssistantTool(name, args = {}, settings = {}, turnState = 
       });
     }
 
-    const sliced = filtered.slice(0, limit).map((inv) => formatCompactPurchaseInvoice(inv, cur));
+    const slicedRaw = filtered.slice(0, limit);
+    const sliced = slicedRaw.map((inv) => formatCompactPurchaseInvoice(inv, cur));
+    if (slicedRaw.length > 0 && slicedRaw.length <= 5) {
+      turnState.invoiceCards = slicedRaw.map((inv) => ({
+        kind: 'purchase',
+        id: inv.id || '',
+        invoiceNumber: inv.invoiceNumber || 'بدون رقم',
+        partyName: inv.supplierName || 'مورد غير محدد',
+        date: String(inv.date || '').slice(0, 10),
+        paymentType: 'purchase',
+        paymentLabel: 'مشتريات',
+        status: inv.alertsResolved
+          ? 'معالجة'
+          : inv.audit?.status === 'discrepancy'
+            ? 'فرق حسابي'
+            : inv.audit?.status === 'warning'
+              ? 'تنبيه'
+              : 'سليمة',
+        currency: inv.currency || cur,
+        subtotal: roundMoney(toNumber(inv.audit?.computedSubtotal, toNumber(inv.statedTotal, 0)), 2),
+        discount: roundMoney(toNumber(inv.discount, 0), 2),
+        total: roundMoney(inv.audit?.correctedTotal ?? toNumber(inv.statedTotal, 0), 2),
+        previousBalance: 0,
+        items: (Array.isArray(inv.items) ? inv.items : []).slice(0, 25).map((it) => {
+          const qty = roundMoney(toNumber(it.qty, 0), 3);
+          const unitPrice = roundMoney(toNumber(it.unitPrice, 0), 2);
+          return {
+            name: String(it.name || '').trim(),
+            unit: String(it.unit || 'حبة').trim() || 'حبة',
+            qty,
+            unitPrice,
+            lineTotal: roundMoney(toNumber(it.lineTotal, qty * unitPrice), 2),
+          };
+        }),
+        itemsTotalCount: Array.isArray(inv.items) ? inv.items.length : 0,
+      }));
+    }
     if (sliced.length === 1) {
       setActiveContext({
         lastInvoice: {
+          id: slicedRaw[0].id || '',
           type: 'purchase',
           invoiceNumber: sliced[0].no,
           supplierName: sliced[0].sup,
@@ -3274,6 +3714,14 @@ function buildAssistantSystemInstruction(snap, { hasImages = false } = {}) {
       `آخر مسودة كاشير: ${ctx.lastInvoice.customerName || 'عميل نقدي'} (${ctx.lastInvoice.paymentType === 'credit' ? 'آجل' : 'نقدي'}) — ${ctx.lastInvoice.items.map((it) => `${it.qty} ${it.unit} ${it.name}`).join('، ')}`
     );
   }
+  if (ctx.lastSearch?.entityQuery || ctx.lastSearch?.dateRange || ctx.lastSearch?.paymentType) {
+    const parts = [];
+    if (ctx.lastSearch.entityQuery) parts.push(`الاسم: ${ctx.lastSearch.entityQuery}`);
+    if (ctx.lastSearch.scope && ctx.lastSearch.scope !== 'all') parts.push(`النطاق: ${ctx.lastSearch.scope}`);
+    if (ctx.lastSearch.paymentType) parts.push(`الدفع: ${ctx.lastSearch.paymentType === 'cash' ? 'نقدي' : 'آجل'}`);
+    if (ctx.lastSearch.dateRange?.label) parts.push(`التاريخ: ${ctx.lastSearch.dateRange.label}`);
+    ctxLines.push(`آخر بحث: ${parts.join(' | ')}`);
+  }
   if (ctx.pendingPackQuestion?.itemName) {
     ctxLines.push(`سؤال معلّق عن عدد الوحدات داخل عبوة: «${ctx.pendingPackQuestion.itemName}» (${ctx.pendingPackQuestion.subUnit || 'حبة'})`);
   }
@@ -3284,7 +3732,7 @@ function buildAssistantSystemInstruction(snap, { hasImages = false } = {}) {
         `قواعد خاصة بقراءة الصور المرفقة:`,
         `- اقرأ البيانات بدقة من الصورة: الأصناف، الكميات، الوحدات، الأسعار، الإجمالي، واسم المورد أو العميل.`,
         `- قاعدة صارمة لمنع الهلوسة: أي رقم أو صنف أو حرف غير مقروء بوضوح يُكتب بجانبه [غير واضح] ويُطلب من المستخدم تأكيده — يُمنع التخمين تماماً.`,
-        `- إذا كانت الصورة فاتورة مشتريات أو فاتورة مورد واضحة: اعرض ملخصاً سريعاً ونفّذ مقارنة تلقائية عبر أدوات IndexedDB (search_items_and_prices أو get_purchase_invoices) لكشف فروق الأسعار أو الأصناف الجديدة.`,
+        `- إذا كانت الصورة فاتورة مشتريات أو فاتورة مورد واضحة: اعرض ملخصاً سريعاً ونفّذ مقارنة تلقائية عبر أدوات IndexedDB (search_all_store أو search_items_and_prices أو get_purchase_invoices) لكشف فروق الأسعار أو الأصناف الجديدة.`,
         `- إذا كانت الصورة طلب عميل أو قائمة أغراض: جهّز معاينة فاتورة كاشير (propose_action بنوع CREATE_CASHIER_INVOICE) للتأكيد قبل الحفظ.`,
       ]
     : [];
@@ -3292,19 +3740,22 @@ function buildAssistantSystemInstruction(snap, { hasImages = false } = {}) {
   return [
     `أنت المساعد الذكي العملي لـ «${snap.storeName}» (متجر مواد غذائية وبهارات في اليمن).`,
     `تاريخ اليوم: ${snap.today} | العملة الافتراضية: ${snap.currency}.`,
-    `تفهم اللهجة اليمنية والطلبات المختصرة والبسيطة وسياق آخر 15 رسالة من المحادثة (مثل: «كم سعر الحبة؟»، «عدّل سعره»، «أضف عليه 2 سكر»، «خليها آجل»، «فاتورة حرة»، أو الرد برقم فقط كـ «24» لسؤال عدد الحبات).`,
+    `تفهم اللهجة اليمنية والطلبات المختصرة والتوضيحات اللاحقة وسياق آخر 15 رسالة من المحادثة (مثل: «من أمس»، «هي فاتورة من أمس»، «نقدية»، «آجل»، «كم سعر الحبة؟»، «عدّل سعره»، «أضف عليه 2 سكر»، أو الرد برقم فقط كـ «24»).`,
     ``,
     `قواعد إلزامية:`,
-    `1) قاعدة الاستفسار قبل التنفيذ: إذا كان طلب المستخدم غامضاً أو ناقصاً أو يحتمل أكثر من معنى (مثل اسم صنف مشترك أو فاتورة غير محددة أو قصد غير واضح أو أرجعت الأداة ambiguous)، لا تخمّن ولا تنفّذ إجراءً خاطئاً؛ اطرح سؤالاً استيضاحياً واحداً مختصراً ومباشراً للتأكد من قصده أولاً.`,
-    `2) منع الاختراع نهائياً: لا تخترع أي رقم أو سعر أو صنف أو فاتورة. استدعِ الأداة المناسبة على IndexedDB أولاً دائماً، وإذا لم تجد بيانات وضح ذلك بصراحة وبإيجاز.`,
-    `3) استخدام الأدوات بدقة:`,
-    `   - تفاصيل أو بنود فاتورة مشتريات/مورد -> get_purchase_invoices`,
+    `1) البحث الشامل أولاً: عند ذكر أي اسم شخص أو فاتورة أو رقم أو تاريخ أو توضيح مثل «من أمس» أو «نقدية»، استدعِ search_all_store أولاً دائماً (يبحث في المبيعات النقدية والآجلة والمشتريات والعملاء والموردين والأصناف والديون والإعدادات معاً). يُمنع افتراض أن الاسم لمورد فقط أو قول «لم أجد» قبل استدعاء search_all_store.`,
+    `2) الإجابة الكاملة مباشرة: عند العثور على فاتورة أو عدة فواتير، اعرض ملخصاً واضحاً مباشرة (الرقم، التاريخ، النوع، الإجمالي، والبنود إن لزم). ستُعرض بطاقة الفاتورة الكاملة وبنودها وزر فتح الفاتورة تلقائياً أسفل ردك، لذلك لا تسأل «هل ترغب في التفاصيل؟».`,
+    `3) السياق والتوضيح: اربط التوضيحات القصيرة مثل «من أمس» أو «نقدية» بآخر بحث في السياق النشط. إذا وُجدت نتائج في أكثر من مصدر صنّفها بوضوح (مبيعات / مشتريات). وإذا كان الطلب التنفيذي غامضاً اطرح سؤالاً استيضاحياً واحداً قصيراً.`,
+    `4) منع الاختراع نهائياً: لا تخترع أي رقم أو سعر أو صنف أو فاتورة أو تقترح أسماء لا علاقة لها.`,
+    `5) استخدام الأدوات بدقة:`,
+    `   - أي بحث عن فاتورة أو شخص أو تاريخ أو رقم أو إعدادات أو توضيح متابع -> search_all_store (الأداة الأساسية!)`,
+    `   - تفاصيل أو بنود فاتورة مشتريات/مورد تحديداً -> get_purchase_invoices`,
     `   - الأصناف الجديدة فقط في آخر فاتورة أو فاتورة محددة -> get_new_items_in_invoice`,
     `   - البحث عن أصناف وأسعار أو قائمة مع استبعاد أصناف/كلمات -> search_items_and_prices (مرر excludeQuery)`,
     `   - مبيعات اليوم، الديون، كشف حساب عميل، زيادات الأسعار، آخر المبيعات -> get_sales_and_debts_report`,
-    `   - سعر/تكلفة الحبة/العلبة/الوحدة الصغيرة أو حفظ/تعديل عدد وحدات العبوة -> calculate_unit_price (إذا أرجعت needsPackSize اعرض سعر العبوة واسأل المستخدم كم وحدة فيها لحسابها وحفظها للمستقبل)`,
-    `   - إنشاء فاتورة كاشير أو تعديل سعر صنف أو تذكير واتساب أو مقارنة سعر مورد -> propose_action (يعرض بطاقة تأكيد للمستخدم؛ لا ترفض أي فاتورة بسبب أصناف غير مسجلة وأدرجها بـ unitPrice:0)`,
-    `4) أسلوب الرد: عربي واضح ومختصر وعملي ومباشر، بدون حشو أو مقدمات طويلة أو رموز برمجية.`,
+    `   - سعر/تكلفة الحبة/العلبة/الوحدة الصغيرة أو حفظ/تعديل عدد وحدات العبوة -> calculate_unit_price`,
+    `   - إنشاء فاتورة كاشير أو تعديل سعر صنف أو تذكير واتساب أو مقارنة سعر مورد -> propose_action (يعرض بطاقة تأكيد للمستخدم قبل أي تعديل)`,
+    `6) أسلوب الرد: عربي واضح ومختصر ومباشر. استخدم جملاً نظيفة وقوائم بسيطة وتجنب علامات ** المزدوجة الخام أو الرموز البرمجية.`,
     ...imageRules,
     ...(ctxLines.length ? [``, `السياق النشط حالياً:`, ...ctxLines.map((l) => `- ${l}`)] : []),
   ].join('\n');
@@ -3330,7 +3781,7 @@ async function runLocalFallbackFlow(q, snap, settings, { forceOfflineBadge = fal
 /**
  * Online-First Smart Assistant powered by Gemini Function Calling (v1.9.3).
  * - Supports text + up to 4 inlineData JPEG images across all Function Calling rounds.
- * - When online with API key: sends directly to Gemini + last 15 messages + 6 IndexedDB tools (NO local Regex interception!).
+ * - When online with API key: sends directly to Gemini + last 15 messages + 7 IndexedDB tools (incl. search_all_store).
  * - Falls back seamlessly to the local offline engine for text-only queries when offline/local/no-key/error.
  */
 export async function askSmartAssistant(options = {}) {
@@ -3402,7 +3853,7 @@ export async function askSmartAssistant(options = {}) {
 
   // Online-First: go STRAIGHT to Gemini with 15-message history, optional images, & Function Calling tools
   const prunedHistory = Array.isArray(history) ? history.slice(-MAX_CHAT_HISTORY) : [];
-  const turnState = { actionPreview: null };
+  const turnState = { actionPreview: null, invoiceCards: [] };
 
   const res = await runGeminiAgentWithTools({
     systemInstruction: buildAssistantSystemInstruction(snap, { hasImages }),
@@ -3457,13 +3908,16 @@ export async function askSmartAssistant(options = {}) {
 
   let reply = String(res.text || '').trim();
   const actionPreview = turnState.actionPreview;
+  const invoiceCards = Array.isArray(turnState.invoiceCards) ? turnState.invoiceCards : [];
 
   if (!reply) {
     reply = actionPreview?.kind === 'preview'
       ? 'تم تجهيز بطاقة التأكيد — راجع التفاصيل واضغط تأكيد للتنفيذ.'
       : actionPreview?.kind === 'disambiguation'
         ? actionPreview.prompt || 'اختر الخيار المقصود من القائمة أدناه.'
-        : 'تمت معالجة طلبك.';
+        : invoiceCards.length > 0
+          ? 'تم العثور على الفواتير المطابقة التالية:'
+          : 'تمت معالجة طلبك.';
   }
 
   if (
@@ -3479,9 +3933,10 @@ export async function askSmartAssistant(options = {}) {
   return {
     ok: true,
     model: res.model,
-    title: actionPreview?.kind === 'preview' ? 'مساعد تنفيذي — بانتظار التأكيد' : 'إجابة المساعد الذكي',
+    title: actionPreview?.kind === 'preview' ? 'مساعد تنفيذي — بانتظار التأكيد' : invoiceCards.length > 0 ? 'نتائج البحث في النظام' : 'إجابة المساعد الذكي',
     text: reply,
     actionPreview,
+    invoiceCards,
     toolsUsed: res.toolsUsed || 0,
   };
 }

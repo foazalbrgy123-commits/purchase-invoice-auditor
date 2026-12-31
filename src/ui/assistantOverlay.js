@@ -4,6 +4,10 @@ import { Capacitor } from '@capacitor/core';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { icon } from '../core/icons.js';
 import {
+  renderAssistantMarkdown,
+  stripMarkdownForShare,
+} from '../core/assistantMarkdown.js';
+import {
   DEFAULT_IMAGE_ANALYSIS_PROMPT,
   MAX_CHAT_HISTORY,
   OFFLINE_IMAGE_ANALYSIS_MESSAGE,
@@ -13,8 +17,9 @@ import {
   recordContextFromPreview,
   resolveAgentAction,
   runQuickStoreQuery,
+  warmAssistantIndex,
 } from '../core/smartAssistant.js';
-import { escapeHtml, formatMoneyPlain } from '../core/utils.js';
+import { escapeHtml, formatDateArabic, formatMoneyPlain } from '../core/utils.js';
 import { showToast } from './modals.js';
 
 export const DEFAULT_ASSISTANT_AVATAR = '/icons/cooperation-logo.png';
@@ -31,11 +36,11 @@ const IMG_JPEG_QUALITY = 0.82;
 
 const WELCOME_HTML = `
   <div class="pia-ai-welcome">
-    اسأل أو اطلب تنفيذ عملية مباشرة (يعمل أونلاين وأوفلاين مع بطاقة تأكيد قبل أي تعديل):<br />
-    • «كم سعر الحبة من ماء شملان؟» أو «عدّل عدد حباته إلى 24»<br />
-    • «فاتورة بقالة الأمل: 2 كرتون ماء، 1 سكر»<br />
-    • «عدّل سعر بيع زيت الجبل إلى 4,500»<br />
-    • «مبيعات اليوم» / «الآجل والديون» / «زيادات الأسعار»
+    اسأل عن أي فاتورة (مبيعات أو مشتريات)، عميل، مورد، صنف، دين، أو إعدادات:<br />
+    • «فاتورة دحان الصايدي» ← يبحث في المبيعات والمشتريات معاً<br />
+    • «هي فاتورة من أمس» / «نقدية» ← يتابع سياق طلبك السابق<br />
+    • «مبيعات اليوم» / «الآجل والديون» / «زيادات الأسعار»<br />
+    • «فاتورة بقالة الأمل: 2 كرتون ماء، 1 سكر» (بتأكيدك قبل التنفيذ)
   </div>
 `;
 
@@ -70,6 +75,7 @@ let activeAbortController = null;
 let usingLocalFallback = false;
 let getSettingsFn = () => ({});
 let onOpenCashierDraftFn = null;
+let onOpenInvoiceFn = null;
 let conversationHistory = [];
 let persistedUiMessages = [];
 let pendingAttachments = [];
@@ -79,6 +85,36 @@ let assistantKbOpen = false;
 let chipsExpandedInKb = false;
 let assistantScrollTimer = null;
 let assistantBlurSyncTimer = null;
+
+function sanitizeInvoiceCards(cards) {
+  if (!Array.isArray(cards) || !cards.length) return [];
+  return cards
+    .filter((c) => c && (c.kind === 'sale' || c.kind === 'purchase'))
+    .slice(0, 5)
+    .map((c) => ({
+      kind: c.kind,
+      id: String(c.id || '').slice(0, 120),
+      invoiceNumber: String(c.invoiceNumber || 'بدون رقم').slice(0, 60),
+      partyName: String(c.partyName || '').slice(0, 120),
+      date: String(c.date || '').slice(0, 20),
+      paymentType: String(c.paymentType || '').slice(0, 20),
+      paymentLabel: String(c.paymentLabel || '').slice(0, 30),
+      status: String(c.status || '').slice(0, 30),
+      currency: String(c.currency || 'YER').slice(0, 10),
+      subtotal: Number(c.subtotal) || 0,
+      discount: Number(c.discount) || 0,
+      total: Number(c.total) || 0,
+      previousBalance: Number(c.previousBalance) || 0,
+      itemsTotalCount: Number(c.itemsTotalCount) || (Array.isArray(c.items) ? c.items.length : 0),
+      items: (Array.isArray(c.items) ? c.items : []).slice(0, 25).map((it) => ({
+        name: String(it.name || '').slice(0, 100),
+        unit: String(it.unit || 'حبة').slice(0, 30),
+        qty: Number(it.qty) || 0,
+        unitPrice: Number(it.unitPrice) || 0,
+        lineTotal: Number(it.lineTotal) || 0,
+      })),
+    }));
+}
 
 function stripBinaryFromText(raw) {
   return String(raw || '')
@@ -100,6 +136,7 @@ function saveChatState() {
       canShare: Boolean(m.canShare),
       isError: Boolean(m.isError),
       modeBadge: String(m.modeBadge || '').slice(0, 60),
+      invoiceCards: sanitizeInvoiceCards(m.invoiceCards),
     }));
     localStorage.setItem(
       CHAT_STORAGE_KEY,
@@ -616,11 +653,87 @@ async function handlePickedImageFiles(fileList) {
   }
 }
 
+function buildInvoiceCardsHtml(cards = []) {
+  const safeCards = sanitizeInvoiceCards(cards);
+  if (!safeCards.length) return '';
+  return `<div class="pia-ai-inv-cards">${safeCards
+    .map((c, idx) => {
+      const cur = c.currency || 'YER';
+      const badgeCls =
+        c.kind === 'sale'
+          ? c.paymentType === 'credit'
+            ? 'credit'
+            : 'cash'
+          : c.status === 'فرق حسابي'
+            ? 'danger'
+            : c.status === 'تنبيه'
+              ? 'warn'
+              : c.status === 'سليمة' || c.status === 'معالجة'
+                ? 'ok'
+                : 'purchase';
+      const badgeLbl =
+        c.kind === 'sale'
+          ? `مبيعات • ${c.paymentLabel || (c.paymentType === 'credit' ? 'آجل' : 'نقدي')}`
+          : `مشتريات • ${c.status || 'مدققة'}`;
+      const rowsHtml = c.items.length
+        ? `<div class="pia-md-table-wrap">
+            <table class="pia-md-table">
+              <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr></thead>
+              <tbody>
+                ${c.items
+                  .map(
+                    (it) => `<tr>
+                      <td class="pia-td-name">${escapeHtml(it.name || '—')}</td>
+                      <td class="pia-td-qty"><span class="num">${it.qty}</span> ${escapeHtml(it.unit || 'حبة')}</td>
+                      <td class="pia-td-num"><span class="num" dir="ltr">${escapeHtml(formatMoneyPlain(it.unitPrice, cur).replace(/\s+\S+$/, ''))}</span></td>
+                      <td class="pia-td-num"><strong><span class="num" dir="ltr">${escapeHtml(formatMoneyPlain(it.lineTotal, cur).replace(/\s+\S+$/, ''))}</span></strong></td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : `<div class="text-xs text-muted">لا توجد بنود مسجلة في هذه الفاتورة.</div>`;
+      const extraCount = c.itemsTotalCount > c.items.length
+        ? `<div class="text-xs text-muted">وعدد ${c.itemsTotalCount - c.items.length} أصناف إضافية (اضغط فتح الفاتورة لعرض الكل)</div>`
+        : '';
+      const discHtml = c.discount > 0
+        ? `<div class="text-xs" style="color:var(--danger);">خصم: - ${escapeHtml(formatMoneyPlain(c.discount, cur))}</div>`
+        : '';
+      const balHtml = c.previousBalance > 0
+        ? `<div class="text-xs" style="color:var(--warn);">رصيد سابق: ${escapeHtml(formatMoneyPlain(c.previousBalance, cur))}</div>`
+        : '';
+      return `
+        <article class="pia-ai-inv-card" data-inv-card-idx="${idx}">
+          <div class="pia-ai-inv-head">
+            <div class="pia-ai-inv-title-col">
+              <strong class="pia-ai-inv-party">${escapeHtml(c.partyName || '—')}</strong>
+              <span class="pia-ai-inv-meta">#${escapeHtml(c.invoiceNumber || '—')} • ${escapeHtml(formatDateArabic(c.date))}</span>
+            </div>
+            <span class="pia-ai-inv-badge ${badgeCls}">${escapeHtml(badgeLbl)}</span>
+          </div>
+          ${rowsHtml}
+          ${extraCount}
+          ${discHtml}
+          ${balHtml}
+          <div class="pia-ai-inv-foot">
+            <span class="pia-ai-inv-total">الإجمالي: ${escapeHtml(formatMoneyPlain(c.total, cur))}</span>
+            <button type="button" class="pia-ai-open-inv-btn" data-open-inv-idx="${idx}">
+              ${icon('eye')}
+              <span>فتح الفاتورة</span>
+            </button>
+          </div>
+        </article>`;
+    })
+    .join('')}</div>`;
+}
+
 function appendMessage({
   role,
   title = '',
   text = '',
   sessionImages = [],
+  invoiceCards = [],
   canShare = false,
   isError = false,
   modeBadge = '',
@@ -632,7 +745,8 @@ function appendMessage({
   if (welcome) welcome.remove();
 
   const card = document.createElement('div');
-  card.className = `pia-ai-msg ${role}${isError ? ' error' : ''}`;
+  const cleanCards = sanitizeInvoiceCards(invoiceCards);
+  card.className = `pia-ai-msg ${role}${isError ? ' error' : ''}${cleanCards.length ? ' has-inv-cards' : ''}`;
 
   if (role === 'user') {
     const validSessionImgs = Array.isArray(sessionImages)
@@ -665,7 +779,8 @@ function appendMessage({
       title || badgeHtml
         ? `<div class="pia-ai-msg-title-row">${title ? `<span class="pia-ai-msg-title">${escapeHtml(title)}</span>` : ''}${badgeHtml}</div>`
         : '';
-    const safeBody = `<div class="pia-ai-msg-body">${escapeHtml(text)}</div>`;
+    const safeBody = `<div class="pia-ai-msg-body">${renderAssistantMarkdown(text)}</div>`;
+    const cardsHtml = buildInvoiceCardsHtml(cleanCards);
     const actions = canShare
       ? `<div class="pia-ai-msg-actions">
           <button type="button" class="pia-ai-mini-act" data-ai-copy>
@@ -676,11 +791,22 @@ function appendMessage({
           </button>
         </div>`
       : '';
-    card.innerHTML = `${safeTitle}${safeBody}${actions}`;
+    card.innerHTML = `${safeTitle}${safeBody}${cardsHtml}${actions}`;
+
+    card.querySelectorAll('[data-open-inv-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.openInvIdx);
+        const target = cleanCards[idx];
+        if (target && typeof onOpenInvoiceFn === 'function') {
+          onOpenInvoiceFn(target);
+        }
+      });
+    });
 
     if (canShare) {
-      card.querySelector('[data-ai-copy]')?.addEventListener('click', () => copyText(text));
-      card.querySelector('[data-ai-wa]')?.addEventListener('click', () => shareOnWhatsApp(text));
+      const shareText = stripMarkdownForShare(text);
+      card.querySelector('[data-ai-copy]')?.addEventListener('click', () => copyText(shareText));
+      card.querySelector('[data-ai-wa]')?.addEventListener('click', () => shareOnWhatsApp(shareText));
     }
   }
 
@@ -696,6 +822,7 @@ function appendMessage({
       canShare: Boolean(canShare),
       isError: Boolean(isError),
       modeBadge: String(modeBadge || '').slice(0, 60),
+      invoiceCards: cleanCards,
     });
     if (persistedUiMessages.length > MAX_UI_MESSAGES) {
       persistedUiMessages = persistedUiMessages.slice(-MAX_UI_MESSAGES);
@@ -1138,6 +1265,7 @@ async function handleAsk(rawQuery) {
       role: 'assistant',
       title: res.title || (res.ok ? 'إجابة المساعد الذكي' : 'تنبيه'),
       text: res.text,
+      invoiceCards: Array.isArray(res.invoiceCards) ? res.invoiceCards : [],
       modeBadge: res.modeBadge || (res.offline && res.localEngine ? 'الوضع المحلي (أوفلاين)' : ''),
       canShare: Boolean(res.text) && !res.actionPreview && !res.aborted,
       isError: !res.ok && !res.offline && !res.aborted,
@@ -1608,6 +1736,7 @@ function openSheet() {
   }
   syncOnlineState();
   refreshAssistantAvatarDom();
+  warmAssistantIndex(getSettingsFn());
   resizeAssistantInput();
   if (pendingAttachments.length > 0) {
     renderAttachmentPreview();
@@ -1761,9 +1890,11 @@ function bindDragAndTap() {
 export function initAssistantOverlay({
   getSettings = () => ({}),
   onOpenCashierDraft = null,
+  onOpenInvoice = null,
 } = {}) {
   getSettingsFn = typeof getSettings === 'function' ? getSettings : () => ({});
   onOpenCashierDraftFn = typeof onOpenCashierDraft === 'function' ? onOpenCashierDraft : null;
+  onOpenInvoiceFn = typeof onOpenInvoice === 'function' ? onOpenInvoice : null;
   if (initialized || typeof document === 'undefined') return;
   initialized = true;
 

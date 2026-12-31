@@ -830,6 +830,87 @@ function triggerAddSupplierModal() {
   });
 }
 
+function openSaleDetailModal(saleId) {
+  const sale = (getSalesSync() || []).find((s) => s.id === saleId);
+  if (!sale) {
+    showToast('لم يتم العثور على الفاتورة في السجل المحلي', 'warn');
+    return;
+  }
+  const cur = sale.currency || getSettings().defaultCurrency || 'YER';
+  const isCredit = sale.paymentType === 'credit' || sale.paymentType === 'آجل';
+  const items = Array.isArray(sale.items) ? sale.items : [];
+  const party = sale.customerName || 'عميل نقدي';
+  const discount = roundMoney(toNumber(sale.discount, 0), 2);
+  const prevBal = roundMoney(toNumber(sale.previousBalance, 0), 2);
+  const total = roundMoney(toNumber(sale.total, 0), 2);
+
+  openModal({
+    title: `فاتورة مبيعات #${sale.invoiceNumber || '—'}`,
+    bodyHtml: `
+      <div class="stack-sm">
+        <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+          <strong style="font-size:0.95rem;">${escapeHtml(party)}</strong>
+          <span class="pia-ai-inv-badge ${isCredit ? 'credit' : 'cash'}">${isCredit ? 'مبيعات • آجل' : 'مبيعات • نقدي'}</span>
+        </div>
+        <div class="text-xs text-muted">${escapeHtml(formatDateArabic(sale.date))}</div>
+        ${
+          items.length
+            ? `<div class="pia-md-table-wrap">
+                <table class="pia-md-table">
+                  <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr></thead>
+                  <tbody>
+                    ${items
+                      .map((it) => {
+                        const qty = roundMoney(toNumber(it.qty, 0), 3);
+                        const price = roundMoney(toNumber(it.unitPrice, 0), 2);
+                        const lt = roundMoney(toNumber(it.lineTotal, qty * price), 2);
+                        return `<tr>
+                          <td class="pia-td-name">${escapeHtml(it.name || '—')}</td>
+                          <td class="pia-td-qty"><span class="num">${qty}</span> ${escapeHtml(it.unit || 'حبة')}</td>
+                          <td class="pia-td-num">${formatMoney(price, cur, { showSymbol: false })}</td>
+                          <td class="pia-td-num"><strong>${formatMoney(lt, cur, { showSymbol: false })}</strong></td>
+                        </tr>`;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : '<div class="text-xs text-muted">لا توجد بنود مسجلة في هذه الفاتورة.</div>'
+        }
+        <div class="card-subtle stack-sm text-xs" style="padding:10px;">
+          ${discount > 0 ? `<div class="row-between"><span>الخصم</span><strong class="num" style="color:var(--danger);">- ${formatMoney(discount, cur)}</strong></div>` : ''}
+          ${prevBal > 0 ? `<div class="row-between"><span>رصيد سابق</span><strong class="num" style="color:var(--warn);">${formatMoney(prevBal, cur)}</strong></div>` : ''}
+          <div class="row-between" style="font-size:0.92rem;"><strong>الإجمالي النهائي</strong><strong class="num" style="color:var(--brand);">${formatMoney(total, cur)}</strong></div>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <div class="row" style="gap:8px;width:100%;">
+        <button type="button" class="btn btn-primary flex-1" id="btn-sale-modal-edit">${icon('edit')} فتح في الكاشير للتعديل</button>
+        <button type="button" class="btn btn-secondary" id="btn-sale-modal-close">إغلاق</button>
+      </div>
+    `,
+    onBind(wrap) {
+      wrap.querySelector('#btn-sale-modal-close')?.addEventListener('click', () => closeModal());
+      wrap.querySelector('#btn-sale-modal-edit')?.addEventListener('click', async () => {
+        if (!(await confirmReplaceSaleDraft('فتح هذه الفاتورة للتعديل'))) return;
+        const cloned = JSON.parse(JSON.stringify(sale));
+        saleDraft = {
+          ...cloned,
+          customerName: cloned.customerName && cloned.customerName !== 'عميل نقدي' ? cloned.customerName : '',
+          previousBalance: Number(cloned.previousBalance) > 0 ? cloned.previousBalance : '',
+          isEditing: true,
+        };
+        saleDraft._baseline = snapshotSale(saleDraft);
+        cashierSubTab = 'new';
+        flushAutosave();
+        closeModal();
+        await navigate('cashier', { skipGuard: true });
+      });
+    },
+  });
+}
+
 function openInvoiceById(id) {
   const inv = getInvoiceSync(id);
   if (!inv) return;
@@ -1731,6 +1812,15 @@ async function bootstrap() {
   initKeyboardNavBar();
   initAssistantOverlay({
     getSettings: () => settings,
+    onOpenInvoice(card) {
+      closeAssistantSheet();
+      if (!card?.id) return;
+      if (card.kind === 'purchase') {
+        openInvoiceById(card.id);
+      } else if (card.kind === 'sale') {
+        openSaleDetailModal(card.id);
+      }
+    },
     async onOpenCashierDraft(draftPatch) {
       if (!(await confirmReplaceSaleDraft('نقل فاتورة المساعد إلى الكاشير'))) return false;
       saleDraft = {

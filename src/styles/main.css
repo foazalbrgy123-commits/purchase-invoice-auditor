@@ -10748,3 +10748,302 @@ body.pia-ai-sheet-open .pia-kb-navbar {
   display: none !important;
   pointer-events: none !important;
 }
+
+/* ============================================================================
+   Smart Assistant Rich Markdown + Invoice Cards (v2.11.4)
+   Zero raw ** markers, crisp RTL tables, semantic colors, light & dark mode.
+   ============================================================================ */
+.pia-ai-msg-body {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.pia-md-p {
+  margin: 0 0 6px;
+  line-height: 1.6;
+}
+
+.pia-md-p:last-child {
+  margin-bottom: 0;
+}
+
+.pia-md-h {
+  margin: 6px 0 4px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--brand, #13367a);
+  line-height: 1.35;
+}
+
+.pia-md-h-lg {
+  font-size: 0.9rem;
+}
+
+:root[data-theme='dark'] .pia-md-h {
+  color: #93c5fd;
+}
+
+.pia-md-list {
+  margin: 4px 0 6px;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pia-md-list li {
+  line-height: 1.55;
+}
+
+.pia-md-code {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  direction: ltr;
+}
+
+.pia-md-hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 8px 0;
+}
+
+.pia-md-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.pia-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pia-md-table th,
+.pia-md-table td {
+  padding: 6px 8px;
+  text-align: start;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.pia-md-table th {
+  background: var(--surface-subtle);
+  color: var(--brand, #13367a);
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+:root[data-theme='dark'] .pia-md-table th {
+  color: #93c5fd;
+}
+
+.pia-md-table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Inline Invoice Cards inside assistant replies */
+.pia-ai-inv-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  width: 100%;
+  white-space: normal;
+}
+
+.pia-ai-inv-card {
+  border: 1.5px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 9px 10px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pia-ai-inv-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pia-ai-inv-title-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pia-ai-inv-party {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.pia-ai-inv-meta {
+  font-size: 0.71rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pia-ai-inv-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.pia-ai-inv-badge.cash,
+.pia-ai-inv-badge.ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.pia-ai-inv-badge.credit,
+.pia-ai-inv-badge.warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.pia-ai-inv-badge.danger {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.pia-ai-inv-badge.purchase {
+  background: #e8eefb;
+  color: #13367a;
+}
+
+:root[data-theme='dark'] .pia-ai-inv-badge.cash,
+:root[data-theme='dark'] .pia-ai-inv-badge.ok {
+  background: rgba(22, 163, 74, 0.24);
+  color: #86efac;
+}
+
+:root[data-theme='dark'] .pia-ai-inv-badge.credit,
+:root[data-theme='dark'] .pia-ai-inv-badge.warn {
+  background: rgba(217, 119, 6, 0.24);
+  color: #fde68a;
+}
+
+:root[data-theme='dark'] .pia-ai-inv-badge.danger {
+  background: rgba(220, 38, 38, 0.24);
+  color: #fecaca;
+}
+
+:root[data-theme='dark'] .pia-ai-inv-badge.purchase {
+  background: rgba(79, 131, 241, 0.24);
+  color: #bfdbfe;
+}
+
+.pia-ai-inv-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.pia-ai-inv-total {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--brand, #13367a);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-theme='dark'] .pia-ai-inv-total {
+  color: #93c5fd;
+}
+
+.pia-ai-open-inv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1.5px solid var(--brand, #13367a);
+  background: var(--surface);
+  color: var(--brand, #13367a);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pia-ai-open-inv-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+:root[data-theme='dark'] .pia-ai-open-inv-btn {
+  border-color: #60a5fa;
+  color: #93c5fd;
+}
+
+.pia-ai-open-inv-btn:active {
+  transform: scale(0.97);
+}
+
+/* Header pill & full-width invoice card polish */
+.pia-ai-sheet-sub {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.pia-ai-net-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.25;
+  padding: 2px 8px;
+}
+
+.pia-ai-msg.assistant.has-inv-cards {
+  max-width: 99%;
+  width: 99%;
+  align-self: stretch;
+}
+
+.pia-md-table th,
+.pia-md-table td {
+  display: table-cell;
+}
+
+.pia-md-table .pia-td-name {
+  min-width: 78px;
+  word-break: break-word;
+}
+
+.pia-md-table .pia-td-qty {
+  white-space: nowrap;
+}
+
+.pia-md-table .pia-td-num {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+}
+
+
