@@ -58,7 +58,9 @@ import { getPrintQueueState } from './core/printQueue.js';
 import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
 import {
   closeAssistantSheet,
+  dismissAssistantKeyboard,
   initAssistantOverlay,
+  isAssistantKeyboardOpen,
   isAssistantOpen,
   openAssistantSheet,
 } from './ui/assistantOverlay.js';
@@ -984,6 +986,10 @@ async function handleBackPress(source = 'button') {
     return requestCloseTopModal() ? 'handled' : 'stayed';
   }
   if (isAssistantOpen()) {
+    if (isAssistantKeyboardOpen()) {
+      dismissAssistantKeyboard();
+      return 'handled';
+    }
     closeAssistantSheet();
     return 'handled';
   }
@@ -1712,7 +1718,11 @@ async function bootstrap() {
       } else if (isModalOpen()) {
         requestCloseTopModal();
       } else if (isAssistantOpen()) {
-        closeAssistantSheet();
+        if (isAssistantKeyboardOpen()) {
+          dismissAssistantKeyboard();
+        } else {
+          closeAssistantSheet();
+        }
       }
     }
   });
@@ -1791,6 +1801,11 @@ function initCashierKeyboardWatcher() {
 
     if (!inCashierNew && !inScan) {
       document.body.classList.remove('cashier-kb-open', 'cashier-table-kb-open', 'scan-kb-open');
+      return;
+    }
+
+    // Do not toggle underlying Cashier/Scan keyboard layout while Smart Assistant overlay owns the keyboard
+    if (isAssistantOpen()) {
       return;
     }
 

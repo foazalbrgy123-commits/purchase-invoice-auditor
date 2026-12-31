@@ -58,6 +58,8 @@ let sendBtn = null;
 let micBtn = null;
 let dictationBannerEl = null;
 let sheetOnlinePill = null;
+let chipsWrapEl = null;
+let chipsToggleBtn = null;
 let recognition = null;
 let isListening = false;
 let isContinuousDictating = false;
@@ -71,6 +73,12 @@ let onOpenCashierDraftFn = null;
 let conversationHistory = [];
 let persistedUiMessages = [];
 let pendingAttachments = [];
+let baselineViewportHeight = 0;
+let lastViewportWidth = 0;
+let assistantKbOpen = false;
+let chipsExpandedInKb = false;
+let assistantScrollTimer = null;
+let assistantBlurSyncTimer = null;
 
 function stripBinaryFromText(raw) {
   return String(raw || '')
@@ -349,13 +357,36 @@ function shareOnWhatsApp(text) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+function scrollMessagesToBottom({ delayedMs = 0 } = {}) {
+  if (!messagesEl) return;
+  const run = () => {
+    if (!messagesEl) return;
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  };
+  requestAnimationFrame(run);
+  if (delayedMs > 0) {
+    if (assistantScrollTimer) {
+      clearTimeout(assistantScrollTimer);
+      assistantScrollTimer = null;
+    }
+    assistantScrollTimer = setTimeout(() => {
+      assistantScrollTimer = null;
+      run();
+    }, delayedMs);
+  }
+}
+
 function resizeAssistantInput() {
   if (!inputEl) return;
+  const prevH = inputEl.offsetHeight || 0;
   inputEl.style.height = 'auto';
   const scrollH = Number(inputEl.scrollHeight) || 0;
   const targetH = Math.min(Math.max(scrollH, 44), 120);
   inputEl.style.height = `${targetH}px`;
   inputEl.style.overflowY = scrollH > 120 ? 'auto' : 'hidden';
+  if (Math.abs(targetH - prevH) > 2 && isAssistantOpen()) {
+    scrollMessagesToBottom();
+  }
 }
 
 function formatImageAttachmentMarker(count) {
@@ -1451,8 +1482,130 @@ async function toggleVoiceRecognition() {
   startWebContinuousDictation();
 }
 
+function syncChipsExpandedUi() {
+  const expanded = Boolean(assistantKbOpen && chipsExpandedInKb);
+  sheetEl?.classList.toggle('chips-expanded', expanded);
+  if (chipsToggleBtn) {
+    chipsToggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    const lbl = chipsToggleBtn.querySelector('.pia-ai-chips-toggle-lbl');
+    if (lbl) lbl.textContent = expanded ? 'إخفاء الاختصارات السريعة' : 'اختصارات سريعة';
+  }
+}
+
+function resetSheetViewport() {
+  assistantKbOpen = false;
+  chipsExpandedInKb = false;
+  if (assistantBlurSyncTimer) {
+    clearTimeout(assistantBlurSyncTimer);
+    assistantBlurSyncTimer = null;
+  }
+  document.body.classList.remove('pia-ai-kb-open');
+  if (sheetEl) {
+    sheetEl.classList.remove('kb-open', 'chips-expanded');
+    sheetEl.style.bottom = '';
+    sheetEl.style.height = '';
+    sheetEl.style.maxHeight = '';
+  }
+  if (backdropEl) {
+    backdropEl.style.bottom = '';
+  }
+  syncChipsExpandedUi();
+}
+
+function syncSheetViewport({ forceScroll = false } = {}) {
+  if (!sheetEl || !isAssistantOpen()) return;
+  const vv = window.visualViewport;
+  const winW = window.innerWidth || 0;
+  const winH = window.innerHeight || 0;
+  const vvH = vv ? vv.height : winH;
+  const vvTop = vv ? vv.offsetTop : 0;
+
+  if (Math.abs(winW - lastViewportWidth) > 80) {
+    lastViewportWidth = winW;
+    baselineViewportHeight = Math.max(winH, vvH);
+  }
+  if (Math.max(winH, vvH) > baselineViewportHeight) {
+    baselineViewportHeight = Math.max(winH, vvH);
+  }
+
+  // Distance between layout viewport bottom and visual viewport bottom:
+  // > 0 when OS overlays keyboard without resizing window (e.g. older Android WebViews / overlay mode)
+  const kbBottomInset = Math.max(0, Math.round(winH - (vvH + vvTop)));
+  const shrunkVsBaseline = baselineViewportHeight > 0 && (baselineViewportHeight - vvH) > 110;
+  const inputFocused = Boolean(inputEl && document.activeElement === inputEl);
+  const wasKbOpen = assistantKbOpen;
+  const kbOpen = kbBottomInset > 80 || (shrunkVsBaseline && (inputFocused || wasKbOpen));
+
+  assistantKbOpen = kbOpen;
+  document.body.classList.toggle('pia-ai-kb-open', kbOpen);
+  sheetEl.classList.toggle('kb-open', kbOpen);
+
+  if (kbOpen) {
+    const topGap = 8;
+    const availH = Math.max(220, Math.round(vvH - topGap));
+    sheetEl.style.bottom = `${kbBottomInset}px`;
+    sheetEl.style.height = `${availH}px`;
+    sheetEl.style.maxHeight = `${availH}px`;
+    if (backdropEl) {
+      backdropEl.style.bottom = `${kbBottomInset}px`;
+    }
+    if (!wasKbOpen) {
+      chipsExpandedInKb = false;
+    }
+    syncChipsExpandedUi();
+    scrollMessagesToBottom({ delayedMs: 120 });
+  } else {
+    sheetEl.style.bottom = '';
+    sheetEl.style.height = '';
+    sheetEl.style.maxHeight = '';
+    if (backdropEl) {
+      backdropEl.style.bottom = '';
+    }
+    if (wasKbOpen) {
+      chipsExpandedInKb = false;
+      syncChipsExpandedUi();
+    }
+    if (forceScroll) {
+      scrollMessagesToBottom();
+    }
+  }
+}
+
+export function isAssistantKeyboardOpen() {
+  if (!isAssistantOpen()) return false;
+  if (assistantKbOpen) return true;
+  if (inputEl && document.activeElement === inputEl) {
+    const vv = window.visualViewport;
+    const winH = window.innerHeight || 0;
+    const vvH = vv ? vv.height : winH;
+    const vvTop = vv ? vv.offsetTop : 0;
+    if (winH - (vvH + vvTop) > 80) return true;
+    if (baselineViewportHeight > 0 && baselineViewportHeight - vvH > 110) return true;
+  }
+  return false;
+}
+
+export function dismissAssistantKeyboard() {
+  if (inputEl && document.activeElement === inputEl) {
+    inputEl.blur();
+  } else if (sheetEl && document.activeElement && sheetEl.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
+  resetSheetViewport();
+}
+
 function openSheet() {
   if (!backdropEl || !sheetEl) return;
+  // Blur any previously focused input from another screen so kbNavBar never lingers over the assistant
+  if (document.activeElement && !sheetEl.contains(document.activeElement) && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
+  const winW = window.innerWidth || 0;
+  const maxNowH = Math.max(window.innerHeight || 0, window.visualViewport?.height || 0);
+  if (!baselineViewportHeight || Math.abs(winW - lastViewportWidth) > 80 || maxNowH > baselineViewportHeight) {
+    lastViewportWidth = winW;
+    baselineViewportHeight = maxNowH;
+  }
   syncOnlineState();
   refreshAssistantAvatarDom();
   resizeAssistantInput();
@@ -1464,11 +1617,8 @@ function openSheet() {
   backdropEl.setAttribute('aria-hidden', 'false');
   sheetEl.setAttribute('aria-hidden', 'false');
   document.body.classList.add('pia-ai-sheet-open');
-  if (messagesEl) {
-    requestAnimationFrame(() => {
-      messagesEl.scrollTop = messagesEl.scrollHeight;
-    });
-  }
+  syncSheetViewport({ forceScroll: true });
+  scrollMessagesToBottom({ delayedMs: 260 });
 }
 
 export function openAssistantSheet({ startVoice = false } = {}) {
@@ -1497,6 +1647,7 @@ function closeSheet() {
   closeAttachMenu();
   revokePendingObjectUrls();
   if (!backdropEl || !sheetEl) return;
+  resetSheetViewport();
   backdropEl.classList.remove('open');
   sheetEl.classList.remove('open');
   backdropEl.setAttribute('aria-hidden', 'true');
@@ -1662,11 +1813,17 @@ export function initAssistantOverlay({
       </div>
     </div>
 
-    <div class="pia-ai-chips" role="toolbar" aria-label="بحث سريع">
-      <button type="button" class="pia-ai-chip" data-qkey="today_sales" data-qlabel="مبيعات اليوم">مبيعات اليوم</button>
-      <button type="button" class="pia-ai-chip" data-qkey="price_spikes" data-qlabel="زيادات الأسعار">زيادات الأسعار</button>
-      <button type="button" class="pia-ai-chip" data-qkey="credit_debts" data-qlabel="الآجل والديون">الآجل والديون</button>
-      <button type="button" class="pia-ai-chip" data-qkey="recent_invoices" data-qlabel="آخر الفواتير">آخر الفواتير</button>
+    <div class="pia-ai-chips-bar" id="pia-ai-chips-bar">
+      <button type="button" class="pia-ai-chips-toggle" id="pia-ai-chips-toggle" aria-expanded="false" aria-controls="pia-ai-chips">
+        <span class="pia-ai-chips-toggle-lbl">اختصارات سريعة</span>
+        <span class="pia-ai-chips-toggle-chev" aria-hidden="true">▾</span>
+      </button>
+      <div class="pia-ai-chips" id="pia-ai-chips" role="toolbar" aria-label="بحث سريع">
+        <button type="button" class="pia-ai-chip" data-qkey="today_sales" data-qlabel="مبيعات اليوم">مبيعات اليوم</button>
+        <button type="button" class="pia-ai-chip" data-qkey="price_spikes" data-qlabel="زيادات الأسعار">زيادات الأسعار</button>
+        <button type="button" class="pia-ai-chip" data-qkey="credit_debts" data-qlabel="الآجل والديون">الآجل والديون</button>
+        <button type="button" class="pia-ai-chip" data-qkey="recent_invoices" data-qlabel="آخر الفواتير">آخر الفواتير</button>
+      </div>
     </div>
 
     <div class="pia-ai-messages" id="pia-ai-messages">
@@ -1706,7 +1863,8 @@ export function initAssistantOverlay({
         class="pia-ai-input"
         rows="1"
         dir="rtl"
-        placeholder="اسأل أو اطلب: جهز فاتورة / عدّل سعر..."
+        data-kb-skip="true"
+        placeholder="اسأل أو اطلب عملية..."
         enterkeyhint="enter"
         autocomplete="off"
       ></textarea>
@@ -1732,6 +1890,11 @@ export function initAssistantOverlay({
   micBtn = sheetEl.querySelector('#pia-ai-mic');
   dictationBannerEl = sheetEl.querySelector('#pia-ai-dictation-bar');
   sheetOnlinePill = sheetEl.querySelector('#pia-ai-net-pill');
+  chipsWrapEl = sheetEl.querySelector('#pia-ai-chips');
+  chipsToggleBtn = sheetEl.querySelector('#pia-ai-chips-toggle');
+
+  baselineViewportHeight = Math.max(window.innerHeight || 0, window.visualViewport?.height || 0);
+  lastViewportWidth = window.innerWidth || 0;
 
   // Restore saved chat conversation from localStorage so history survives closing chat or app
   loadChatState();
@@ -1749,6 +1912,18 @@ export function initAssistantOverlay({
 
   sheetEl.querySelector('#pia-ai-clear-chat')?.addEventListener('click', clearChatHistoryAndContext);
   sheetEl.querySelector('#pia-ai-close')?.addEventListener('click', closeSheet);
+  chipsToggleBtn?.addEventListener('pointerdown', (e) => {
+    // Keep soft keyboard open while expanding/collapsing quick shortcuts
+    e.preventDefault();
+  });
+  chipsToggleBtn?.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+  });
+  chipsToggleBtn?.addEventListener('click', () => {
+    chipsExpandedInKb = !chipsExpandedInKb;
+    syncChipsExpandedUi();
+    scrollMessagesToBottom({ delayedMs: 180 });
+  });
   sheetEl.querySelectorAll('[data-qkey]').forEach((chip) => {
     chip.addEventListener('click', () => {
       handleQuickAction(chip.dataset.qkey, chip.dataset.qlabel);
@@ -1794,6 +1969,21 @@ export function initAssistantOverlay({
 
   sendBtn?.addEventListener('click', () => handleAsk());
   inputEl?.addEventListener('input', resizeAssistantInput);
+  inputEl?.addEventListener('focus', () => {
+    if (assistantBlurSyncTimer) {
+      clearTimeout(assistantBlurSyncTimer);
+      assistantBlurSyncTimer = null;
+    }
+    syncSheetViewport({ forceScroll: true });
+    scrollMessagesToBottom({ delayedMs: 220 });
+  });
+  inputEl?.addEventListener('blur', () => {
+    if (assistantBlurSyncTimer) clearTimeout(assistantBlurSyncTimer);
+    assistantBlurSyncTimer = setTimeout(() => {
+      assistantBlurSyncTimer = null;
+      syncSheetViewport();
+    }, 120);
+  });
   inputEl?.addEventListener('keydown', (e) => {
     // Plain Enter inserts a newline naturally; Ctrl+Enter / Cmd+Enter sends on desktop only
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -1810,5 +2000,14 @@ export function initAssistantOverlay({
     syncOnlineState();
   });
   window.addEventListener('offline', syncOnlineState);
-  window.addEventListener('resize', () => applyFabPosition(loadFabPosition(), false));
+  window.visualViewport?.addEventListener('resize', () => {
+    if (isAssistantOpen()) syncSheetViewport();
+  });
+  window.visualViewport?.addEventListener('scroll', () => {
+    if (isAssistantOpen()) syncSheetViewport();
+  });
+  window.addEventListener('resize', () => {
+    applyFabPosition(loadFabPosition(), false);
+    if (isAssistantOpen()) syncSheetViewport();
+  });
 }

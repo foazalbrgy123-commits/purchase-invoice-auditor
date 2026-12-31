@@ -10621,10 +10621,130 @@ body {
   gap: 5px;
 }
 
+/* ============================================================================
+   Smart Assistant Keyboard-Aware Viewport & Collapsible Quick Chips (v2.11.3)
+   Ensures composer (input + mic + camera + send) stays directly above the
+   soft keyboard on both adjustResize (Android <=14 / API 35+) and overlay WebViews.
+   ============================================================================ */
+.pia-ai-sheet.kb-open {
+  padding-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  /* Track visualViewport instantly frame-by-frame without sluggish height lag */
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 
+.pia-ai-sheet.kb-open .modal-handle {
+  margin: 6px auto 2px;
+}
 
+.pia-ai-sheet.kb-open .pia-ai-sheet-head {
+  padding: 4px 12px 7px;
+}
 
+.pia-ai-sheet.kb-open .pia-ai-sheet-avatar {
+  width: 34px;
+  height: 34px;
+}
 
+.pia-ai-sheet.kb-open .pia-ai-sheet-title {
+  font-size: 0.9rem;
+}
 
+.pia-ai-sheet.kb-open .pia-ai-input-bar {
+  padding: 8px 10px;
+}
 
+.pia-ai-sheet.kb-open .pia-ai-messages {
+  padding: 8px 12px;
+}
 
+.pia-ai-chips-bar {
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  background: var(--surface);
+}
+
+.pia-ai-chips-toggle {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 0;
+  background: var(--surface-subtle);
+  color: var(--brand, #13367a);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+:root[data-theme='dark'] .pia-ai-chips-toggle {
+  color: #93c5fd;
+}
+
+.pia-ai-chips-toggle-chev {
+  font-size: 0.72rem;
+  transition: transform 160ms ease;
+}
+
+.pia-ai-chips-toggle[aria-expanded='true'] .pia-ai-chips-toggle-chev {
+  transform: rotate(180deg);
+}
+
+.pia-ai-chips-bar .pia-ai-chips {
+  border-bottom: 0;
+}
+
+.pia-ai-sheet.kb-open .pia-ai-chips-toggle {
+  display: flex;
+}
+
+.pia-ai-sheet.kb-open .pia-ai-chips {
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  transition: max-height 160ms ease, opacity 120ms ease, padding 160ms ease;
+}
+
+.pia-ai-sheet.kb-open.chips-expanded .pia-ai-chips {
+  max-height: 52px;
+  padding: 6px 10px 8px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pia-ai-sheet.kb-open .pia-ai-chips::-webkit-scrollbar {
+  display: none;
+}
+
+/* Settings save bar & Modals stay visible above soft keyboard and kbNavBar */
+body.pia-kb-bar-open .settings-save-bar {
+  bottom: calc(44px + var(--pia-kb-offset, 0px));
+  padding: 8px 12px;
+}
+
+body.pia-kb-bar-open .modal-backdrop {
+  bottom: var(--pia-kb-offset, 0px);
+}
+
+body.pia-kb-bar-open .modal-sheet {
+  max-height: calc(100dvh - var(--pia-kb-offset, 0px) - 12px);
+}
+
+body.pia-kb-bar-open .modal-body {
+  padding-bottom: 64px;
+}
+
+body.pia-ai-sheet-open .pia-kb-navbar {
+  display: none !important;
+  pointer-events: none !important;
+}

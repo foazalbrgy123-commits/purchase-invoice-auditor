@@ -36,6 +36,7 @@ export function isNavigableField(el) {
   if (el.disabled || el.readOnly) return false;
   if (el.classList?.contains('scan-focus-sentinel')) return false;
   if (el.dataset?.kbSkip === 'true') return false;
+  if (el.closest?.('#pia-ai-sheet')) return false;
   if (el.getAttribute('tabindex') === '-1') return false;
 
   const tag = el.tagName;
@@ -119,7 +120,7 @@ function scrollTargetIntoCenter(target, delayMs = 0) {
   if (!target || !target.isConnected) return;
   const run = () => {
     if (!target.isConnected || document.activeElement !== target) return;
-    const anchor = target.closest('tr') || target;
+    const anchor = target.closest('.cashier-item-card, tr') || target;
     try {
       anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch {
@@ -196,13 +197,16 @@ function updateBarPosition() {
   const vv = window.visualViewport;
   if (vv) {
     const kbOffset = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
-    barEl.style.bottom = `${Math.round(kbOffset)}px`;
+    const roundedOffset = Math.round(kbOffset);
+    barEl.style.bottom = `${roundedOffset}px`;
     barEl.style.left = `${Math.round(vv.offsetLeft || 0)}px`;
     barEl.style.width = `${Math.round(vv.width || window.innerWidth)}px`;
+    document.documentElement.style.setProperty('--pia-kb-offset', `${roundedOffset}px`);
   } else {
     barEl.style.bottom = '0px';
     barEl.style.left = '0px';
     barEl.style.width = '100%';
+    document.documentElement.style.setProperty('--pia-kb-offset', '0px');
   }
 }
 
@@ -237,6 +241,7 @@ function hideBar() {
   barEl.classList.remove('open');
   barEl.setAttribute('aria-hidden', 'true');
   document.body.classList.remove('pia-kb-bar-open');
+  document.documentElement.style.setProperty('--pia-kb-offset', '0px');
 }
 
 function stepField(delta) {
