@@ -29,6 +29,7 @@ import { buildSupplierGroups, getUnresolvedAlerts } from './suppliers.js';
 import {
   buildStoreSearchIndex,
   clearStoreSearchIndexCache,
+  detectConversationalIntent,
   parseNaturalDateRange,
   parseSearchQueryFilters,
   runUnifiedStoreSearch,
@@ -2021,13 +2022,61 @@ function parseOfflinePriceComparison(rawQuestion) {
  * Full Offline Local Agent: executes reports, smart Arabic search, pack calculations,
  * and preview-card commands directly from IndexedDB with zero internet required.
  */
+function buildConversationalReply(kind, storeName = 'تموينات التعاون') {
+  if (kind === 'thanks') {
+    return {
+      title: 'حياك الله',
+      text: 'عفواً! أنا جاهز لأي استفسار عن الفواتير أو الأصناف أو المبيعات والديون.',
+    };
+  }
+  if (kind === 'help') {
+    return {
+      title: 'كيف أساعدك؟',
+      text: [
+        'يمكنك أن تطلب مني مباشرة:',
+        '• البحث الشامل: «فاتورة [اسم عميل أو مورد]» أو برقم الفاتورة',
+        '• متابعة السياق: «هي فاتورة من أمس» / «نقدية» / «آجل»',
+        '• التقارير الفورية: «مبيعات اليوم» / «كم دين [اسم عميل]» / «زيادات الأسعار» / «آخر الفواتير»',
+        '• الأسعار: «آخر سعر شراء [صنف]» / «كم سعر الحبة؟»',
+        '• تنفيذ بتأكيدك فقط: «فاتورة [عميل]: 2 كرتون ماء» / «عدّل سعر [صنف] إلى 500»',
+      ].join('\n'),
+    };
+  }
+  return {
+    title: 'أهلاً بك',
+    text: [
+      `أهلاً وسهلاً بك في مساعد ${storeName} الذكي.`,
+      'كيف أساعدك اليوم؟ يمكنك السؤال عن:',
+      '• أي فاتورة مبيعات أو مشتريات (بالاسم أو الرقم أو التاريخ مثل «أمس»)',
+      '• «مبيعات اليوم» أو «كم دين [اسم عميل]» أو «الآجل والديون»',
+      '• «آخر سعر شراء [صنف]» أو «زيادات الأسعار» أو «الإعدادات»',
+    ].join('\n'),
+  };
+}
+
 export async function runOfflineLocalAgent({ question, settings = {}, fallbackReason = '' } = {}) {
-  const q = String(question || '').trim();
+  const rawInput = String(question || '').trim();
   const snap = buildStoreSnapshot(settings);
   const cur = snap.currency;
-  const normQ = normalizeArabic(q);
   const badge = 'الوضع المحلي (أوفلاين)';
-  const fallbackPrefix = fallbackReason ? `تعذر الاتصال بـ Gemini — تم التحويل تلقائياً إلى الوضع المحلي.\n\n` : '';
+  const fallbackPrefix = fallbackReason ? `تم التحويل للوضع المحلي مؤقتاً.\n` : '';
+
+  // 0. Greetings / thanks / help — NEVER run any invoice search!
+  const conv = detectConversationalIntent(rawInput);
+  if (conv.kind === 'greeting' || conv.kind === 'thanks' || conv.kind === 'help') {
+    const reply = buildConversationalReply(conv.kind, snap.storeName);
+    return {
+      ok: true,
+      offline: true,
+      localEngine: true,
+      modeBadge: badge,
+      title: reply.title,
+      text: `${fallbackPrefix}${reply.text}`,
+      invoiceCards: [],
+    };
+  }
+  const q = conv.strippedQuery || rawInput;
+  const normQ = normalizeArabic(q);
 
   // 1. Follow-up invoice edit ("أضف عليه 2 سكر", "خليها آجل", ...)
   const followupInv = parseOfflineFollowupInvoice(q);
@@ -2171,7 +2220,7 @@ export async function runOfflineLocalAgent({ question, settings = {}, fallbackRe
       text: `${fallbackPrefix}${rep.text}`,
     };
   }
-  if (/اجمالي\s*(?:ال)?اجل|(?:ال)?ديون|(?:ال)?اجل|الذمم|من\s*عليه|ارصده|حساب\s*العميل/.test(normQ)) {
+  if (/اجمالي\s*(?:ال)?اجل|(?:ال)?ديون|(?:^|\s)دين(?=$|\s)|(?:ال)?اجل|الذمم|من\s*عليه|كم\s*عليه|عليه\s*كم|ارصده|حساب\s*العميل/.test(normQ)) {
     const kws = extractKeywords(q);
     if (kws.length > 0) {
       const custMatch = matchCreditCustomer(kws.join(' '), snap.creditCustomers);
@@ -2194,6 +2243,16 @@ export async function runOfflineLocalAgent({ question, settings = {}, fallbackRe
           text: `${fallbackPrefix}العميل: ${c.customerName}\n• إجمالي المبيعات الآجلة: ${numStr(c.creditSalesTotal, cur)} (${c.creditInvoicesCount} فاتورة)${c.latestBalanceDue > 0 ? `\n• آخر رصيد مستحق مسجل: ${numStr(c.latestBalanceDue, cur)}` : ''}\n• الإجمالي المعتمد: ${numStr(amt, cur)}`,
         };
       }
+      // Customer name was explicitly asked for debt — say clearly not found instead of dumping all debts!
+      return {
+        ok: true,
+        offline: true,
+        localEngine: true,
+        modeBadge: badge,
+        title: 'لا يوجد دين مسجل',
+        text: `${fallbackPrefix}لا توجد فواتير آجلة أو أرصدة مسجلة باسم «${kws.join(' ')}» في السجل المحلي.`,
+        invoiceCards: [],
+      };
     }
     const rep = runQuickStoreQuery('credit_debts', settings);
     return {
@@ -2239,19 +2298,19 @@ export async function runOfflineLocalAgent({ question, settings = {}, fallbackRe
   }
 
   const unifiedRes = runUnifiedStoreSearch(searchIndex, parsedFilters);
-  const shouldReturnUnified =
+  const hasExplicitSearchSignal =
     parsedFilters.isInvoiceLookupIntent ||
     parsedFilters.mergedFromContext ||
     Boolean(parsedFilters.dateRange) ||
     Boolean(parsedFilters.paymentType) ||
     Boolean(parsedFilters.invoiceNumberRef) ||
-    unifiedRes.matchedSales.length > 0 ||
-    unifiedRes.matchedPurchases.length > 0 ||
-    unifiedRes.matchedCustomers.length > 0 ||
-    unifiedRes.matchedSuppliers.length > 0 ||
+    parsedFilters.scope !== 'all';
+
+  const shouldReturnUnified =
+    unifiedRes.totalFound > 0 ||
     unifiedRes.alternateDateMatches.length > 0 ||
     unifiedRes.suggestions.length > 0 ||
-    unifiedRes.matchedItems.length > 0;
+    hasExplicitSearchSignal;
 
   if (shouldReturnUnified) {
     const formatted = formatUnifiedSearchReply(unifiedRes, cur, { fallbackPrefix });
@@ -2272,13 +2331,12 @@ export async function runOfflineLocalAgent({ question, settings = {}, fallbackRe
     offline: true,
     localEngine: true,
     modeBadge: badge,
-    title: 'لم أجد نتيجة',
+    title: 'وضح طلبك من فضلك',
     text:
-      `${fallbackPrefix}بحثت في كامل النظام (المبيعات، المشتريات، العملاء، الموردين، الأصناف، والإعدادات) ولم أجد نتيجة مطابقة لـ «${q}».\n\n` +
-      `جرّب:\n` +
-      `• كتابة جزء من الاسم (عميل أو مورد أو صنف) أو رقم الفاتورة\n` +
-      `• التحديد بتاريخ طبيعي: «أمس»، «اليوم»، «قبل أسبوع»، «بداية الشهر»\n` +
-      `• التقارير الفورية: «مبيعات اليوم» / «الآجل والديون» / «زيادات الأسعار» / «آخر الفواتير»`,
+      `${fallbackPrefix}لم أفهم طلبك بدقة، ولا أريد أن أخمن نتيجة غير مرتبطة.\n` +
+      `هل تبحث عن فاتورة، عميل، مورد، أو صنف معيّن؟\n` +
+      `أمثلة: «فاتورة [اسم]»، «كم دين [عميل]»، «آخر سعر شراء [صنف]»، أو «مبيعات اليوم».`,
+    invoiceCards: [],
   };
 }
 
@@ -3743,11 +3801,12 @@ function buildAssistantSystemInstruction(snap, { hasImages = false } = {}) {
     `تفهم اللهجة اليمنية والطلبات المختصرة والتوضيحات اللاحقة وسياق آخر 15 رسالة من المحادثة (مثل: «من أمس»، «هي فاتورة من أمس»، «نقدية»، «آجل»، «كم سعر الحبة؟»، «عدّل سعره»، «أضف عليه 2 سكر»، أو الرد برقم فقط كـ «24»).`,
     ``,
     `قواعد إلزامية:`,
-    `1) البحث الشامل أولاً: عند ذكر أي اسم شخص أو فاتورة أو رقم أو تاريخ أو توضيح مثل «من أمس» أو «نقدية»، استدعِ search_all_store أولاً دائماً (يبحث في المبيعات النقدية والآجلة والمشتريات والعملاء والموردين والأصناف والديون والإعدادات معاً). يُمنع افتراض أن الاسم لمورد فقط أو قول «لم أجد» قبل استدعاء search_all_store.`,
-    `2) الإجابة الكاملة مباشرة: عند العثور على فاتورة أو عدة فواتير، اعرض ملخصاً واضحاً مباشرة (الرقم، التاريخ، النوع، الإجمالي، والبنود إن لزم). ستُعرض بطاقة الفاتورة الكاملة وبنودها وزر فتح الفاتورة تلقائياً أسفل ردك، لذلك لا تسأل «هل ترغب في التفاصيل؟».`,
-    `3) السياق والتوضيح: اربط التوضيحات القصيرة مثل «من أمس» أو «نقدية» بآخر بحث في السياق النشط. إذا وُجدت نتائج في أكثر من مصدر صنّفها بوضوح (مبيعات / مشتريات). وإذا كان الطلب التنفيذي غامضاً اطرح سؤالاً استيضاحياً واحداً قصيراً.`,
-    `4) منع الاختراع نهائياً: لا تخترع أي رقم أو سعر أو صنف أو فاتورة أو تقترح أسماء لا علاقة لها.`,
-    `5) استخدام الأدوات بدقة:`,
+    `1) التحيات والكلمات العامة: إذا كتب المستخدم تحية أو كلمة عامة مثل «الو»، «السلام عليكم»، «مرحبا»، «هلا»، «شكرا»، «تمام»، رد بترحيب أو رد قصير لطيف مع تذكير مختصر بما يمكنك فعله، ويُمنع تماماً استدعاء أي أداة بحث أو عرض أي فاتورة!`,
+    `2) البحث الشامل أولاً: عند ذكر أي اسم شخص أو فاتورة أو رقم أو تاريخ أو توضيح مثل «من أمس» أو «نقدية»، استدعِ search_all_store أولاً دائماً (يبحث في المبيعات النقدية والآجلة والمشتريات والعملاء والموردين والأصناف والديون والإعدادات معاً). يُمنع افتراض أن الاسم لمورد فقط أو قول «لم أجد» قبل استدعاء search_all_store.`,
+    `3) الإجابة الكاملة مباشرة: عند العثور على فاتورة أو عدة فواتير، اعرض ملخصاً واضحاً مباشرة (الرقم، التاريخ، النوع، الإجمالي، والبنود إن لزم). ستُعرض بطاقة الفاتورة الكاملة وبنودها وزر فتح الفاتورة تلقائياً أسفل ردك، لذلك لا تسأل «هل ترغب في التفاصيل؟».`,
+    `4) السياق والتوضيح: اربط التوضيحات القصيرة مثل «من أمس» أو «نقدية» بآخر بحث في السياق النشط. إذا وُجدت نتائج في أكثر من مصدر صنّفها بوضوح (مبيعات / مشتريات). وإذا لم تفهم الطلب أو كان غامضاً اطرح سؤالاً استيضاحياً واحداً قصيراً بدل جلب أقرب فاتورة أو نتيجة افتراضية.`,
+    `5) منع الاختراع نهائياً: لا تخترع أي رقم أو سعر أو صنف أو فاتورة أو تقترح أسماء لا علاقة لها.`,
+    `6) استخدام الأدوات بدقة:`,
     `   - أي بحث عن فاتورة أو شخص أو تاريخ أو رقم أو إعدادات أو توضيح متابع -> search_all_store (الأداة الأساسية!)`,
     `   - تفاصيل أو بنود فاتورة مشتريات/مورد تحديداً -> get_purchase_invoices`,
     `   - الأصناف الجديدة فقط في آخر فاتورة أو فاتورة محددة -> get_new_items_in_invoice`,
@@ -3755,27 +3814,34 @@ function buildAssistantSystemInstruction(snap, { hasImages = false } = {}) {
     `   - مبيعات اليوم، الديون، كشف حساب عميل، زيادات الأسعار، آخر المبيعات -> get_sales_and_debts_report`,
     `   - سعر/تكلفة الحبة/العلبة/الوحدة الصغيرة أو حفظ/تعديل عدد وحدات العبوة -> calculate_unit_price`,
     `   - إنشاء فاتورة كاشير أو تعديل سعر صنف أو تذكير واتساب أو مقارنة سعر مورد -> propose_action (يعرض بطاقة تأكيد للمستخدم قبل أي تعديل)`,
-    `6) أسلوب الرد: عربي واضح ومختصر ومباشر. استخدم جملاً نظيفة وقوائم بسيطة وتجنب علامات ** المزدوجة الخام أو الرموز البرمجية.`,
+    `7) أسلوب الرد: عربي واضح ومختصر ومباشر. استخدم جملاً نظيفة وقوائم بسيطة وتجنب علامات ** المزدوجة الخام أو الرموز البرمجية.`,
     ...imageRules,
     ...(ctxLines.length ? [``, `السياق النشط حالياً:`, ...ctxLines.map((l) => `- ${l}`)] : []),
   ].join('\n');
 }
 
 async function runLocalFallbackFlow(q, snap, settings, { forceOfflineBadge = false, fallbackReason = '' } = {}) {
+  // 0) Greetings / thanks / help MUST NEVER hit pack calculator, pending question, or invoice search!
+  const conv = detectConversationalIntent(q);
+  if (conv.kind === 'greeting' || conv.kind === 'thanks' || conv.kind === 'help') {
+    return runOfflineLocalAgent({ question: q, settings, fallbackReason });
+  }
+  const effectiveQ = conv.strippedQuery || q;
+
   // 1) Self-learning pack memory reply (bare number answer like "24")
-  const packAnswerRes = await handlePendingPackAnswer(q, snap);
+  const packAnswerRes = await handlePendingPackAnswer(effectiveQ, snap);
   if (packAnswerRes) return packAnswerRes;
 
   // 2) Explicit pack update command ("عدّل عدد حبات [صنف] إلى [رقم]")
-  const updatePackRes = await handleUpdatePackCommand(q, snap);
+  const updatePackRes = await handleUpdatePackCommand(effectiveQ, snap);
   if (updatePackRes) return updatePackRes;
 
   // 3) Small-unit calculation ("كم سعر الحبة؟", "كم سعر علبة ...؟")
-  const smallUnitRes = await handleSmallUnitCalculation(q, snap, { forceOfflineBadge });
+  const smallUnitRes = await handleSmallUnitCalculation(effectiveQ, snap, { forceOfflineBadge });
   if (smallUnitRes) return smallUnitRes;
 
   // 4) Full Offline Local Agent
-  return runOfflineLocalAgent({ question: q, settings, fallbackReason });
+  return runOfflineLocalAgent({ question: effectiveQ, settings, fallbackReason });
 }
 
 /**

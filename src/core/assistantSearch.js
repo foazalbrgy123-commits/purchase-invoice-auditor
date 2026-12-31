@@ -55,25 +55,86 @@ export function arabicPhoneticSkeleton(rawToken) {
   return s;
 }
 
+function collapseElongation(text) {
+  return String(text || '').replace(/(.)\1{2,}/g, '$1');
+}
+
+const PURE_GREETING_RE =
+  /^(?:الو|الوا|ألو|هلو|هاي|هلا|ياهلا|يا\s*هلا|اهلا|اهلين|اهلا\s*وسهلا|مرحبا|مراحب|السلام\s*عليكم(?:\s*ورحمه\s*الله(?:\s*وبركاته)?)?|سلام\s*عليكم|سلام|صباح\s*الخير|صباح\s*النور|مساء\s*الخير|مساء\s*النور|كيف\s*حالك|كيفك|شلونك|اخبارك|وش\s*اخبارك|ايش\s*اخبارك|hello|hi|hey|good\s*morning|good\s*evening|yo)(?:\s+(?:الو|هلا|يا\s*هلا|مرحبا|عليكم|اخي|صاحبي|يا\s*غالي|يا\s*معلم|بصديقي))*$/;
+
+const LEADING_GREETING_RE =
+  /^(?:(?:الو|هلو|هاي|هلا|ياهلا|يا\s*هلا|اهلا\s*وسهلا|اهلا|اهلين|مرحبا|مراحب|السلام\s*عليكم(?:\s*ورحمه\s*الله(?:\s*وبركاته)?)?|سلام\s*عليكم|سلام|صباح\s*الخير|مساء\s*الخير|hello|hi|hey)\s+)+/u;
+
+const THANKS_OR_ACK_RE =
+  /^(?:شكرا(?:\s*لك|\s*جزيلا)?|مشكور|تسلم|الله\s*يعطيك\s*العافيه|يعطيك\s*العافيه|بارك\s*الله\s*فيك|جزاك\s*الله\s*خير|تمام|اوك|اوكي|ممتاز|طيب|ماشي|حاضر|يعطيك\s*العافيه|thanks|thank\s*you|ok|okay)$/;
+
+const HELP_INTENT_RE =
+  /^(?:مساعده|المساعده|ايش\s*تقدر(?:\s*تسوي|\s*تعمل)?|وش\s*تقدر(?:\s*تسوي|\s*تعمل)?|شو\s*تقدر(?:\s*تسوي|\s*تعمل)?|ماذا\s*تستطيع|كيف\s*استخدمك|كيف\s*تشتغل|من\s*انت|وش\s*وظيفتك|ايش\s*وظيفتك|الاوامر|اوامر|help)$/;
+
+/**
+ * Detects pure conversational messages (greetings like "الو", "السلام عليكم", "مرحبا",
+ * thanks/acknowledgements, or help requests) so they NEVER trigger invoice searches.
+ * If a greeting precedes a real query ("السلام عليكم فاتورة أحمد"), returns kind:null with strippedQuery.
+ */
+export function detectConversationalIntent(rawText) {
+  const norm = collapseElongation(normalizeForSearch(rawText)).trim();
+  if (!norm) return { kind: 'empty', strippedQuery: '' };
+
+  if (PURE_GREETING_RE.test(norm)) {
+    return { kind: 'greeting', strippedQuery: '' };
+  }
+  if (THANKS_OR_ACK_RE.test(norm)) {
+    return { kind: 'thanks', strippedQuery: '' };
+  }
+  if (HELP_INTENT_RE.test(norm)) {
+    return { kind: 'help', strippedQuery: '' };
+  }
+
+  const stripped = norm.replace(LEADING_GREETING_RE, '').trim();
+  if (stripped && stripped !== norm) {
+    if (PURE_GREETING_RE.test(stripped)) return { kind: 'greeting', strippedQuery: '' };
+    if (THANKS_OR_ACK_RE.test(stripped)) return { kind: 'thanks', strippedQuery: '' };
+    if (HELP_INTENT_RE.test(stripped)) return { kind: 'help', strippedQuery: '' };
+    // Strip leading greeting from original rawText while preserving punctuation/digits
+    const rawClean = String(rawText || '').trim();
+    const rawStripped = rawClean.replace(
+      /^(?:(?:[أاإآ]?ل+و+|ه+ل+ا+|يا\s*ه+ل+ا+|أ?هلاً?(?:\s*وسهلاً?)?|أهلين|مرحب[اً]?|مراحب|السلام\s*عليكم(?:\s*ورحم[ةه]\s*الله(?:\s*وبركاته)?)?|سلام\s*عليكم|سلام|صباح\s*الخير|مساء\s*الخير|hello|hi|hey)[\s,،!؟?!:.\-]*)+/iu,
+      ''
+    ).trim();
+    return { kind: null, strippedQuery: rawStripped || rawClean };
+  }
+
+  return { kind: null, strippedQuery: String(rawText || '').trim() };
+}
+
 function tokenPairScore(qTok, qSkel, tTok, tSkel) {
   if (!qTok || !tTok) return { score: 0, type: 'none' };
   if (qTok === tTok) return { score: 30, type: 'exact' };
-  if (qTok.length >= 2 && (tTok.startsWith(qTok) || qTok.startsWith(tTok))) {
+  const minLen = Math.min(qTok.length, tTok.length);
+  const maxLen = Math.max(qTok.length, tTok.length);
+  const lenRatio = maxLen > 0 ? minLen / maxLen : 0;
+
+  // Prevent short 2-3 char fragments (like "الو") from false-matching long unrelated words
+  if (minLen >= 3 && lenRatio >= 0.45 && (tTok.startsWith(qTok) || qTok.startsWith(tTok))) {
     return { score: 20, type: 'contains' };
   }
-  if (qTok.length >= 3 && (tTok.includes(qTok) || qTok.includes(tTok))) {
+  if (minLen >= 3 && lenRatio >= 0.5 && (tTok.includes(qTok) || qTok.includes(tTok))) {
     return { score: 17, type: 'contains' };
   }
-  if (qSkel.length >= 2 && tSkel.length >= 2) {
-    if (qSkel === tSkel) return { score: 22, type: 'phonetic' };
-    if (qSkel.length >= 3 && arabicSimilarity(qSkel, tSkel) >= 0.75) {
+  if (qSkel.length >= 2 && tSkel.length >= 2 && qTok.length >= 3 && tTok.length >= 3) {
+    if (qSkel === tSkel && Math.abs(qTok.length - tTok.length) <= 2) {
+      return { score: 22, type: 'phonetic' };
+    }
+    if (qSkel.length >= 3 && tSkel.length >= 3 && arabicSimilarity(qSkel, tSkel) >= 0.78) {
       return { score: 14, type: 'phonetic' };
     }
   }
   if (qTok.length >= 3 && tTok.length >= 3) {
     const sim = arabicSimilarity(qTok, tTok);
     if (sim >= 0.78) return { score: Math.round(sim * 20), type: 'fuzzy' };
-    if (sim >= 0.68) return { score: Math.round(sim * 13), type: 'fuzzy' };
+    if (sim >= 0.72 && qTok.length >= 4 && tTok.length >= 4) {
+      return { score: Math.round(sim * 13), type: 'fuzzy' };
+    }
   }
   return { score: 0, type: 'none' };
 }
@@ -281,6 +342,9 @@ const QUERY_STOP_TOKENS = new Set([
   'تفاصيل', 'بنود', 'محتوى', 'معلومات', 'ممكن', 'لو', 'سمحت', 'طيب', 'نعم', 'اوكي', 'يعني', 'قصدك', 'قصدي', 'اقصد', 'كانت', 'كان', 'موجوده', 'موجود', 'نفسه', 'نفسها', 'النهارده', 'منذ', 'مع', 'عند', 'عندي',
   'اعدادات', 'الاعدادات', 'اعداد', 'ضريبه', 'الضريبه', 'عمله', 'العمله', 'متجر', 'المتجر', 'منشاه', 'المنشاه',
   'زياده', 'زيادات', 'ارتفاع', 'تنبيه', 'تنبيهات', 'فروقات', 'فرق', 'فارق', 'مقارنه', 'وين', 'ايش', 'وش', 'شو', 'كيف', 'اي',
+  'الو', 'الوا', 'الوو', 'هلو', 'هاي', 'هلا', 'ياهلا', 'اهلا', 'اهلين', 'مرحبا', 'مراحب', 'سلام', 'السلام', 'عليكم',
+  'صباح', 'مساء', 'الخير', 'النور', 'كيفك', 'حالك', 'اخبارك', 'شلونك', 'شكرا', 'مشكور', 'تسلم', 'تمام', 'اوك', 'اوكي',
+  'hello', 'hi', 'hey', 'ok', 'okay', 'thanks', 'help',
 ]);
 
 function isFilterStopToken(tok) {
@@ -300,7 +364,9 @@ function isFilterStopToken(tok) {
  * and merges short follow-up clarifications with previous `lastSearch` context.
  */
 export function parseSearchQueryFilters(rawQuestion, prevSearch = null, refTodayIso = todayISO()) {
-  const clean = normalizeDigits(String(rawQuestion || '')).trim();
+  const conv = detectConversationalIntent(rawQuestion);
+  const effectiveRaw = conv.kind ? '' : (conv.strippedQuery || String(rawQuestion || ''));
+  const clean = normalizeDigits(effectiveRaw).trim();
   const norm = normalizeForSearch(clean);
 
   // 1. Date range
@@ -316,12 +382,14 @@ export function parseSearchQueryFilters(rawQuestion, prevSearch = null, refToday
   // 3. Explicit scope (NEVER assume purchase vs sales unless explicitly stated!)
   const mentionsSales = /(?:مبيعات|بيع|البيع|كاشير|عميل|عملاء|زبون|زبائن)/.test(norm);
   const mentionsPurchases = /(?:مشتريات|شراء|الشراء|مورد|موردين|تدقيق|مدقق)/.test(norm);
-  const mentionsDebts = /(?:ديون|الديون|ذمم|ذمه|ارصده|رصيد|اجمالي\s*الاجل|من\s*عليه)/.test(norm);
-  const mentionsItems = /(?:اصناف|الاصناف|صنف|منتج|منتجات|كم\s*سعر|سعر\s+|اسعار)/.test(norm);
+  const mentionsDebts = /(?:^|\s)(?:دين|ديون|الديون|ذمم|ذمه|ارصده|رصيد)(?=$|\s)|اجمالي\s*الاجل|من\s*عليه|كم\s*عليه|عليه\s*كم/.test(norm);
+  const mentionsItems = /(?:اصناف|الاصناف|صنف|منتج|منتجات|كم\s*سعر|اخر\s*سعر|سعر\s+|اسعار)/.test(norm);
   const mentionsSettings = /(?:اعدادات|الاعدادات|الضريبه\s*الافتراضيه|العمله\s*الافتراضيه|اسم\s*المنشاه|اسم\s*المتجر|هامش\s*التقريب|وضع\s*الذكاء)/.test(norm);
 
   let scope = 'all';
   if (mentionsSettings && !mentionsSales && !mentionsPurchases) scope = 'settings';
+  // Queries like "آخر سعر شراء [صنف]" ask about item price AND purchase history -> keep scope 'all'!
+  else if (mentionsItems && mentionsPurchases) scope = 'all';
   else if (mentionsSales && !mentionsPurchases) scope = 'sales';
   else if (mentionsPurchases && !mentionsSales) scope = 'purchases';
   else if (mentionsDebts && !mentionsSales && !mentionsPurchases) scope = 'debts';
@@ -714,7 +782,7 @@ function matchInvoiceDoc(doc, filters) {
       notesMatch.score * 0.7
     );
     // Avoid weak partial collisions (e.g. unrelated names sharing only 1 short fuzzy char)
-    const minScore = entityQuery.split(/\s+/).length > 1 ? 19 : 14;
+    const minScore = entityQuery.split(/\s+/).length > 1 ? 22 : 18;
     if (bestScore < minScore) return { matched: false, score: 0 };
     score += Math.round(bestScore);
   }
@@ -793,7 +861,7 @@ export function runUnifiedStoreSearch(index, filters) {
   if (searchCustomers && filters.entityQuery) {
     for (const c of index.customerDocs) {
       const m = scoreArabicQueryMatch(filters.entityQuery, c.customerName);
-      if (m.score >= 18) matchedCustomers.push({ customer: c, score: m.score });
+      if (m.score >= 20) matchedCustomers.push({ customer: c, score: m.score });
     }
     matchedCustomers.sort((a, b) => b.score - a.score);
   }
@@ -803,7 +871,7 @@ export function runUnifiedStoreSearch(index, filters) {
   if (searchSuppliers && filters.entityQuery) {
     for (const s of index.supplierDocs) {
       const m = scoreArabicQueryMatch(filters.entityQuery, s.name);
-      if (m.score >= 18) matchedSuppliers.push({ supplier: s, score: m.score });
+      if (m.score >= 20) matchedSuppliers.push({ supplier: s, score: m.score });
     }
     matchedSuppliers.sort((a, b) => b.score - a.score);
   }
@@ -814,7 +882,7 @@ export function runUnifiedStoreSearch(index, filters) {
     const seen = new Set();
     for (const it of index.itemDocs) {
       const m = scoreArabicQueryMatch(filters.entityQuery, it.name);
-      if (m.score >= 18) {
+      if (m.score >= 20) {
         const key = `${it.normName}__${it.canonicalUnit}`;
         if (seen.has(key)) continue;
         seen.add(key);

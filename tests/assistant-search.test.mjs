@@ -4,6 +4,7 @@ import {
   arabicPhoneticSkeleton,
   buildStoreSearchIndex,
   clearStoreSearchIndexCache,
+  detectConversationalIntent,
   parseNaturalDateRange,
   parseSearchQueryFilters,
   runUnifiedStoreSearch,
@@ -260,3 +261,106 @@ test('Markdown formatter converts **bold**, headings, lists, and tables, removes
   assert.ok(!plain.includes('###'));
   assert.ok(plain.includes('دحان الصايدي'));
 });
+
+test('greetings, thanks, and help are classified properly and never trigger invoice search', () => {
+  for (const g of ['الو', 'الوووو', 'ألو', 'السلام عليكم', 'مرحبا', 'هلا', 'صباح الخير', 'مساء الخير', 'كيف حالك', 'hi', 'hello']) {
+    assert.equal(detectConversationalIntent(g).kind, 'greeting', `expected greeting for: ${g}`);
+  }
+  for (const t of ['شكرا', 'تسلم', 'مشكور', 'تمام', 'اوكي', 'يعطيك العافية']) {
+    assert.equal(detectConversationalIntent(t).kind, 'thanks', `expected thanks for: ${t}`);
+  }
+  for (const h of ['مساعدة', 'ايش تقدر تسوي', 'من انت', 'help']) {
+    assert.equal(detectConversationalIntent(h).kind, 'help', `expected help for: ${h}`);
+  }
+
+  // Greeting followed by a real request strips the greeting and proceeds normally
+  const mixed = detectConversationalIntent('السلام عليكم فاتورة سالم العتيبي');
+  assert.equal(mixed.kind, null);
+  assert.equal(mixed.strippedQuery, 'فاتورة سالم العتيبي');
+
+  // Even against suppliers/items starting with "الو", typing "الو" returns ZERO results!
+  clearStoreSearchIndexCache();
+  const idx = buildStoreSearchIndex({
+    invoices: [
+      { id: 'p1', invoiceNumber: '101', supplierName: 'الوطنية للتوريد', date: '2026-12-30', statedTotal: 50000, items: [{ name: 'الورق الفاخر', unit: 'كرتون', qty: 2, unitPrice: 25000 }] },
+      { id: 'p2', invoiceNumber: '102', supplierName: 'الوفاء للتجارة', date: '2026-12-30', statedTotal: 12000, items: [] },
+    ],
+    sales: [],
+    knownItems: [
+      { key: 'الورق الفاخر__كرتون', name: 'الورق الفاخر', normName: 'الورق الفاخر', unit: 'كرتون', canonicalUnit: 'كرتون', lastPurchasePrice: 25000 },
+    ],
+    supplierGroups: [
+      { name: 'الوطنية للتوريد', invoiceCount: 1, totalSpend: 50000, currency: 'YER', unresolvedAlerts: [] },
+      { name: 'الوفاء للتجارة', invoiceCount: 1, totalSpend: 12000, currency: 'YER', unresolvedAlerts: [] },
+    ],
+    currency: 'YER',
+  });
+  const aloFilters = parseSearchQueryFilters('الو', null, REF_TODAY);
+  assert.equal(aloFilters.entityQuery, '');
+  const aloRes = runUnifiedStoreSearch(idx, aloFilters);
+  assert.equal(aloRes.totalFound, 0);
+  assert.equal(aloRes.invoiceCards.length, 0);
+  assert.equal(aloRes.suggestions.length, 0);
+});
+
+test('generic customer debt and last item purchase price queries work accurately across sources', () => {
+  clearStoreSearchIndexCache();
+  const idx = buildStoreSearchIndex({
+    invoices: [
+      {
+        id: 'p_east',
+        invoiceNumber: 'P-200',
+        supplierName: 'مخازن الشرق',
+        date: '2026-12-28',
+        currency: 'YER',
+        statedTotal: 42000,
+        items: [{ name: 'أرز مزة هندي', unit: 'كيس', qty: 4, unitPrice: 10500, lineTotal: 42000 }],
+        audit: { status: 'ok', computedSubtotal: 42000, correctedTotal: 42000 },
+      },
+    ],
+    sales: [
+      {
+        id: 's_salem',
+        invoiceNumber: 'S-301',
+        customerName: 'سالم العتيبي',
+        date: '2026-12-30',
+        paymentType: 'credit',
+        currency: 'YER',
+        total: 15000,
+        previousBalance: 8000,
+        items: [{ name: 'سكر الأسرة', unit: 'كيس', qty: 1, unitPrice: 15000, lineTotal: 15000 }],
+      },
+    ],
+    knownItems: [
+      { key: 'ارز مزه هندي__كيس', name: 'أرز مزة هندي', normName: 'ارز مزه هندي', unit: 'كيس', canonicalUnit: 'كيس', lastPurchasePrice: 10500, lastSupplierName: 'مخازن الشرق', currency: 'YER' },
+    ],
+    supplierGroups: [
+      { name: 'مخازن الشرق', invoiceCount: 1, totalSpend: 42000, currency: 'YER', unresolvedAlerts: [] },
+    ],
+    currency: 'YER',
+  });
+
+  // "آخر سعر شراء أرز مزة" must keep scope='all' so BOTH item price AND purchase invoice card appear!
+  const fPrice = parseSearchQueryFilters('آخر سعر شراء أرز مزة', null, REF_TODAY);
+  assert.equal(fPrice.scope, 'all');
+  const rPrice = runUnifiedStoreSearch(idx, fPrice);
+  assert.equal(rPrice.matchedItems.length, 1);
+  assert.equal(rPrice.matchedItems[0].lastPurchasePrice, 10500);
+  assert.equal(rPrice.matchedPurchases.length, 1);
+
+  // "كم دين سالم العتيبي" sets scope='debts' and finds customer & credit invoice
+  const fDebt = parseSearchQueryFilters('كم دين سالم العتيبي', null, REF_TODAY);
+  assert.equal(fDebt.scope, 'debts');
+  assert.equal(fDebt.entityQuery, 'سالم العتيبي');
+  const rDebt = runUnifiedStoreSearch(idx, fDebt);
+  assert.equal(rDebt.matchedCustomers.length, 1);
+  assert.equal(rDebt.matchedCustomers[0].creditTotal, 15000);
+  assert.equal(rDebt.matchedSales.length, 1);
+
+  // Short random gibberish returns ZERO matches and ZERO unrelated suggestions
+  const fNoise = parseSearchQueryFilters('همم', null, REF_TODAY);
+  const rNoise = runUnifiedStoreSearch(idx, fNoise);
+  assert.equal(rNoise.totalFound, 0);
+  assert.equal(rNoise.suggestions.length, 0);
+});
+
