@@ -36,7 +36,8 @@ import {
   initPWAUpdater,
   subscribeUpdater,
 } from './core/updater.js';
-import { escapeHtml, normalizeArabic, roundMoney, todayISO, toNumber, uid } from './core/utils.js';
+import { buildCustomersAndDebts } from './core/backupService.js';
+import { escapeHtml, formatDateArabic, formatMoney, normalizeArabic, roundMoney, todayISO, toNumber, uid } from './core/utils.js';
 import { Capacitor } from '@capacitor/core';
 import {
   INVOICE_DRAFT_KEY,
@@ -62,10 +63,12 @@ import {
   openAssistantSheet,
 } from './ui/assistantOverlay.js';
 import {
+  closeModal,
   isModalOpen,
   openAddSupplierModal,
   openAlertsModal,
   openInvoiceDetailModal,
+  openModal,
   openQuickSearchModal,
   requestCloseTopModal,
   showToast,
@@ -386,6 +389,257 @@ function applyTheme(theme) {
   }
 }
 
+let activeBottomSheet = null; // null | 'camera' | 'more'
+
+function getCurrentHeaderTitle() {
+  if (currentTab === 'home') return getDynamicGreeting();
+  if (currentTab === 'settings') {
+    if (settingsView === 'backup-settings') return 'إعدادات النسخ الاحتياطي';
+    if (settingsView === 'print-design') return 'تصميم المستندات والطباعة';
+    if (settingsView === 'items') return 'الأصناف واستيراد إكسل';
+    return 'الإعدادات';
+  }
+  if (currentTab === 'scan') {
+    return draft?.isEditing ? 'تعديل فاتورة شراء' : 'فحص وتدقيق فاتورة';
+  }
+  return TITLES[currentTab] || TITLES.home;
+}
+
+function closeBottomSheet() {
+  activeBottomSheet = null;
+  document.getElementById('pia-nav-sheet-root')?.remove();
+  document.querySelectorAll('[data-sheet-trigger]').forEach((el) => {
+    el.setAttribute('aria-expanded', 'false');
+    el.classList.remove('sheet-open');
+  });
+}
+
+function openNavBottomSheet({ id, title, itemsHtml, onBind }) {
+  closeBottomSheet();
+  activeBottomSheet = id;
+  const trigger = document.querySelector(`[data-sheet-trigger="${id}"]`);
+  if (trigger) {
+    trigger.setAttribute('aria-expanded', 'true');
+    trigger.classList.add('sheet-open');
+  }
+  const wrap = document.createElement('div');
+  wrap.id = 'pia-nav-sheet-root';
+  wrap.className = 'pia-nav-sheet-root';
+  wrap.innerHTML = `
+    <div class="pia-nav-sheet-backdrop" data-close-nav-sheet></div>
+    <section class="pia-nav-sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+      <div class="pia-nav-sheet-handle" aria-hidden="true"></div>
+      <div class="pia-nav-sheet-head">
+        <h3>${escapeHtml(title)}</h3>
+        <button type="button" class="icon-btn pia-nav-sheet-close" data-close-nav-sheet aria-label="إغلاق">
+          ${icon('close')}
+        </button>
+      </div>
+      <div class="pia-nav-sheet-body">
+        ${itemsHtml}
+      </div>
+    </section>
+  `;
+  wrap.querySelectorAll('[data-close-nav-sheet]').forEach((el) => {
+    el.addEventListener('click', closeBottomSheet);
+  });
+  document.body.appendChild(wrap);
+  onBind?.(wrap);
+  requestAnimationFrame(() => wrap.classList.add('open'));
+}
+
+function openCameraQuickSheet() {
+  const settings = getSettings();
+  openNavBottomSheet({
+    id: 'camera',
+    title: 'إجراء سريع',
+    itemsHtml: `
+      <button type="button" class="pia-sheet-action primary-action" data-cam-act="scan-ai">
+        <span class="pia-sheet-ic">${icon('camera')}</span>
+        <span class="pia-sheet-copy">
+          <strong>فحص فاتورة شراء</strong>
+          <small>تصوير أو تحليل بالذكاء الاصطناعي (AI)</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+      <button type="button" class="pia-sheet-action" data-cam-act="cashier-new">
+        <span class="pia-sheet-ic">${icon('receipt')}</span>
+        <span class="pia-sheet-copy">
+          <strong>فاتورة كاشير جديدة</strong>
+          <small>إصدار فاتورة مبيعات نقد أو آجل</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+      <button type="button" class="pia-sheet-action" data-cam-act="manual">
+        <span class="pia-sheet-ic">${icon('edit')}</span>
+        <span class="pia-sheet-copy">
+          <strong>إدخال يدوي</strong>
+          <small>تسجيل بنود فاتورة شراء يدوياً</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+    `,
+    onBind(wrap) {
+      wrap.querySelectorAll('[data-cam-act]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const act = btn.dataset.camAct;
+          closeBottomSheet();
+          if (act === 'cashier-new') {
+            cashierSubTab = 'new';
+            await navigate('cashier');
+            return;
+          }
+          if (act === 'scan-ai' || act === 'manual') {
+            if (!(await confirmReplaceInvoiceDraft('بدء فاتورة جديدة'))) return;
+            draft = createFallbackDraft(settings);
+            clearDraftFromStorage(INVOICE_DRAFT_KEY);
+            scanMode = act === 'manual' ? 'manual' : 'image';
+            await navigate('scan', { skipGuard: true });
+          }
+        });
+      });
+    },
+  });
+}
+
+function openMoreMenuSheet() {
+  openNavBottomSheet({
+    id: 'more',
+    title: 'المزيد',
+    itemsHtml: `
+      <button type="button" class="pia-sheet-action" data-more-act="reports">
+        <span class="pia-sheet-ic">${icon('chart')}</span>
+        <span class="pia-sheet-copy">
+          <strong>التقارير</strong>
+          <small>تحليل الموردين، الدقة، وتصدير Excel</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+      <button type="button" class="pia-sheet-action" data-more-act="settings">
+        <span class="pia-sheet-ic">${icon('settings')}</span>
+        <span class="pia-sheet-copy">
+          <strong>الإعدادات</strong>
+          <small>المنشأة، قواعد التدقيق، المظهر، والذكاء الاصطناعي</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+      <button type="button" class="pia-sheet-action" data-more-act="backup">
+        <span class="pia-sheet-ic">${icon('cloudUpload')}</span>
+        <span class="pia-sheet-copy">
+          <strong>النسخ الاحتياطي</strong>
+          <small>إعدادات Google Drive والجدولة والتلجرام</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+      <button type="button" class="pia-sheet-action" data-more-act="print">
+        <span class="pia-sheet-ic">${icon('printer')}</span>
+        <span class="pia-sheet-copy">
+          <strong>الطباعة</strong>
+          <small>تصميم المستندات والمعاينة والطابعة الحرارية</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+      <button type="button" class="pia-sheet-action" data-more-act="items">
+        <span class="pia-sheet-ic">${icon('package')}</span>
+        <span class="pia-sheet-copy">
+          <strong>دليل الأصناف</strong>
+          <small>الأصناف والوحدات واستيراد Excel</small>
+        </span>
+        <span class="pia-sheet-chev">${icon('chevronLeft')}</span>
+      </button>
+    `,
+    onBind(wrap) {
+      wrap.querySelectorAll('[data-more-act]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const act = btn.dataset.moreAct;
+          closeBottomSheet();
+          if (act === 'reports') {
+            await navigate('reports');
+          } else if (act === 'settings') {
+            await navigate('settings', { view: 'main' });
+          } else if (act === 'backup') {
+            await navigate('settings', { view: 'backup-settings' });
+          } else if (act === 'print') {
+            await navigate('settings', { view: 'print-design' });
+          } else if (act === 'items') {
+            await navigate('settings', { view: 'items' });
+          }
+        });
+      });
+    },
+  });
+}
+
+function openCreditDebtsModal() {
+  const sales = getSalesSync();
+  const debts = buildCustomersAndDebts(sales).filter((d) => Number(d.latestBalanceDue) > 0);
+  const byCurrency = new Map();
+  for (const d of debts) {
+    const cur = d.currency || 'YER';
+    byCurrency.set(cur, roundMoney((byCurrency.get(cur) || 0) + Number(d.latestBalanceDue || 0), 2));
+  }
+  const totalsHtml = Array.from(byCurrency.entries())
+    .map(
+      ([cur, sum]) =>
+        `<span class="badge badge-warn num" style="font-size:0.8rem;">${escapeHtml(formatMoney(sum, cur))}</span>`
+    )
+    .join('');
+
+  openModal({
+    title: 'الآجل والديون',
+    bodyHtml: `
+      <div class="stack-sm">
+        ${
+          debts.length === 0
+            ? `<div class="alert-item ok">
+                ${icon('checkCircle')}
+                <div>
+                  <div class="alert-title">لا توجد ديون قائمة حالياً</div>
+                  <div class="alert-desc">كل فواتير المبيعات الآجلة مسددة أو لم تُسجَّل فواتير آجلة بعد.</div>
+                </div>
+              </div>`
+            : `
+              <div class="card-subtle row-between wrap" style="gap:8px;">
+                <span class="text-xs text-muted fw-bold">إجمالي الديون المستحقة (${debts.length} حساب)</span>
+                <div class="row wrap" style="gap:6px;">${totalsHtml}</div>
+              </div>
+              <div class="stack-sm" style="max-height:52vh;overflow-y:auto;">
+                ${debts
+                  .map(
+                    (d) => `
+                    <div class="card-subtle row-between" style="gap:10px;padding:10px 12px;">
+                      <div style="min-width:0;">
+                        <div class="fw-bold text-sm" style="color:var(--ink);">${escapeHtml(d.customerName)}</div>
+                        <div class="text-xs text-muted">${d.latestDate ? escapeHtml(formatDateArabic(d.latestDate)) : '—'}${d.latestInvoiceNumber ? ` • #${escapeHtml(d.latestInvoiceNumber)}` : ''}</div>
+                      </div>
+                      <strong class="num" style="color:var(--warn);white-space:nowrap;">${escapeHtml(formatMoney(d.latestBalanceDue, d.currency || 'YER'))}</strong>
+                    </div>`
+                  )
+                  .join('')}
+              </div>`
+        }
+      </div>
+    `,
+    footerHtml: `
+      <div class="row" style="gap:8px;width:100%;">
+        <button type="button" class="btn btn-primary flex-1" id="btn-debts-open-log">${icon('list')} سجل المبيعات</button>
+        <button type="button" class="btn btn-secondary flex-1" id="btn-debts-ask-ai">${icon('messageCircle')} تحليل ذكي</button>
+      </div>
+    `,
+    onMount(modalRoot) {
+      modalRoot.querySelector('#btn-debts-open-log')?.addEventListener('click', () => {
+        closeModal();
+        cashierSubTab = 'log';
+        navigate('cashier');
+      });
+      modalRoot.querySelector('#btn-debts-ask-ai')?.addEventListener('click', () => {
+        closeModal();
+        openAssistantSheet({ quickQueryKey: 'credit_debts', startVoice: false });
+      });
+    },
+  });
+}
+
 function getShellHtml() {
   const updater = getUpdaterState();
   const invoices = getInvoicesSync();
@@ -395,22 +649,20 @@ function getShellHtml() {
   ).length;
   const isDark = document.documentElement.dataset.theme === 'dark';
 
-  // الشريط السفلي (جوال): 6 عناصر تشمل الكاشير؛ السكة الجانبية تبقى كما هي
-  // مع زر كاشير منفصل أسفلها.
-  const navItems = [
+  // السكة الجانبية (الشاشات العريضة فقط ≥ 720px)
+  const railItems = [
     { id: 'home', label: 'الرئيسية', ic: 'home' },
     { id: 'history', label: 'السجل', ic: 'list', badge: unresolvedDiscrepancies },
-    { id: 'scan', label: 'فحص', ic: 'camera', primary: true },
-    { id: 'cashier', label: 'الكاشير', ic: 'receipt', bottomOnly: true },
+    { id: 'scan', label: 'فحص', ic: 'camera' },
     { id: 'reports', label: 'التقارير', ic: 'chart' },
     { id: 'settings', label: 'الإعدادات', ic: 'settings' },
   ];
-  const railItems = navItems.filter((item) => !item.bottomOnly);
 
   const isCashier = currentTab === 'cashier';
-  // شاشة المورد تُفتح من التقارير/الموردين غالباً، فتُبرز تبويب التقارير.
-  const activeNavId = currentTab === 'supplier' ? 'reports' : currentTab;
-  const headerHeading = currentTab === 'home' ? getDynamicGreeting() : TITLES[currentTab] || TITLES.home;
+  const isInnerScreen = currentTab !== 'home';
+  const isMoreActive = currentTab === 'reports' || currentTab === 'supplier' || currentTab === 'settings';
+  const activeRailId = currentTab === 'supplier' ? 'reports' : currentTab;
+  const headerHeading = getCurrentHeaderTitle();
 
   return `
     <aside class="side-rail" aria-label="التنقل الرئيسي">
@@ -424,7 +676,7 @@ function getShellHtml() {
       ${railItems
         .map(
           (item) => `
-        <button type="button" class="rail-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" ${activeNavId === item.id ? 'aria-current="page"' : ''}>
+        <button type="button" class="rail-item ${activeRailId === item.id ? 'active' : ''}" data-nav="${item.id}" ${activeRailId === item.id ? 'aria-current="page"' : ''}>
           ${icon(item.ic)}
           <span>${item.label}</span>
           ${item.badge ? `<span class="badge badge-danger num" style="margin-inline-start:auto;">${item.badge}</span>` : ''}
@@ -446,15 +698,27 @@ function getShellHtml() {
     </aside>
 
     <div class="workspace-col">
-      <header class="app-header fc-header">
-        <div class="header-titles">
-          <h1>${headerHeading}</h1>
-          <p class="header-sub">
-            <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
-            <span>مدقق فواتير التعاون • ${updater.online ? 'متصل' : 'أوفلاين'}</span>
-          </p>
+      <header class="app-header fc-header ${isInnerScreen ? 'is-inner' : ''}">
+        <div class="header-start">
+          ${
+            isInnerScreen
+              ? `<button type="button" class="icon-btn fc-icon-btn hdr-back-btn" id="hdr-back-btn" title="رجوع" aria-label="رجوع">${icon('arrowRight')}</button>`
+              : ''
+          }
+          <div class="header-titles">
+            <h1>${escapeHtml(headerHeading)}</h1>
+            <p class="header-sub">
+              <span class="status-dot ${updater.checking ? 'updating' : updater.online ? '' : 'offline'}"></span>
+              <span>مدقق فواتير التعاون • ${updater.online ? 'متصل' : 'أوفلاين'}</span>
+            </p>
+          </div>
         </div>
         <div class="header-actions">
+          ${
+            isInnerScreen
+              ? `<button type="button" class="hdr-ai-talk-btn" id="hdr-ai-talk-btn" title="التحدث مع المساعد الذكي" aria-label="تحدث مع المساعد الذكي">${icon('mic')}<span>تحدث</span></button>`
+              : ''
+          }
           <button type="button" class="icon-btn fc-icon-btn" id="hdr-bell-btn" title="التنبيهات غير المعالجة" aria-label="التنبيهات">
             ${icon('bell')}
             ${
@@ -477,21 +741,26 @@ function getShellHtml() {
         ? ''
         : `
       <nav class="bottom-nav fc-bottom-nav" aria-label="شريط التنقل">
-        ${navItems
-          .map((item) =>
-            item.primary
-              ? `
-            <button type="button" class="nav-item nav-scan ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" aria-label="فحص فاتورة جديدة" ${activeNavId === item.id ? 'aria-current="page"' : ''}>
-              <span class="nav-scan-btn">${icon('camera')}</span>
-            </button>`
-              : `
-            <button type="button" class="nav-item ${activeNavId === item.id ? 'active' : ''}" data-nav="${item.id}" ${activeNavId === item.id ? 'aria-current="page"' : ''}>
-              ${icon(item.ic)}
-              <span>${item.label}</span>
-              ${item.badge ? `<span class="nav-badge num">${item.badge}</span>` : ''}
-            </button>`
-          )
-          .join('')}
+        <button type="button" class="nav-item ${currentTab === 'home' ? 'active' : ''}" data-nav="home" ${currentTab === 'home' ? 'aria-current="page"' : ''}>
+          ${icon('home')}
+          <span>الرئيسية</span>
+        </button>
+        <button type="button" class="nav-item ${currentTab === 'history' ? 'active' : ''}" data-nav="history" ${currentTab === 'history' ? 'aria-current="page"' : ''}>
+          ${icon('list')}
+          <span>السجل</span>
+          ${unresolvedDiscrepancies > 0 ? `<span class="nav-badge num">${unresolvedDiscrepancies}</span>` : ''}
+        </button>
+        <button type="button" class="nav-item nav-scan ${currentTab === 'scan' ? 'active' : ''}" id="btn-nav-camera-sheet" data-sheet-trigger="camera" aria-haspopup="dialog" aria-expanded="${activeBottomSheet === 'camera' ? 'true' : 'false'}" aria-label="إجراءات الكاميرا السريعة">
+          <span class="nav-scan-btn">${icon('camera')}</span>
+        </button>
+        <button type="button" class="nav-item ${isCashier ? 'active' : ''}" data-nav="cashier" ${isCashier ? 'aria-current="page"' : ''}>
+          ${icon('receipt')}
+          <span>الكاشير</span>
+        </button>
+        <button type="button" class="nav-item ${isMoreActive ? 'active' : ''}" id="btn-nav-more-sheet" data-sheet-trigger="more" aria-haspopup="dialog" aria-expanded="${activeBottomSheet === 'more' ? 'true' : 'false'}" aria-label="المزيد من الأقسام">
+          ${icon('moreHorizontal')}
+          <span>المزيد</span>
+        </button>
       </nav>`
     }
   `;
@@ -651,6 +920,7 @@ async function navigate(tab, opts = {}) {
       if (!proceed) return false;
     }
   }
+  if (activeBottomSheet) closeBottomSheet();
   if (!opts.noPush && tab !== currentTab) pushNavState();
   saveScrollPosition();
   captureSettingsFormSnapshot(); // تعديلات إعدادات غير محفوظة تبقى عند العودة
@@ -706,6 +976,10 @@ async function handleBackPress(source = 'button') {
   lastBackHandledAt = now;
   const navOpts = source === 'popstate' ? { fromPop: true } : {};
 
+  if (activeBottomSheet) {
+    closeBottomSheet();
+    return 'handled';
+  }
   if (isModalOpen()) {
     return requestCloseTopModal() ? 'handled' : 'stayed';
   }
@@ -890,12 +1164,22 @@ function render() {
   appEl.querySelectorAll('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => navigate(btn.dataset.nav));
   });
+  appEl.querySelector('#btn-nav-camera-sheet')?.addEventListener('click', () => {
+    if (activeBottomSheet === 'camera') closeBottomSheet();
+    else openCameraQuickSheet();
+  });
+  appEl.querySelector('#btn-nav-more-sheet')?.addEventListener('click', () => {
+    if (activeBottomSheet === 'more') closeBottomSheet();
+    else openMoreMenuSheet();
+  });
   appEl.querySelectorAll('[data-cashier-nav]').forEach((btn) => {
     btn.addEventListener('click', () => {
       cashierSubTab = btn.dataset.cashierNav === 'log' ? 'log' : 'new';
       navigate('cashier');
     });
   });
+  appEl.querySelector('#hdr-back-btn')?.addEventListener('click', () => handleBackPress('button'));
+  appEl.querySelector('#hdr-ai-talk-btn')?.addEventListener('click', () => openAssistantSheet({ startVoice: true }));
   appEl.querySelector('#hdr-bell-btn')?.addEventListener('click', () => triggerAlertsModal('all'));
   appEl.querySelector('#hdr-theme-btn')?.addEventListener('click', async () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -998,6 +1282,7 @@ function render() {
             cashierSubTab = 'new';
             navigate('cashier');
           },
+          onOpenDebts: openCreditDebtsModal,
           onOpenWhatsappOrder() {
             cashierSubTab = 'new';
             cashierAutoOpenWhatsapp = true;
@@ -1422,7 +1707,9 @@ async function bootstrap() {
       document.getElementById('scan-floating-popover')?.remove();
       document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
       document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
-      if (isModalOpen()) {
+      if (activeBottomSheet) {
+        closeBottomSheet();
+      } else if (isModalOpen()) {
         requestCloseTopModal();
       } else if (isAssistantOpen()) {
         closeAssistantSheet();

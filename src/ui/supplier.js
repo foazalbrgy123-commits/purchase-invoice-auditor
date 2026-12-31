@@ -96,10 +96,7 @@ export function renderSupplierView({
 
   const html = `
     <div class="stack view-enter">
-      <div class="row-between">
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-sup-back">
-          ${icon('arrowRight')} الموردين
-        </button>
+      <div class="row" style="justify-content:flex-end;">
         <button type="button" class="btn btn-soft btn-sm" id="btn-sup-new-inv">
           ${icon('plus')} فاتورة جديدة
         </button>

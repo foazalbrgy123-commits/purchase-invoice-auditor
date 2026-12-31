@@ -63,12 +63,20 @@ const paths = {
   userSwitch: '<circle cx="10" cy="8" r="4"/><path d="M3 20v-1a6 6 0 0112 0v1"/><path d="M17 11l3-3-3-3"/><path d="M20 8h-5"/>',
   lightbulb: '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 00-4 12.7c.7.6 1 1.4 1 2.3h6c0-.9.3-1.7 1-2.3A7 7 0 0012 2z"/>',
   hardDrive: '<line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.45-6.89A2 2 0 0016.76 4H7.24a2 2 0 00-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/>',
+  moreHorizontal: '<circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/><circle cx="5" cy="12" r="1.4" fill="currentColor"/>',
+  wallet: '<path d="M21 12V7H5a2 2 0 010-4h14v4"/><path d="M3 5v14a2 2 0 002 2h16v-5"/><path d="M18 12a2 2 0 000 4h4v-4h-4z"/>',
 };
 
 const duotonePaths = {
   scanAi:
     '<path d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2" stroke="var(--fc-icon-primary)"/>' +
     '<path d="M12 7l1.2 3.3L16.5 11.5l-3.3 1.2L12 16l-1.2-3.3-3.3-1.2 3.3-1.2L12 7z" stroke="var(--fc-icon-accent)" fill="var(--fc-icon-accent-soft)"/>',
+  cashierTile:
+    '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z" stroke="var(--fc-icon-primary)" fill="var(--fc-icon-primary-soft)"/>' +
+    '<path d="M8 8h8M8 12h8M8 16h5" stroke="var(--fc-icon-accent)"/>',
+  creditDebts:
+    '<path d="M21 12V7H5a2 2 0 010-4h14v4M3 5v14a2 2 0 002 2h16v-5" stroke="var(--fc-icon-primary)"/>' +
+    '<path d="M18 12a2 2 0 000 4h4v-4h-4z" stroke="var(--fc-icon-accent)" fill="var(--fc-icon-accent-soft)"/>',
   whatsappOrder:
     '<path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="var(--fc-icon-primary)"/>' +
     '<path d="M9 10.5h6M9 13.5h4" stroke="var(--fc-icon-accent)"/>',
@@ -82,7 +90,7 @@ const duotonePaths = {
     '<path d="M15 8h5v5" stroke="var(--fc-icon-accent)"/>',
   reviewDiffs:
     '<path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" stroke="var(--fc-icon-primary)" fill="var(--fc-icon-primary-soft)"/>' +
-    '<path d="M12 9v4M12 17h.01" stroke="var(--fc-icon-accent)"/>',
+    '<path d="M12 9v4M12 17h.01" stroke="var(--danger)"/>',
   exportExcel:
     '<rect x="3" y="4" width="18" height="16" rx="2.5" stroke="var(--fc-icon-primary)"/>' +
     '<path d="M3 10h18M9 10v10" stroke="var(--fc-icon-primary)"/>' +

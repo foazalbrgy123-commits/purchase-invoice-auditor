@@ -4,12 +4,10 @@ import { duotoneIcon, icon } from '../core/icons.js';
 import { buildSupplierGroups } from '../core/suppliers.js';
 import {
   escapeHtml,
-  exportInvoicesCSV,
   formatDateArabic,
   formatInvoicesCount,
   formatMoney,
 } from '../core/utils.js';
-import { showToast } from './modals.js';
 
 export function renderInvoiceRow(inv) {
   const cur = inv.currency || 'YER';
@@ -106,12 +104,11 @@ export function renderHomeView({
   onApplyUpdate,
   onOpenAssistant,
   onOpenCashier,
-  onOpenWhatsappOrder,
+  onOpenDebts,
   onQuickCapture,
 }) {
   const defaultCur = settings.defaultCurrency || 'YER';
   const suppliers = buildSupplierGroups(invoices, customSuppliers, defaultCur);
-  const unresolvedSpikes = suppliers.reduce((s, g) => s + g.unresolvedPriceSpikes, 0);
   const unresolvedDiscs = suppliers.reduce((s, g) => s + g.unresolvedDiscrepancies + g.unresolvedDuplicates, 0);
   const auditedCount = invoices.length;
 
@@ -173,49 +170,38 @@ export function renderHomeView({
             <span class="fc-hero-metric-lbl">الفواتير المدققة</span>
             <strong class="fc-hero-metric-val"><span class="num">${auditedCount.toLocaleString('en-US')}</span> <small>${auditedInvoicesUnit(auditedCount)}</small></strong>
           </div>
-          <button type="button" class="fc-hero-cta" id="btn-hero-audit">
+          <button type="button" class="fc-hero-cta fc-hero-cta-primary" id="btn-hero-audit">
             <span>ابدأ التدقيق</span>
             ${icon('arrowLeft')}
           </button>
         </article>
       </section>
 
-      <!-- 4. Quick Actions (3x2 grid of clean white cards with duotone blue/orange icons) -->
+      <!-- 4. Quick Actions (4 crisp shortcuts in a 2x2 grid — zero duplication with bottom nav) -->
       <section class="fc-section" aria-label="الإجراءات السريعة">
         <div class="fc-section-head">
           <h2 class="fc-section-title">الإجراءات السريعة</h2>
         </div>
-        <div class="fc-quick-grid">
+        <div class="fc-quick-grid fc-quick-grid-4">
           <button type="button" class="fc-quick-card" id="sc-scan-ai">
             <span class="fc-quick-icon">${duotoneIcon('scanAi')}</span>
             <span class="fc-quick-label">فحص فاتورة AI</span>
           </button>
 
-          <button type="button" class="fc-quick-card" id="sc-wa-invoice">
-            <span class="fc-quick-icon">${duotoneIcon('whatsappOrder')}</span>
-            <span class="fc-quick-label">فاتورة واتساب</span>
-          </button>
-
-          <button type="button" class="fc-quick-card" id="sc-manual">
-            <span class="fc-quick-icon">${duotoneIcon('manualEntry')}</span>
-            <span class="fc-quick-label">إدخال يدوي</span>
-          </button>
-
-          <button type="button" class="fc-quick-card" id="sc-spikes">
-            <span class="fc-quick-icon">${duotoneIcon('priceSpikes')}</span>
-            <span class="fc-quick-label">زيادات الأسعار</span>
-            ${unresolvedSpikes > 0 ? `<span class="fc-quick-badge warn num">${unresolvedSpikes}</span>` : ''}
+          <button type="button" class="fc-quick-card" id="sc-cashier">
+            <span class="fc-quick-icon">${duotoneIcon('cashierTile')}</span>
+            <span class="fc-quick-label">الكاشير</span>
           </button>
 
           <button type="button" class="fc-quick-card" id="sc-diffs">
-            <span class="fc-quick-icon">${duotoneIcon('reviewDiffs')}</span>
+            <span class="fc-quick-icon fc-quick-icon-danger">${duotoneIcon('reviewDiffs')}</span>
             <span class="fc-quick-label">فروقات للمراجعة</span>
             ${unresolvedDiscs > 0 ? `<span class="fc-quick-badge danger num">${unresolvedDiscs}</span>` : ''}
           </button>
 
-          <button type="button" class="fc-quick-card" id="sc-excel">
-            <span class="fc-quick-icon">${duotoneIcon('exportExcel')}</span>
-            <span class="fc-quick-label">تصدير Excel</span>
+          <button type="button" class="fc-quick-card" id="sc-debts">
+            <span class="fc-quick-icon fc-quick-icon-warn">${duotoneIcon('creditDebts')}</span>
+            <span class="fc-quick-label">الآجل والديون</span>
           </button>
         </div>
       </section>
@@ -237,7 +223,7 @@ export function renderHomeView({
             ${icon('store')}
             <h3>لا يوجد موردون بعد</h3>
             <p>ابدأ بفحص أول فاتورة بالكاميرا أو الإدخال اليدوي ليتم تجميع كل مورد تلقائياً هنا.</p>
-            <button type="button" class="btn btn-primary" id="btn-empty-scan">${icon('camera')} فحص أول فاتورة</button>
+            <button type="button" class="btn btn-cta" id="btn-empty-scan">${icon('camera')} فحص أول فاتورة</button>
           </div>`
         }
       </section>
@@ -258,19 +244,10 @@ export function renderHomeView({
       root.querySelector('#btn-hero-audit')?.addEventListener('click', () => onQuickCapture?.('image'));
 
       root.querySelector('#sc-scan-ai')?.addEventListener('click', () => onQuickCapture?.('image'));
-      root.querySelector('#sc-wa-invoice')?.addEventListener('click', () => onOpenWhatsappOrder?.());
-      root.querySelector('#sc-manual')?.addEventListener('click', () => onQuickCapture?.('manual'));
-      root.querySelector('#btn-empty-scan')?.addEventListener('click', () => onQuickCapture?.('image'));
-      root.querySelector('#sc-spikes')?.addEventListener('click', () => onOpenAlerts?.('price_spike'));
+      root.querySelector('#sc-cashier')?.addEventListener('click', () => onOpenCashier?.());
       root.querySelector('#sc-diffs')?.addEventListener('click', () => onOpenAlerts?.('discrepancy'));
-      root.querySelector('#sc-excel')?.addEventListener('click', () => {
-        if (!invoices.length) {
-          showToast('لا توجد فواتير للتصدير', 'warn');
-          return;
-        }
-        exportInvoicesCSV(invoices);
-        showToast('تم تحميل ملف Excel (CSV) بنجاح', 'ok');
-      });
+      root.querySelector('#sc-debts')?.addEventListener('click', () => onOpenDebts?.());
+      root.querySelector('#btn-empty-scan')?.addEventListener('click', () => onQuickCapture?.('image'));
 
       root.querySelectorAll('[data-open-supplier]').forEach((card) => {
         card.addEventListener('click', () => onOpenSupplier?.(card.dataset.openSupplier));

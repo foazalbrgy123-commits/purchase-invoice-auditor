@@ -673,10 +673,6 @@ export function renderBackupSettingsView({ onBack }) {
 
   const html = `
     <div class="stack view-enter bks-page">
-      <div class="bks-topbar">
-        <button type="button" class="icon-btn bks-back-btn" id="btn-bks-back" aria-label="رجوع">${icon('arrowRight')}</button>
-        <h2 class="bks-topbar-title">إعدادات النسخ الاحتياطي</h2>
-      </div>
 
       <!-- 1) Google Drive Account Card -->
       <section class="card stack-sm">

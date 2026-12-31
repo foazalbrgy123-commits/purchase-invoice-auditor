@@ -551,17 +551,11 @@ export function renderScanView({
     return `
       <div class="stack view-enter" id="scan-root" ${aiBusy ? 'aria-busy="true"' : ''} style="position:relative;">
 
-        <div class="row-between">
-          <div class="row" style="gap:8px;min-width:0;align-items:flex-start;">
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-scan-back" aria-label="رجوع" style="flex-shrink:0;">
-              ${icon('arrowRight')} رجوع
-            </button>
-            <div style="min-width:0;">
-            <h2 class="section-title" style="font-size:1.08rem;">${draft.isEditing ? 'تعديل وتدقيق فاتورة' : 'تدقيق فاتورة جديدة'}</h2>
-            <p class="text-xs text-muted" style="margin:2px 0 0;">يتحقق المحرك المحلي فوراً من كل رقم وضريبة وأي ارتفاع في السعر لنفس الصنف والوحدة.</p>
-            </div>
+        <div class="row-between" style="gap:8px;align-items:flex-start;">
+          <div style="min-width:0;">
+            <p class="text-xs text-muted" style="margin:0;">يتحقق المحرك المحلي فوراً من كل رقم وضريبة وأي ارتفاع في السعر لنفس الصنف والوحدة.</p>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-draft">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-draft" style="flex-shrink:0;">
             ${icon('refresh')} تفريغ
           </button>
         </div>

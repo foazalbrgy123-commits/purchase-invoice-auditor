@@ -187,10 +187,17 @@ export function bindInvoiceSearch({
 
   let emptyRowEl = tbodyEl?.querySelector('.inv-search-empty-row') || null;
   if (tbodyEl && !emptyRowEl) {
-    emptyRowEl = document.createElement('tr');
-    emptyRowEl.className = 'inv-search-empty-row';
-    emptyRowEl.style.display = 'none';
-    emptyRowEl.innerHTML = `<td colspan="${colSpan}">${escapeHtml(INVOICE_SEARCH_EMPTY_TEXT)}</td>`;
+    if (tbodyEl.tagName === 'TBODY') {
+      emptyRowEl = document.createElement('tr');
+      emptyRowEl.className = 'inv-search-empty-row';
+      emptyRowEl.style.display = 'none';
+      emptyRowEl.innerHTML = `<td colspan="${colSpan}">${escapeHtml(INVOICE_SEARCH_EMPTY_TEXT)}</td>`;
+    } else {
+      emptyRowEl = document.createElement('div');
+      emptyRowEl.className = 'inv-search-empty-row inv-search-empty-card';
+      emptyRowEl.style.display = 'none';
+      emptyRowEl.textContent = INVOICE_SEARCH_EMPTY_TEXT;
+    }
     tbodyEl.appendChild(emptyRowEl);
   }
 

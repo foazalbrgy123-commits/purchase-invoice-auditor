@@ -9834,6 +9834,795 @@ body {
   padding-bottom: 90px;
 }
 
+/* ============================================================================
+   UI Polish Package (v2.11.2): Shortcuts, 5-Tab Navigation, Cashier Cards,
+   Fixed RTL Back Button, Always-Visible Talk Pill, Semantic Colors & Light Shadows
+   ============================================================================ */
+
+/* Lighter, calmer Fintech Clean elevation tokens */
+:root {
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-sm: 0 2px 8px rgba(19, 54, 122, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 6px 16px rgba(19, 54, 122, 0.075), 0 1px 4px rgba(15, 23, 42, 0.03);
+}
+
+:root[data-theme='dark'] {
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+.card,
+.fc-ai-bar,
+.fc-quick-card,
+.fc-supplier-row {
+  box-shadow: var(--shadow-sm);
+}
+
+/* Semantic orange strictly for primary actions; amber for warnings */
+.fc-quick-badge.warn {
+  background: var(--warn);
+}
+
+.fc-hero-card {
+  box-shadow: 0 6px 16px rgba(19, 54, 122, 0.14);
+}
+
+:root[data-theme='dark'] .fc-hero-card {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+/* Keep secondary hero button calm white/glass; reserve orange for primary scan/save/print */
+.fc-hero-cta {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  box-shadow: none;
+  min-height: 44px;
+}
+
+.fc-hero-cta:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.fc-hero-cta.fc-hero-cta-primary {
+  background: #f56407;
+  border-color: transparent;
+  box-shadow: 0 4px 10px rgba(245, 100, 7, 0.26);
+}
+
+.fc-hero-cta.fc-hero-cta-primary:hover {
+  background: #dd5702;
+}
+
+/* Sticky App Header: Fixed RTL Back Button + Clear Screen Title + Inner Talk Pill */
+.app-header.fc-header {
+  gap: 8px;
+}
+
+.header-start {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.header-start .header-titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.header-start .header-titles h1 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hdr-back-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  color: var(--brand-ink);
+  border-color: var(--border-strong);
+}
+
+:root[data-theme='dark'] .hdr-back-btn {
+  color: #dbeafe;
+}
+
+.hdr-ai-talk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 11px;
+  border-radius: 12px;
+  background: #f56407;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  border: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  box-shadow: 0 3px 8px rgba(245, 100, 7, 0.24);
+}
+
+.hdr-ai-talk-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.hdr-ai-talk-btn:active {
+  transform: scale(0.96);
+}
+
+@media (max-width: 390px) {
+  .app-header.fc-header {
+    padding-inline: 10px;
+    gap: 5px;
+  }
+  .app-header.fc-header.is-inner .header-sub {
+    display: none;
+  }
+  .app-header.fc-header .header-titles h1 {
+    font-size: 0.96rem;
+  }
+  .app-header.fc-header .header-actions {
+    gap: 4px;
+  }
+  .app-header.fc-header .fc-icon-btn {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    min-height: 38px;
+  }
+  .hdr-back-btn {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    min-height: 38px;
+  }
+  .hdr-ai-talk-btn {
+    min-height: 38px;
+    padding: 0 9px;
+    font-size: 0.73rem;
+  }
+}
+
+/* Bottom Navigation: STRICTLY 5 items with strong active indicator */
+.bottom-nav.fc-bottom-nav {
+  grid-template-columns: repeat(5, 1fr);
+  padding-inline: 4px;
+}
+
+.bottom-nav.fc-bottom-nav .nav-item {
+  min-height: 52px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  gap: 3px;
+  position: relative;
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.active {
+  color: #13367a;
+}
+
+:root[data-theme='dark'] .bottom-nav.fc-bottom-nav .nav-item.active {
+  color: #93c5fd;
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 28px;
+  height: 3px;
+  border-radius: 0 0 999px 999px;
+  background: #13367a;
+}
+
+:root[data-theme='dark'] .bottom-nav.fc-bottom-nav .nav-item.active::after {
+  background: #93c5fd;
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.nav-scan.active::after {
+  display: none;
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.sheet-open .nav-scan-btn {
+  transform: translateY(-4px) scale(1.05);
+  box-shadow: 0 8px 18px rgba(245, 100, 7, 0.38);
+}
+
+.bottom-nav.fc-bottom-nav .nav-item.sheet-open:not(.nav-scan) {
+  color: #13367a;
+}
+
+:root[data-theme='dark'] .bottom-nav.fc-bottom-nav .nav-item.sheet-open:not(.nav-scan) {
+  color: #93c5fd;
+}
+
+/* Camera & More Bottom Sheets */
+.pia-nav-sheet-root {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.pia-nav-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.48);
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.pia-nav-sheet-root.open .pia-nav-sheet-backdrop {
+  opacity: 1;
+}
+
+.pia-nav-sheet {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+  background: var(--surface);
+  color: var(--ink);
+  border-top-left-radius: 22px;
+  border-top-right-radius: 22px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  box-shadow: 0 -10px 32px rgba(15, 23, 42, 0.16);
+  padding: 10px 14px calc(18px + max(12px, env(safe-area-inset-bottom, 0px)));
+  transform: translateY(100%);
+  transition: transform 220ms var(--ease);
+}
+
+.pia-nav-sheet-root.open .pia-nav-sheet {
+  transform: translateY(0);
+}
+
+.pia-nav-sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  margin: 0 auto 10px;
+}
+
+.pia-nav-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-inline: 2px;
+}
+
+.pia-nav-sheet-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--brand-ink);
+}
+
+:root[data-theme='dark'] .pia-nav-sheet-head h3 {
+  color: #dbeafe;
+}
+
+.pia-nav-sheet-close {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.pia-nav-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pia-sheet-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
+}
+
+.pia-sheet-action:hover,
+.pia-sheet-action:active {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.pia-sheet-action.primary-action {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.pia-sheet-action.primary-action .pia-sheet-ic {
+  background: #f56407;
+  color: #ffffff;
+}
+
+.pia-sheet-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .pia-sheet-ic {
+  color: #93c5fd;
+}
+
+.pia-sheet-ic svg {
+  width: 20px;
+  height: 20px;
+}
+
+.pia-sheet-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pia-sheet-copy strong {
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.pia-sheet-copy small {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.pia-sheet-chev {
+  color: var(--ink-muted);
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.pia-sheet-chev svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* Home 4-card Quick Actions Grid (2x2) */
+.fc-quick-grid.fc-quick-grid-4 {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.fc-quick-grid.fc-quick-grid-4 .fc-quick-card {
+  flex-direction: row;
+  justify-content: flex-start;
+  text-align: start;
+  min-height: 68px;
+  padding: 12px 12px;
+  gap: 10px;
+}
+
+.fc-quick-grid.fc-quick-grid-4 .fc-quick-label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.fc-quick-icon-danger {
+  background: var(--danger-soft) !important;
+}
+
+.fc-quick-icon-warn {
+  background: var(--warn-soft) !important;
+}
+
+.fc-quick-grid.fc-quick-grid-4 .fc-quick-badge {
+  top: 8px;
+  inset-inline-start: 8px;
+}
+
+@media (max-width: 369px) {
+  .fc-quick-grid.fc-quick-grid-4 .fc-quick-card {
+    padding: 10px 9px;
+    gap: 8px;
+  }
+  .fc-quick-grid.fc-quick-grid-4 .fc-quick-icon {
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+  }
+  .fc-quick-grid.fc-quick-grid-4 .fc-quick-label {
+    font-size: 0.78rem;
+  }
+}
+
+/* Cashier Items as Clean Responsive Cards (zero clipping at 360px) */
+.cashier-top-bar .cashier-subtabs {
+  width: 100%;
+  flex: 1 1 100%;
+}
+
+.cashier-top-bar .cashier-subtab {
+  min-height: 44px;
+  font-size: 0.82rem;
+}
+
+.cashier-items-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.cashier-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+:root[data-theme='dark'] .cashier-item-card {
+  background: var(--surface-subtle);
+  border-color: rgba(143, 180, 255, 0.22);
+}
+
+.cic-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.cic-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding-inline: 5px;
+  border-radius: 8px;
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-size: 0.74rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .cic-idx {
+  color: #93c5fd;
+}
+
+.cic-name-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.cashier-item-card .cashier-name-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-sizing: border-box;
+}
+
+:root[data-theme='dark'] .cashier-item-card .cashier-name-input {
+  background: var(--bg-elevated);
+}
+
+.cic-del-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cic-del-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.cic-fields-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.cic-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cic-field-lbl {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  padding-inline: 2px;
+}
+
+.cashier-item-card .cashier-unit-btn,
+.cashier-item-card .cashier-unit-input,
+.cashier-item-card .cashier-qty-combo,
+.cashier-item-card .cashier-qty-input-free,
+.cashier-item-card .cic-price-input {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  box-sizing: border-box;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+:root[data-theme='dark'] .cashier-item-card .cashier-unit-btn,
+:root[data-theme='dark'] .cashier-item-card .cashier-unit-input,
+:root[data-theme='dark'] .cashier-item-card .cashier-qty-combo,
+:root[data-theme='dark'] .cashier-item-card .cashier-qty-input-free,
+:root[data-theme='dark'] .cashier-item-card .cic-price-input {
+  background: var(--bg-elevated);
+}
+
+.cashier-item-card .cashier-unit-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 9px;
+}
+
+.cashier-item-card .cashier-qty-combo {
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  padding: 0;
+}
+
+.cashier-item-card .cashier-qty-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  min-height: 42px;
+  text-align: center;
+  padding: 0 4px;
+}
+
+.cashier-item-card .cashier-qty-arrow {
+  width: 30px;
+  min-width: 30px;
+  border: 0;
+  border-inline-start: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+}
+
+.cashier-item-card .cic-price-input,
+.cashier-item-card .cashier-qty-input-free,
+.cashier-item-card .cashier-unit-input {
+  padding: 0 8px;
+  text-align: center;
+}
+
+.cic-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.cic-hint {
+  margin: 0;
+  min-height: 0;
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  flex: 1;
+  min-width: 0;
+}
+
+.cic-total-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  white-space: nowrap;
+}
+
+:root[data-theme='dark'] .cic-total-wrap {
+  color: #dbeafe;
+}
+
+.cic-total-lbl {
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.cic-total-val {
+  font-size: 0.94rem;
+  font-weight: 800;
+}
+
+.inv-search-empty-card {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+}
+
+/* Remove extra horizontal scroll padding inside cashier card container */
+.cashier-table-card {
+  padding: 12px;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: visible;
+}
+
+@media (max-width: 365px) {
+  .cashier-item-card {
+    padding: 8px;
+  }
+  .cic-fields-grid {
+    gap: 6px;
+  }
+  .cashier-item-card .cashier-qty-arrow {
+    width: 26px;
+    min-width: 26px;
+  }
+}
+
+/* Keep sticky cashier checkout bar cleanly above 5-tab bottom nav */
+.cashier-sticky-checkout {
+  bottom: calc(var(--nav-h) + max(12px, env(safe-area-inset-bottom, 0px)) + 2px);
+}
+
+/* Keep inner pages comfortable bottom padding above bottom nav */
+#cashier-new-view {
+  padding-bottom: 92px;
+}
+
+/* Ensure backupSettingsView info card stays clean without duplicate orange emphasis */
+.bks-accent-btn.bks-save-btn {
+  background: #f56407 !important;
+  color: #ffffff !important;
+}
+
+/* Visual QA fixes (v2.11.2): zero clipping & strict semantic colors at 360px */
+.app-header.fc-header .header-bell-badge,
+.header-bell-badge {
+  background: #be123c;
+  color: #ffffff;
+}
+
+:root[data-theme='dark'] .app-header.fc-header .header-bell-badge,
+:root[data-theme='dark'] .header-bell-badge {
+  background: #e11d48;
+  color: #ffffff;
+}
+
+.cashier-kpi.credit strong {
+  color: var(--warn);
+}
+
+.cashier-item-card .cic-name-wrap {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  width: auto;
+}
+
+.cashier-item-card .cic-name-wrap .cashier-name-input {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none;
+}
+
+.cashier-sticky-checkout {
+  gap: 8px;
+  padding-inline: 10px;
+}
+
+.cashier-sticky-checkout .csc-label {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.2;
+  font-size: 0.68rem;
+}
+
+.cashier-sticky-checkout .csc-qty {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.cashier-sticky-checkout .csc-amount {
+  font-size: 0.98rem;
+}
+
+.cashier-sticky-checkout .csc-actions {
+  gap: 5px;
+}
+
+.cashier-sticky-checkout .csc-preview-btn {
+  width: 40px;
+  min-width: 40px;
+  min-height: 44px;
+}
+
+.cashier-sticky-checkout .csc-save-btn {
+  padding: 0 11px;
+  font-size: 0.8rem;
+  gap: 5px;
+}
+
+
+
 
 
 

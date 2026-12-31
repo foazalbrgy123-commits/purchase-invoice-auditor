@@ -426,9 +426,6 @@ export function renderCashierView({
   function renderSubTabsHtml() {
     return `
       <div class="cashier-top-bar">
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-cashier-back" aria-label="رجوع" style="flex-shrink:0;">
-          ${icon('arrowRight')} رجوع
-        </button>
         <div class="cashier-subtabs" role="tablist" aria-label="أقسام الكاشير السريع">
           <button
             type="button"
@@ -452,16 +449,6 @@ export function renderCashierView({
             ${todayCount > 0 ? `<span class="cashier-count-pill num">${todayCount}</span>` : ''}
           </button>
         </div>
-        <button
-          type="button"
-          class="cashier-ai-shortcut"
-          id="btn-cashier-ai-shortcut"
-          title="فتح المساعد الذكي (AI)"
-          aria-label="المساعد الذكي"
-        >
-          ${icon('messageCircle')}
-          <span>AI</span>
-        </button>
       </div>
     `;
   }
@@ -542,9 +529,10 @@ export function renderCashierView({
           </div>`;
 
     return `
-      <tr class="cashier-row" data-row-idx="${idx}">
-        <td class="col-item">
-          <div class="ac-wrap">
+      <article class="cashier-item-card" data-row-idx="${idx}" role="listitem">
+        <div class="cic-head">
+          <span class="cic-idx num">${idx + 1}</span>
+          <div class="ac-wrap cic-name-wrap">
             <input
               type="text"
               dir="rtl"
@@ -554,44 +542,57 @@ export function renderCashierView({
               data-idx="${idx}"
               value="${escapeHtml(it.name || '')}"
               placeholder="اسم الصنف..."
+              aria-label="اسم الصنف ${idx + 1}"
               enterkeyhint="next"
               ${NO_AUTOFILL_ATTRS}
             />
             ${freeMode && !getFreeModeSuggestItems() ? '' : `<div class="ac-slot" data-ac-slot="${idx}"></div>`}
           </div>
-        </td>
-        <td class="col-unit">${unitCellHtml}</td>
-        <td class="col-qty">${qtyCellHtml}</td>
-        <td class="col-price">
-          <input
-            type="text"
-            inputmode="decimal"
-            class="cashier-input num"
-            data-cfield="unitPrice"
-            data-kb-label="السعر"
-            data-idx="${idx}"
-            value="${escapeHtml(it.unitPrice ?? '')}"
-            placeholder="0"
-            aria-label="السعر"
-            enterkeyhint="next"
-            ${NO_AUTOFILL_ATTRS}
-          />
-          <div class="cashier-purchase-hint" data-hint-slot="${idx}">${escapeHtml(hintText)}</div>
-        </td>
-        <td class="col-total">
-          <div class="cashier-total-cell">
-            <span class="num fw-bold" data-total-slot="${idx}">${escapeHtml(numTotal)}</span>
-            <button
-              type="button"
-              class="cashier-del-btn"
-              data-remove-row="${idx}"
-              tabindex="-1"
-              title="حذف الصنف"
-              aria-label="حذف الصنف"
-            >${icon('close')}</button>
+          <button
+            type="button"
+            class="cashier-del-btn cic-del-btn"
+            data-remove-row="${idx}"
+            tabindex="-1"
+            title="حذف الصنف"
+            aria-label="حذف الصنف ${idx + 1}"
+          >${icon('trash')}</button>
+        </div>
+
+        <div class="cic-fields-grid">
+          <div class="cic-field">
+            <span class="cic-field-lbl">الوحدة</span>
+            ${unitCellHtml}
           </div>
-        </td>
-      </tr>
+          <div class="cic-field">
+            <span class="cic-field-lbl">الكمية</span>
+            ${qtyCellHtml}
+          </div>
+          <div class="cic-field">
+            <span class="cic-field-lbl">السعر</span>
+            <input
+              type="text"
+              inputmode="decimal"
+              class="cashier-input cic-price-input num"
+              data-cfield="unitPrice"
+              data-kb-label="السعر"
+              data-idx="${idx}"
+              value="${escapeHtml(it.unitPrice ?? '')}"
+              placeholder="0"
+              aria-label="السعر"
+              enterkeyhint="next"
+              ${NO_AUTOFILL_ATTRS}
+            />
+          </div>
+        </div>
+
+        <div class="cic-foot">
+          <div class="cashier-purchase-hint cic-hint" data-hint-slot="${idx}">${escapeHtml(hintText)}</div>
+          <div class="cic-total-wrap">
+            <span class="cic-total-lbl">الإجمالي:</span>
+            <strong class="cic-total-val num" data-total-slot="${idx}">${escapeHtml(numTotal)}</strong>
+          </div>
+        </div>
+      </article>
     `;
   }
 
@@ -748,28 +749,8 @@ export function renderCashierView({
             open: itemSearchState.open,
             query: itemSearchState.query,
           })}
-          <div class="cashier-table-wrap">
-            <table class="cashier-table" aria-label="أصناف فاتورة المبيعات">
-              <colgroup>
-                <col class="c-col-item" />
-                <col class="c-col-unit" />
-                <col class="c-col-qty" />
-                <col class="c-col-price" />
-                <col class="c-col-total" />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>الصنف</th>
-                  <th>الوحدة</th>
-                  <th>الكمية</th>
-                  <th>السعر</th>
-                  <th>الإجمالي</th>
-                </tr>
-              </thead>
-              <tbody id="cashier-items-body">
-                ${items.map((it, idx) => renderItemRowHtml(it, idx)).join('')}
-              </tbody>
-            </table>
+          <div class="cashier-items-cards" id="cashier-items-body" role="list" aria-label="أصناف فاتورة المبيعات">
+            ${items.map((it, idx) => renderItemRowHtml(it, idx)).join('')}
           </div>
           ${
             freeMode
@@ -2031,7 +2012,7 @@ export function renderCashierView({
       if (!targetInput) return;
       // Scroll smoothly so the row appears clearly above the soft keyboard
       try {
-        targetInput.closest('tr')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetInput.closest('.cashier-item-card, tr')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       } catch {
         targetInput.scrollIntoView();
       }
