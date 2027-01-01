@@ -84,6 +84,72 @@ export function snapshotSale(draft) {
 }
 
 /**
+ * تحويل فاتورة مبيعات محفوظة (نقدي/آجل) إلى مسودة تعديل كاملة للكاشير
+ * مع الحفاظ على المعرّف الأصلي ورقم الفاتورة وكل البنود وخط الأساس.
+ */
+export function buildEditableSaleDraft(sale, { fallbackCurrency = 'YER', fallbackDate = '' } = {}) {
+  if (!sale || typeof sale !== 'object') {
+    throw new Error('بيانات الفاتورة غير صالحة أو مفقودة');
+  }
+  const saleId = String(sale.id || '').trim();
+  if (!saleId) {
+    throw new Error('معرّف الفاتورة مفقود ولا يمكن فتحها للتعديل');
+  }
+  const cloned = JSON.parse(JSON.stringify(sale));
+  const rawPay = String(cloned.paymentType || '').trim();
+  const isCredit = rawPay === 'credit' || rawPay === 'آجل';
+  const rawCustomer = String(cloned.customerName || '').trim();
+  const rawPrevBal = num(cloned.previousBalance);
+  const rawDiscount = num(cloned.discount);
+  const rawDate = String(cloned.date || '').trim();
+  const dateStr = rawDate || fallbackDate || new Date().toISOString().slice(0, 10);
+  const currency = String(cloned.currency || fallbackCurrency || 'YER').trim() || 'YER';
+
+  const rawItems = Array.isArray(cloned.items) ? cloned.items : [];
+  const items = rawItems.length
+    ? rawItems.map((it) => {
+        const safeIt = it && typeof it === 'object' ? { ...it } : {};
+        const name = String(safeIt.name ?? safeIt.itemName ?? '').trim();
+        const unit = String(safeIt.unit || 'حبة').trim() || 'حبة';
+        const hasQty = safeIt.qty !== undefined && safeIt.qty !== null && String(safeIt.qty).trim() !== '';
+        const qty = hasQty ? num(safeIt.qty) : 1;
+        const rawPrice =
+          safeIt.unitPrice !== undefined && safeIt.unitPrice !== null && String(safeIt.unitPrice).trim() !== ''
+            ? safeIt.unitPrice
+            : safeIt.price !== undefined && safeIt.price !== null && String(safeIt.price).trim() !== ''
+              ? safeIt.price
+              : '';
+        const unitPrice = rawPrice === '' ? '' : num(rawPrice);
+        return {
+          ...safeIt,
+          name,
+          unit,
+          qty,
+          unitPrice,
+        };
+      })
+    : [{ name: '', unit: 'حبة', qty: 1, unitPrice: '' }];
+
+  const nextDraft = {
+    ...cloned,
+    id: saleId,
+    seq: cloned.seq ?? null,
+    invoiceNumber: String(cloned.invoiceNumber || '').trim(),
+    date: dateStr,
+    currency,
+    paymentType: isCredit ? 'credit' : 'cash',
+    customerName: rawCustomer && rawCustomer !== 'عميل نقدي' ? rawCustomer : '',
+    previousBalance: rawPrevBal > 0 ? rawPrevBal : '',
+    discount: rawDiscount > 0 ? rawDiscount : 0,
+    items,
+    isEditing: true,
+    createdAt: cloned.createdAt ?? null,
+  };
+  nextDraft._baseline = snapshotSale(nextDraft);
+  return nextDraft;
+}
+
+/**
  * هل مسودة الفاتورة فيها محتوى ذو معنى يستحق الحماية؟
  * إذا وُجد خط أساس (وضع تعديل) فالمقارنة به هي الحاسمة.
  */

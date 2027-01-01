@@ -13,6 +13,7 @@ import {
   getInvoiceSync,
   getInvoicesSync,
   getSalesByDateSync,
+  getSaleSync,
   getSalesSync,
   getSettings,
   getStorageStats,
@@ -42,6 +43,7 @@ import { Capacitor } from '@capacitor/core';
 import {
   INVOICE_DRAFT_KEY,
   SALE_DRAFT_KEY,
+  buildEditableSaleDraft,
   clearDraftFromStorage,
   confirmLeaveIfDirty,
   isCashierDirty,
@@ -53,6 +55,7 @@ import {
   serializeInvoiceDraft,
   serializeSaleDraft,
   snapshotInvoice,
+  snapshotSale,
 } from './core/leaveGuard.js';
 import { getPrintQueueState } from './core/printQueue.js';
 import { createEmptySaleDraft, renderCashierView } from './ui/cashier.js';
@@ -831,10 +834,15 @@ function triggerAddSupplierModal() {
 }
 
 function openSaleDetailModal(saleId) {
-  const sale = (getSalesSync() || []).find((s) => s.id === saleId);
+  const cleanId = String(saleId || '').trim();
+  if (!cleanId) {
+    showToast('تعذر فتح الفاتورة: معرّف الفاتورة مفقود', 'warn');
+    return false;
+  }
+  const sale = getSaleSync(cleanId) || (getSalesSync() || []).find((s) => s.id === cleanId);
   if (!sale) {
-    showToast('لم يتم العثور على الفاتورة في السجل المحلي', 'warn');
-    return;
+    showToast('لم يتم العثور على فاتورة المبيعات في السجل المحلي', 'warn');
+    return false;
   }
   const cur = sale.currency || getSettings().defaultCurrency || 'YER';
   const isCredit = sale.paymentType === 'credit' || sale.paymentType === 'آجل';
@@ -862,7 +870,7 @@ function openSaleDetailModal(saleId) {
                     ${items
                       .map((it) => {
                         const qty = roundMoney(toNumber(it.qty, 0), 3);
-                        const price = roundMoney(toNumber(it.unitPrice, 0), 2);
+                        const price = roundMoney(toNumber(it.unitPrice ?? it.price, 0), 2);
                         const lt = roundMoney(toNumber(it.lineTotal, qty * price), 2);
                         return `<tr>
                           <td class="pia-td-name">${escapeHtml(it.name || '—')}</td>
@@ -890,30 +898,43 @@ function openSaleDetailModal(saleId) {
         <button type="button" class="btn btn-secondary" id="btn-sale-modal-close">إغلاق</button>
       </div>
     `,
-    onBind(wrap) {
+    onMount(wrap) {
       wrap.querySelector('#btn-sale-modal-close')?.addEventListener('click', () => closeModal());
       wrap.querySelector('#btn-sale-modal-edit')?.addEventListener('click', async () => {
-        if (!(await confirmReplaceSaleDraft('فتح هذه الفاتورة للتعديل'))) return;
-        const cloned = JSON.parse(JSON.stringify(sale));
-        saleDraft = {
-          ...cloned,
-          customerName: cloned.customerName && cloned.customerName !== 'عميل نقدي' ? cloned.customerName : '',
-          previousBalance: Number(cloned.previousBalance) > 0 ? cloned.previousBalance : '',
-          isEditing: true,
-        };
-        saleDraft._baseline = snapshotSale(saleDraft);
-        cashierSubTab = 'new';
-        flushAutosave();
-        closeModal();
-        await navigate('cashier', { skipGuard: true });
+        try {
+          if (!(await confirmReplaceSaleDraft('فتح هذه الفاتورة للتعديل'))) return;
+          const nextDraft = buildEditableSaleDraft(sale, {
+            fallbackCurrency: cur,
+            fallbackDate: todayISO(),
+          });
+          saleDraft = nextDraft;
+          saleDraft._baseline = snapshotSale(saleDraft);
+          cashierSubTab = 'new';
+          flushAutosave();
+          closeModal();
+          closeAssistantSheet();
+          await navigate('cashier', { skipGuard: true });
+          showToast(`تم فتح الفاتورة #${sale.invoiceNumber || '—'} للتعديل`, 'default');
+        } catch (err) {
+          showToast(`تعذر فتح الفاتورة للتعديل: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
+        }
       });
     },
   });
+  return true;
 }
 
 function openInvoiceById(id) {
-  const inv = getInvoiceSync(id);
-  if (!inv) return;
+  const cleanId = String(id || '').trim();
+  if (!cleanId) {
+    showToast('تعذر فتح الفاتورة: معرّف الفاتورة مفقود', 'warn');
+    return false;
+  }
+  const inv = getInvoiceSync(cleanId);
+  if (!inv) {
+    showToast('لم يتم العثور على فاتورة المشتريات في السجل المحلي', 'warn');
+    return false;
+  }
   const settings = getSettings();
   openInvoiceDetailModal(inv, settings, {
     async onEdit(target) {
@@ -982,6 +1003,7 @@ function openInvoiceById(id) {
       render();
     },
   });
+  return true;
 }
 
 async function navigate(tab, opts = {}) {
@@ -1813,12 +1835,23 @@ async function bootstrap() {
   initAssistantOverlay({
     getSettings: () => settings,
     onOpenInvoice(card) {
-      closeAssistantSheet();
-      if (!card?.id) return;
-      if (card.kind === 'purchase') {
-        openInvoiceById(card.id);
-      } else if (card.kind === 'sale') {
-        openSaleDetailModal(card.id);
+      try {
+        if (!card?.id) {
+          showToast('تعذر فتح الفاتورة: معرّف الفاتورة مفقود', 'warn');
+          return;
+        }
+        let opened = false;
+        if (card.kind === 'purchase') {
+          opened = openInvoiceById(card.id);
+        } else if (card.kind === 'sale') {
+          opened = openSaleDetailModal(card.id);
+        } else {
+          showToast('تعذر فتح الفاتورة: نوع الفاتورة غير معروف', 'warn');
+          return;
+        }
+        if (opened) closeAssistantSheet();
+      } catch (err) {
+        showToast(`تعذر فتح الفاتورة: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
       }
     },
     async onOpenCashierDraft(draftPatch) {

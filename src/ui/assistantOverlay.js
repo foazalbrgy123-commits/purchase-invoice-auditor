@@ -389,9 +389,18 @@ function fallbackCopy(text) {
 }
 
 function shareOnWhatsApp(text) {
-  const encoded = encodeURIComponent(String(text || '').trim());
+  const clean = String(text || '').trim();
+  if (!clean) {
+    showToast('لا يوجد نص للمشاركة عبر واتساب', 'warn', 2200);
+    return;
+  }
+  const encoded = encodeURIComponent(clean);
   const url = `https://wa.me/?text=${encoded}`;
-  window.open(url, '_blank', 'noopener,noreferrer');
+  const win = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!win) {
+    copyText(clean);
+    showToast('تم نسخ النص — افتح واتساب والصقه يدوياً', 'warn', 3200);
+  }
 }
 
 function scrollMessagesToBottom({ delayedMs = 0 } = {}) {
@@ -795,10 +804,20 @@ function appendMessage({
 
     card.querySelectorAll('[data-open-inv-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.openInvIdx);
-        const target = cleanCards[idx];
-        if (target && typeof onOpenInvoiceFn === 'function') {
+        try {
+          const idx = Number(btn.dataset.openInvIdx);
+          const target = cleanCards[idx];
+          if (!target) {
+            showToast('تعذر فتح الفاتورة: بيانات البطاقة غير متوفرة', 'warn');
+            return;
+          }
+          if (typeof onOpenInvoiceFn !== 'function') {
+            showToast('تعذر فتح الفاتورة: إجراء الفتح غير مهيأ', 'warn');
+            return;
+          }
           onOpenInvoiceFn(target);
+        } catch (err) {
+          showToast(`تعذر فتح الفاتورة: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
         }
       });
     });
@@ -1751,6 +1770,11 @@ function openSheet() {
 }
 
 export function openAssistantSheet({ startVoice = false } = {}) {
+  ['cashier-floating-ac', 'cashier-ac-backdrop', 'cashier-floating-popover', 'scan-floating-ac', 'scan-ac-backdrop', 'scan-floating-popover'].forEach((id) => {
+    document.getElementById(id)?.remove();
+  });
+  document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
+  document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
   openSheet();
   if (startVoice && !isContinuousDictating && !isListening) {
     setTimeout(() => {

@@ -21,7 +21,7 @@ import {
   resolveItemPackInfo,
 } from '../core/packUtils.js';
 import { icon } from '../core/icons.js';
-import { confirmLeaveIfDirty, isCashierDirty, snapshotSale } from '../core/leaveGuard.js';
+import { buildEditableSaleDraft, confirmLeaveIfDirty, isCashierDirty } from '../core/leaveGuard.js';
 import {
   bindInvoiceSearch,
   renderInvoiceSearchBarHtml,
@@ -1710,28 +1710,29 @@ export function renderCashierView({
 
       root.querySelectorAll('[data-edit-sale]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === btn.dataset.editSale);
-          if (!sale) return;
-          // فتح بيع للتعديل يستبدل مسودة الكاشير الحالية؛ أكّد إن كانت غير محفوظة.
-          const proceed = await confirmLeaveIfDirty(
-            () => isCashierDirty(saleDraft),
-            'لديك مسودة بيع غير محفوظة في الكاشير. فتح هذه الفاتورة للتعديل سيمسح المسودة الحالية. متابعة؟'
-          );
-          if (!proceed) return;
-          const cloned = JSON.parse(JSON.stringify(sale));
-          const nextDraft = {
-            ...cloned,
-            customerName:
-              cloned.customerName && cloned.customerName !== 'عميل نقدي'
-                ? cloned.customerName
-                : '',
-            previousBalance: Number(cloned.previousBalance) > 0 ? cloned.previousBalance : '',
-            isEditing: true,
-          };
-          nextDraft._baseline = snapshotSale(nextDraft);
-          onReplaceDraft?.(nextDraft);
-          onChangeSubTab?.('new');
-          showToast(`تم فتح الفاتورة #${sale.invoiceNumber} للتعديل`, 'default');
+          try {
+            const saleId = btn.dataset.editSale;
+            const sale = getSalesByDateSync(activeLogDate).find((s) => s.id === saleId);
+            if (!sale) {
+              showToast('لم يتم العثور على الفاتورة في سجل هذا اليوم', 'warn');
+              return;
+            }
+            // فتح بيع للتعديل يستبدل مسودة الكاشير الحالية؛ أكّد إن كانت غير محفوظة.
+            const proceed = await confirmLeaveIfDirty(
+              () => isCashierDirty(saleDraft),
+              'لديك مسودة بيع غير محفوظة في الكاشير. فتح هذه الفاتورة للتعديل سيمسح المسودة الحالية. متابعة؟'
+            );
+            if (!proceed) return;
+            const nextDraft = buildEditableSaleDraft(sale, {
+              fallbackCurrency: cur,
+              fallbackDate: todayISO(),
+            });
+            onReplaceDraft?.(nextDraft);
+            onChangeSubTab?.('new');
+            showToast(`تم فتح الفاتورة #${sale.invoiceNumber || '—'} للتعديل`, 'default');
+          } catch (err) {
+            showToast(`تعذر فتح الفاتورة للتعديل: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
+          }
         });
       });
 
@@ -2274,76 +2275,80 @@ export function renderCashierView({
 
     // Save & Thermal Print button
     root.querySelector('#btn-cashier-save-print')?.addEventListener('click', async () => {
-      const candidate = buildValidatedSaleObject();
-      if (!candidate) {
-        showToast('يرجى إدخال اسم صنف وكمية أكبر من صفر', 'warn');
-        return;
-      }
+      try {
+        const candidate = buildValidatedSaleObject();
+        if (!candidate) {
+          showToast('يرجى إدخال اسم صنف وكمية أكبر من صفر', 'warn');
+          return;
+        }
 
-      // Collect non-free-entry items for permanent customItems catalog storage
-      const persistableCustomItems = (saleDraft.items || [])
-        .filter((raw) => !raw.freeEntry)
-        .map((raw) => ({
-          name: String(raw.name || '').trim(),
-          unit: String(raw.unit || 'حبة').trim() || 'حبة',
-          qty: Math.max(0, toNumber(raw.qty, 0)),
-        }))
-        .filter((it) => it.name && it.qty > 0);
+        // Collect non-free-entry items for permanent customItems catalog storage
+        const persistableCustomItems = (saleDraft.items || [])
+          .filter((raw) => !raw.freeEntry)
+          .map((raw) => ({
+            name: String(raw.name || '').trim(),
+            unit: String(raw.unit || 'حبة').trim() || 'حبة',
+            qty: Math.max(0, toNumber(raw.qty, 0)),
+          }))
+          .filter((it) => it.name && it.qty > 0);
 
-      // Collect all items with a valid price for smart non-duplicate pricing storage
-      // (saveSalePricesBulk skips saving when the latest price for (name + unit) is identical)
-      const priceEntriesToCheck = (candidate.items || [])
-        .filter((it) => it.name && it.qty > 0 && it.unitPrice > 0)
-        .map((it) => ({
-          name: it.name,
-          unit: it.unit,
-          price: it.unitPrice,
-        }));
+        // Collect all items with a valid price for smart non-duplicate pricing storage
+        // (saveSalePricesBulk skips saving when the latest price for (name + unit) is identical)
+        const priceEntriesToCheck = (candidate.items || [])
+          .filter((it) => it.name && it.qty > 0 && it.unitPrice > 0)
+          .map((it) => ({
+            name: it.name,
+            unit: it.unit,
+            price: it.unitPrice,
+          }));
 
-      const wasEditing = Boolean(saleDraft.isEditing && saleDraft.invoiceNumber);
-      let seq = candidate.seq;
-      let invoiceNumber = candidate.invoiceNumber;
-      if (!wasEditing) {
-        const next = await getNextSaleNumber();
-        seq = next.seq;
-        invoiceNumber = next.invoiceNumber;
-      }
+        const wasEditing = Boolean(saleDraft.isEditing && saleDraft.invoiceNumber);
+        let seq = candidate.seq;
+        let invoiceNumber = candidate.invoiceNumber;
+        if (!wasEditing) {
+          const next = await getNextSaleNumber();
+          seq = next.seq;
+          invoiceNumber = next.invoiceNumber;
+        }
 
-      const savedSale = await saveSale({
-        ...candidate,
-        seq,
-        invoiceNumber,
-      });
+        const savedSale = await saveSale({
+          ...candidate,
+          seq,
+          invoiceNumber,
+        });
 
-      const persistTasks = [];
-      if (priceEntriesToCheck.length > 0) {
-        persistTasks.push(saveSalePricesBulk(priceEntriesToCheck));
-      }
-      if (persistableCustomItems.length > 0) {
-        persistTasks.push(
-          addCustomItemsBulk(
-            persistableCustomItems.map((it) => ({
-              name: it.name,
-              unit: it.unit,
-            }))
-          )
+        const persistTasks = [];
+        if (priceEntriesToCheck.length > 0) {
+          persistTasks.push(saveSalePricesBulk(priceEntriesToCheck));
+        }
+        if (persistableCustomItems.length > 0) {
+          persistTasks.push(
+            addCustomItemsBulk(
+              persistableCustomItems.map((it) => ({
+                name: it.name,
+                unit: it.unit,
+              }))
+            )
+          );
+        }
+        if (persistTasks.length > 0) {
+          await Promise.all(persistTasks);
+        }
+
+        showToast(
+          wasEditing
+            ? `تم تحديث فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`
+            : `تم حفظ فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`,
+          'ok',
+          3200
         );
-      }
-      if (persistTasks.length > 0) {
-        await Promise.all(persistTasks);
-      }
 
-      showToast(
-        wasEditing
-          ? `تم تحديث فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`
-          : `تم حفظ فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`,
-        'ok',
-        3200
-      );
-
-      // Update app state & reset draft immediately, then trigger thermal print
-      onSaleSaved?.(savedSale);
-      handleThermalBluetoothPrint(savedSale, settings, getSalesPrintOptions(savedSale));
+        // Update app state & reset draft immediately, then trigger thermal print
+        onSaleSaved?.(savedSale);
+        handleThermalBluetoothPrint(savedSale, settings, getSalesPrintOptions(savedSale));
+      } catch (err) {
+        showToast(`تعذر حفظ الفاتورة: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
+      }
     });
   }
 

@@ -160,6 +160,11 @@ export function openModal({
   confirmClose = null,
 }) {
   if (!stack) closeAllModals();
+  ['cashier-floating-ac', 'cashier-ac-backdrop', 'cashier-floating-popover', 'scan-floating-ac', 'scan-ac-backdrop', 'scan-floating-popover'].forEach((id) => {
+    document.getElementById(id)?.remove();
+  });
+  document.querySelectorAll('.ac-active-input').forEach((el) => el.classList.remove('ac-active-input'));
+  document.querySelectorAll('.ac-active-wrap').forEach((el) => el.classList.remove('ac-active-wrap'));
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `
@@ -529,11 +534,19 @@ export function openInvoiceDetailModal(invoice, settings, { onEdit, onDelete, on
         openDisputeModal(invoice, settings);
       });
       root.querySelector('#btn-detail-edit')?.addEventListener('click', async () => {
-        // onEdit قد يرفض بسبب مسودة غير محفوظة؛ عندها تبقى التفاصيل مفتوحة.
-        if ((await onEdit?.(invoice)) !== false) closeAllModals();
+        try {
+          // onEdit قد يرفض بسبب مسودة غير محفوظة؛ عندها تبقى التفاصيل مفتوحة.
+          if ((await onEdit?.(invoice)) !== false) closeAllModals();
+        } catch (err) {
+          showToast(`تعذر فتح الفاتورة للتعديل: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
+        }
       });
       root.querySelector('#btn-detail-dup')?.addEventListener('click', async () => {
-        if ((await onDuplicate?.(invoice)) !== false) closeAllModals();
+        try {
+          if ((await onDuplicate?.(invoice)) !== false) closeAllModals();
+        } catch (err) {
+          showToast(`تعذر نسخ الفاتورة: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
+        }
       });
       root.querySelector('#btn-detail-delete')?.addEventListener('click', () => {
         if (confirm('هل أنت متأكد من حذف هذه الفاتورة نهائياً من السجل المحلي؟')) {
