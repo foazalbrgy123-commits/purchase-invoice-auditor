@@ -190,6 +190,21 @@ export function isCashierDirty(draft, { baseline = null } = {}) {
 }
 
 /**
+ * هل هذه الفاتورة محفوظة مسبقاً برقمها ومعرّفها ولا تحتوي على أي تعديلات غير محفوظة؟
+ * يُستخدم لمنع الحفظ المكرر ولتحديد ما إذا كان زر «طباعة» يطبع مباشرة دون تنبيه.
+ */
+export function isSaleSavedAndClean(draft) {
+  if (!draft || typeof draft !== 'object') return false;
+  const hasSavedIdentity = Boolean(
+    draft.isEditing &&
+      String(draft.id || '').trim() &&
+      String(draft.invoiceNumber || '').trim()
+  );
+  if (!hasSavedIdentity) return false;
+  return !isCashierDirty(draft);
+}
+
+/**
  * تأكيد موحد قبل إجراء مدمّر/مغادرة تعديل.
  * dirty: boolean أو دالة تُقيَّم الآن. يعيد true إذا يجوز المتابعة.
  */

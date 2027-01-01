@@ -21,7 +21,12 @@ import {
   resolveItemPackInfo,
 } from '../core/packUtils.js';
 import { icon } from '../core/icons.js';
-import { buildEditableSaleDraft, confirmLeaveIfDirty, isCashierDirty } from '../core/leaveGuard.js';
+import {
+  buildEditableSaleDraft,
+  confirmLeaveIfDirty,
+  isCashierDirty,
+  isSaleSavedAndClean,
+} from '../core/leaveGuard.js';
 import {
   bindInvoiceSearch,
   renderInvoiceSearchBarHtml,
@@ -605,14 +610,17 @@ export function renderCashierView({
       <div class="stack" id="cashier-new-view">
         ${
           saleDraft.isEditing
-            ? `
-          <div class="cashier-edit-banner">
-            <div class="row" style="gap:8px;min-width:0;flex-wrap:wrap;">
-              ${icon('edit')}
-              <span>تعديل فاتورة <strong class="num">#${escapeHtml(saleDraft.invoiceNumber)}</strong> <span class="num" style="white-space:nowrap;">(${escapeHtml(saleDraft.date)})</span></span>
+            ? (() => {
+                const isCleanSaved = Boolean(saleDraft._justSaved) && isSaleSavedAndClean(saleDraft);
+                return `
+          <div class="cashier-edit-banner${isCleanSaved ? ' saved' : ''}">
+            <div class="row" style="gap:8px;min-width:0;flex:1;align-items:center;flex-wrap:nowrap;">
+              <span style="display:inline-flex;flex-shrink:0;">${icon(isCleanSaved ? 'checkCircle' : 'edit')}</span>
+              <span style="min-width:0;line-height:1.35;">${isCleanSaved ? 'محفوظة — فاتورة' : 'تعديل فاتورة'} <strong class="num">#${escapeHtml(saleDraft.invoiceNumber)}</strong> <span class="num" style="white-space:nowrap;">(${escapeHtml(saleDraft.date)})</span></span>
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-sale-edit" style="flex-shrink:0;">إلغاء</button>
-          </div>`
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-sale-edit" style="flex-shrink:0;">${isCleanSaved ? 'فاتورة جديدة' : 'إلغاء'}</button>
+          </div>`;
+              })()
             : ''
         }
 
@@ -807,22 +815,34 @@ export function renderCashierView({
           </div>
         </div>
 
-        <!-- Sticky Bottom Checkout Bar (always within thumb reach; auto-hides when keyboard opens) -->
-        <div class="cashier-sticky-checkout" id="cashier-sticky-checkout" role="region" aria-label="ملخص الفاتورة وحفظها">
-          <div class="csc-total-col">
-            <span class="csc-label">الإجمالي النهائي <span id="c-total-qty-badge" class="csc-qty">(الكمية: <span class="num">${totals.totalQty}</span>)</span></span>
-            <strong id="c-grand-total" class="csc-amount num">${formatMoney(totals.total, cur)}</strong>
+        <!-- Sticky Bottom Checkout Bar (two rows: summary + icons, and 3 separate 44px+ actions) -->
+        <div class="cashier-sticky-checkout" id="cashier-sticky-checkout" role="region" aria-label="ملخص الفاتورة وحفظها وطباعتها">
+          <div class="csc-top-row">
+            <div class="csc-total-col">
+              <span class="csc-label">الإجمالي النهائي <span id="c-total-qty-badge" class="csc-qty">(الكمية: <span class="num">${totals.totalQty}</span>)</span></span>
+              <strong id="c-grand-total" class="csc-amount num">${formatMoney(totals.total, cur)}</strong>
+            </div>
+            <div class="csc-util-actions">
+              <button type="button" class="btn btn-outlined csc-preview-btn" id="btn-cashier-preview" title="معاينة حرارية / PDF" aria-label="معاينة الفاتورة">
+                ${icon('eye')}
+              </button>
+              <button type="button" class="btn btn-whatsapp csc-preview-btn" id="btn-cashier-share-wa" title="مشاركة واتساب (PDF / صورة)" aria-label="مشاركة الفاتورة عبر واتساب">
+                ${icon('whatsapp')}
+              </button>
+            </div>
           </div>
-          <div class="csc-actions">
-            <button type="button" class="btn btn-outlined csc-preview-btn" id="btn-cashier-preview" title="معاينة حرارية / PDF" aria-label="معاينة الفاتورة">
-              ${icon('eye')}
+          <div class="csc-actions csc-main-actions">
+            <button type="button" class="btn btn-primary csc-action-btn csc-save-only-btn" id="btn-cashier-save" aria-label="حفظ الفاتورة فقط دون طباعة">
+              ${icon('save')}
+              <span>حفظ</span>
             </button>
-            <button type="button" class="btn btn-whatsapp csc-preview-btn" id="btn-cashier-share-wa" title="مشاركة واتساب (PDF / صورة)" aria-label="مشاركة الفاتورة عبر واتساب">
-              ${icon('whatsapp')}
-            </button>
-            <button type="button" class="btn btn-cta csc-save-btn cashier-save-print-btn" id="btn-cashier-save-print">
+            <button type="button" class="btn btn-outlined csc-action-btn csc-print-only-btn" id="btn-cashier-print" aria-label="طباعة الفاتورة فقط دون إعادة حفظ">
               ${icon('printer')}
-              <span>${saleDraft.isEditing ? 'حفظ وطباعة' : 'حفظ وطباعة'}</span>
+              <span>طباعة</span>
+            </button>
+            <button type="button" class="btn btn-cta csc-action-btn csc-save-btn cashier-save-print-btn" id="btn-cashier-save-print" aria-label="حفظ الفاتورة ثم طباعتها">
+              ${icon('printer')}
+              <span>حفظ وطباعة</span>
             </button>
           </div>
         </div>
@@ -1775,6 +1795,7 @@ export function renderCashierView({
 
     // ----- New Sale View bindings -----
     root.querySelector('#btn-cancel-sale-edit')?.addEventListener('click', async () => {
+      const wasCleanSaved = Boolean(saleDraft._justSaved) && isSaleSavedAndClean(saleDraft);
       const proceed = await confirmLeaveIfDirty(
         () => isCashierDirty(saleDraft),
         'لديك تعديلات غير محفوظة على هذه الفاتورة. إلغاء التعديل وفقدانها؟'
@@ -1782,7 +1803,7 @@ export function renderCashierView({
       if (!proceed) return;
       onReplaceDraft?.(createEmptySaleDraft(settings));
       onChangeSubTab?.('new');
-      showToast('تم إلغاء التعديل وبدء فاتورة جديدة', 'default');
+      showToast(wasCleanSaved ? 'بدأت فاتورة مبيعات جديدة' : 'تم إلغاء التعديل وبدء فاتورة جديدة', 'default');
     });
 
     // Cleanly dismiss open autocomplete/popovers when floating keyboard toolbar buttons are tapped
@@ -2273,15 +2294,41 @@ export function renderCashierView({
       openShareInvoiceWhatsAppModal(shareSale, settings, getSalesPrintOptions(shareSale));
     });
 
-    // Save & Thermal Print button
-    root.querySelector('#btn-cashier-save-print')?.addEventListener('click', async () => {
-      try {
-        const candidate = buildValidatedSaleObject();
-        if (!candidate) {
-          showToast('يرجى إدخال اسم صنف وكمية أكبر من صفر', 'warn');
-          return;
-        }
+    let isSavingSale = false;
+    const setCheckoutButtonsDisabled = (disabled) => {
+      ['#btn-cashier-save', '#btn-cashier-print', '#btn-cashier-save-print'].forEach((sel) => {
+        const el = root.querySelector(sel);
+        if (el) el.disabled = Boolean(disabled);
+      });
+    };
 
+    async function persistCurrentSale({ keepDraft = true } = {}) {
+      if (isSavingSale) return { ok: false, skipped: true };
+      const candidate = buildValidatedSaleObject({
+        invoiceNumber: saleDraft.invoiceNumber || '',
+      });
+      if (!candidate) {
+        showToast('يرجى إدخال اسم صنف وكمية أكبر من صفر', 'warn');
+        return { ok: false, invalid: true };
+      }
+
+      // If this invoice is already saved with the exact same content, reuse it without duplicating or rewriting.
+      if (isSaleSavedAndClean(saleDraft)) {
+        return {
+          ok: true,
+          sale: {
+            ...candidate,
+            seq: saleDraft.seq,
+            invoiceNumber: saleDraft.invoiceNumber,
+          },
+          alreadySaved: true,
+          wasEditing: true,
+        };
+      }
+
+      isSavingSale = true;
+      setCheckoutButtonsDisabled(true);
+      try {
         // Collect non-free-entry items for permanent customItems catalog storage
         const persistableCustomItems = (saleDraft.items || [])
           .filter((raw) => !raw.freeEntry)
@@ -2293,7 +2340,6 @@ export function renderCashierView({
           .filter((it) => it.name && it.qty > 0);
 
         // Collect all items with a valid price for smart non-duplicate pricing storage
-        // (saveSalePricesBulk skips saving when the latest price for (name + unit) is identical)
         const priceEntriesToCheck = (candidate.items || [])
           .filter((it) => it.name && it.qty > 0 && it.unitPrice > 0)
           .map((it) => ({
@@ -2335,19 +2381,146 @@ export function renderCashierView({
           await Promise.all(persistTasks);
         }
 
-        showToast(
-          wasEditing
-            ? `تم تحديث فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`
-            : `تم حفظ فاتورة المبيعات #${savedSale.invoiceNumber} بنجاح`,
-          'ok',
-          3200
-        );
+        const nextDraft = keepDraft
+          ? {
+              ...buildEditableSaleDraft(savedSale, {
+                fallbackCurrency: cur,
+                fallbackDate: todayISO(),
+              }),
+              _justSaved: true,
+            }
+          : null;
 
-        // Update app state & reset draft immediately, then trigger thermal print
-        onSaleSaved?.(savedSale);
-        handleThermalBluetoothPrint(savedSale, settings, getSalesPrintOptions(savedSale));
+        onSaleSaved?.(savedSale, { keepDraft, nextDraft });
+        return { ok: true, sale: savedSale, alreadySaved: false, wasEditing };
       } catch (err) {
         showToast(`تعذر حفظ الفاتورة: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
+        return { ok: false, error: err };
+      } finally {
+        isSavingSale = false;
+        setCheckoutButtonsDisabled(false);
+      }
+    }
+
+    async function printSaleWithFeedback(saleObj, { label = '', isDraft = false, afterSave = false } = {}) {
+      const printRes = await handleThermalBluetoothPrint(saleObj, settings, {
+        ...getSalesPrintOptions(saleObj),
+        silentSuccessToast: true,
+      });
+      const numTag = saleObj?.invoiceNumber && saleObj.invoiceNumber !== 'مسودة' ? ` #${saleObj.invoiceNumber}` : '';
+
+      if (afterSave) {
+        if (printRes?.ok && printRes.mode !== 'a4') {
+          showToast(`تم الحفظ والطباعة${numTag}`, 'ok', 3200);
+        } else if (printRes?.ok && printRes.mode === 'a4') {
+          showToast(`تم الحفظ${numTag} — جاري تجهيز PDF للطباعة`, 'ok', 3200);
+        } else if (printRes?.pendingPicker) {
+          showToast(`تم الحفظ${numTag} — اختر الطابعة لإكمال الطباعة`, 'default', 3400);
+        } else if (printRes?.cancelled) {
+          showToast(`تم الحفظ${numTag}، وأُلغيت الطباعة`, 'warn', 3600);
+        } else {
+          showToast(
+            `تم الحفظ${numTag}، لكن تعذرت الطباعة: ${printRes?.error || 'تحقق من اتصال الطابعة'}`,
+            'danger',
+            4600
+          );
+        }
+        return printRes;
+      }
+
+      if (printRes?.ok && printRes.mode !== 'a4') {
+        showToast(isDraft ? 'تمت الطباعة (مسودة غير محفوظة)' : `تمت الطباعة${label || numTag}`, 'ok', 3000);
+      } else if (printRes?.ok && printRes.mode === 'a4') {
+        showToast(isDraft ? 'تجهيز PDF للمسودة غير المحفوظة' : `تجهيز PDF للفاتورة${label || numTag}`, 'default', 2600);
+      } else if (printRes?.cancelled) {
+        showToast('أُلغيت الطباعة', 'warn', 2600);
+      } else if (!printRes?.pendingPicker) {
+        showToast(`تعذرت الطباعة: ${printRes?.error || 'تحقق من اتصال الطابعة'}`, 'danger', 4200);
+      }
+      return printRes;
+    }
+
+    async function runSaveAndPrintFlow() {
+      const saveRes = await persistCurrentSale({ keepDraft: true });
+      if (!saveRes?.ok) return;
+      await printSaleWithFeedback(saveRes.sale, { afterSave: true });
+    }
+
+    // 1) Save ONLY (no printing)
+    root.querySelector('#btn-cashier-save')?.addEventListener('click', async () => {
+      const res = await persistCurrentSale({ keepDraft: true });
+      if (!res?.ok) return;
+      if (res.alreadySaved) {
+        showToast(`الفاتورة #${res.sale.invoiceNumber} محفوظة بالفعل دون تعديلات`, 'default', 2600);
+      } else if (res.wasEditing) {
+        showToast(`تم الحفظ — تحديث الفاتورة #${res.sale.invoiceNumber}`, 'ok', 3000);
+      } else {
+        showToast(`تم الحفظ — فاتورة #${res.sale.invoiceNumber}`, 'ok', 3000);
+      }
+    });
+
+    // 2) Print ONLY (never silently saves or duplicates)
+    root.querySelector('#btn-cashier-print')?.addEventListener('click', async () => {
+      try {
+        const isCleanSaved = isSaleSavedAndClean(saleDraft);
+        const candidate = buildValidatedSaleObject({
+          invoiceNumber: isCleanSaved ? saleDraft.invoiceNumber : saleDraft.invoiceNumber || 'مسودة',
+        });
+        if (!candidate) {
+          showToast('أضف صنفاً واحداً على الأقل للطباعة', 'warn');
+          return;
+        }
+
+        if (isCleanSaved) {
+          await printSaleWithFeedback(candidate, { isDraft: false });
+          return;
+        }
+
+        const isEditedExisting = Boolean(saleDraft.isEditing && saleDraft.invoiceNumber);
+        openModal({
+          title: isEditedExisting ? 'توجد تعديلات غير محفوظة' : 'الفاتورة غير محفوظة بعد',
+          bodyHtml: `
+            <div class="stack-sm text-sm" style="line-height:1.6;">
+              <p style="margin:0;">
+                ${
+                  isEditedExisting
+                    ? `أجريت تعديلات على الفاتورة <strong>#${escapeHtml(saleDraft.invoiceNumber)}</strong> ولم تُحفظ بعد. الطباعة بدون حفظ ستطبع النسخة الحالية كمسودة دون تحديث السجل.`
+                    : 'هذه الفاتورة مسودة غير محفوظة في سجل المبيعات. هل تريد حفظها أولاً قبل الطباعة، أم طباعة المسودة الحالية فقط؟'
+                }
+              </p>
+            </div>
+          `,
+          footerHtml: `
+            <div class="stack-sm" style="width:100%;gap:8px;">
+              <button type="button" class="btn btn-cta btn-block" id="btn-print-modal-save-print">${icon('save')} حفظ وطباعة الآن</button>
+              <div class="row" style="gap:8px;width:100%;">
+                <button type="button" class="btn btn-outlined flex-1" id="btn-print-modal-draft-only">${icon('printer')} طباعة المسودة فقط</button>
+                <button type="button" class="btn btn-secondary" data-modal-close>إلغاء</button>
+              </div>
+            </div>
+          `,
+          onMount(wrap) {
+            wrap.querySelector('#btn-print-modal-save-print')?.addEventListener('click', async () => {
+              closeModal();
+              await runSaveAndPrintFlow();
+            });
+            wrap.querySelector('#btn-print-modal-draft-only')?.addEventListener('click', async () => {
+              closeModal();
+              await printSaleWithFeedback(candidate, { isDraft: true });
+            });
+          },
+        });
+      } catch (err) {
+        showToast(`تعذرت الطباعة: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
+      }
+    });
+
+    // 3) Save & Print together (reuses existing saved record if unchanged — zero duplicates)
+    root.querySelector('#btn-cashier-save-print')?.addEventListener('click', async () => {
+      try {
+        await runSaveAndPrintFlow();
+      } catch (err) {
+        showToast(`تعذر الحفظ أو الطباعة: ${err?.message || 'خطأ غير متوقع'}`, 'danger', 4200);
       }
     });
   }

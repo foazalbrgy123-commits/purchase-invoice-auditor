@@ -720,7 +720,7 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
         });
       },
     });
-    return;
+    return { ok: false, mode: 'spp', pendingPicker: true, error: 'لم يتم اختيار طابعة افتراضية بعد' };
   }
 
   const printerName = targetPrinter.name || targetPrinter.address;
@@ -830,7 +830,9 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
   try {
     const res = await promise;
     const secs = ((Number(res.nativeRes?.durationMs) || 0) / 1000).toFixed(2);
-    showToast(`تمت الطباعة الفورية على ${printerName} (${secs} ث)`, 'ok');
+    if (!options.silentSuccessToast) {
+      showToast(`تمت الطباعة الفورية على ${printerName} (${secs} ث)`, 'ok');
+    }
 
     if (!modalClosed && stateEl) {
       stateEl.innerHTML = `
@@ -872,6 +874,7 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
         });
       });
     }
+    return { ok: true, mode: 'spp', printerName, durationMs: Number(res.nativeRes?.durationMs) || 0 };
   } catch (err) {
     const msg = err?.message || 'تعذرت الطباعة عبر البلوتوث الكلاسيكي';
     if (msg === 'NO_DEFAULT_PRINTER') {
@@ -880,7 +883,7 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
           handleClassicSppPrint(invoice, settings, { ...options, classicPrinter: picked });
         },
       });
-      return;
+      return { ok: false, mode: 'spp', pendingPicker: true, error: 'لم يتم اختيار طابعة افتراضية بعد' };
     }
     if (!modalClosed && stateEl) {
       stateEl.innerHTML = `
@@ -910,18 +913,21 @@ async function handleClassicSppPrint(invoice, settings, options = {}) {
           });
         });
       }
-    } else {
+    } else if (!options.silentErrorToast) {
       showToast(msg, 'danger', 3800);
     }
+    return { ok: false, mode: 'spp', error: msg };
   }
 }
 
 export async function handleThermalBluetoothPrint(invoice, settings, options = {}) {
   const effectivePrefs = options.thermalSettings || getThermalSettings();
   if (effectivePrefs.paperSize === 'a4') {
-    showToast('مقاس A4 مخصص للطباعة الورقية / PDF — جاري تجهيز الملف...', 'default', 2600);
+    if (!options.silentSuccessToast) {
+      showToast('مقاس A4 مخصص للطباعة الورقية / PDF — جاري تجهيز الملف...', 'default', 2600);
+    }
     openThermalPdfModal(invoice, settings, { ...options, thermalSettings: effectivePrefs });
-    return;
+    return { ok: true, mode: 'a4' };
   }
 
   // Smart Auto-Switch:
@@ -932,7 +938,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
   }
 
   const preInfo = getConnectedPrinterInfo();
-  if (!preInfo.connected) {
+  if (!preInfo.connected && !options.silentSuccessToast) {
     showToast('جاري البحث عن طابعة BLE حرارية...', 'default', 2200);
   }
 
@@ -942,7 +948,7 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
     connection = await connectBluetoothPrinter();
   } catch (err) {
     showBleErrorModal(err, invoice, settings, { ...options, thermalSettings: effectivePrefs });
-    return;
+    return { ok: false, mode: 'ble', error: err?.message || 'تعذر الاتصال بالطابعة الحرارية' };
   }
 
   const printerName = connection.device?.name || 'طابعة حرارية BLE';
@@ -1068,7 +1074,9 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
 
   try {
     const res = await promise;
-    showToast(`تمت الطباعة على ${printerName} بنجاح`, 'ok');
+    if (!options.silentSuccessToast) {
+      showToast(`تمت الطباعة على ${printerName} بنجاح`, 'ok');
+    }
 
     if (!modalClosed && stateEl) {
       const trimInfo =
@@ -1112,15 +1120,18 @@ export async function handleThermalBluetoothPrint(invoice, settings, options = {
         closeModal();
       });
     }
+    return { ok: true, mode: 'ble', printerName };
   } catch (err) {
     if (String(err?.message || '').includes('أُلغيت الطباعة')) {
-      showToast('أُلغيت الطباعة', 'warn');
+      if (!options.silentSuccessToast) showToast('أُلغيت الطباعة', 'warn');
       if (!modalClosed) closeModal();
+      return { ok: false, mode: 'ble', cancelled: true, error: 'أُلغيت الطباعة' };
     } else if (!modalClosed) {
       showBleErrorModal(err, invoice, settings, options);
-    } else {
+    } else if (!options.silentErrorToast) {
       showToast(err?.message || 'تعذرت الطباعة عبر البلوتوث', 'danger', 3800);
     }
+    return { ok: false, mode: 'ble', error: err?.message || 'تعذرت الطباعة عبر البلوتوث' };
   }
 }
 

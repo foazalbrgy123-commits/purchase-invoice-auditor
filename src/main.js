@@ -1335,9 +1335,18 @@ function render() {
         saleDraft = nextDraft;
         flushAutosave();
       },
-      onSaleSaved() {
-        saleDraft = createEmptySaleDraft(settings);
-        clearDraftFromStorage(SALE_DRAFT_KEY);
+      onSaleSaved(savedSale, opts = {}) {
+        if (opts.keepDraft && opts.nextDraft) {
+          saleDraft = opts.nextDraft;
+          if (isCashierDirty(saleDraft)) {
+            flushAutosave();
+          } else {
+            clearDraftFromStorage(SALE_DRAFT_KEY);
+          }
+        } else {
+          saleDraft = createEmptySaleDraft(settings);
+          clearDraftFromStorage(SALE_DRAFT_KEY);
+        }
         cashierLogDate = todayISO();
         render();
       },

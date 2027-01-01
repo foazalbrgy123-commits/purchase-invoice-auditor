@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildEditableSaleDraft, isCashierDirty, snapshotSale } from '../src/core/leaveGuard.js';
+import {
+  buildEditableSaleDraft,
+  isCashierDirty,
+  isSaleSavedAndClean,
+  snapshotSale,
+} from '../src/core/leaveGuard.js';
 import { buildCustomersAndDebts, saleBalanceDue } from '../src/core/backupService.js';
 
 test('buildEditableSaleDraft preserves full credit sale with Arabic paymentType and all items', () => {
@@ -112,6 +117,41 @@ test('updating a credit sale keeps same record and recalculates debt without dup
   assert.equal(after[0].creditInvoicesCount, 1);
   assert.equal(after[0].creditSalesTotal, 8000);
   assert.equal(after[0].latestBalanceDue, 10000);
+});
+
+test('isSaleSavedAndClean detects saved vs unsaved and modified drafts accurately', () => {
+  assert.equal(isSaleSavedAndClean(null), false);
+  assert.equal(
+    isSaleSavedAndClean({
+      id: 'sale_new',
+      isEditing: false,
+      invoiceNumber: '',
+      items: [{ name: 'ماء', unit: 'كرتون', qty: 1, unitPrice: 1200 }],
+    }),
+    false
+  );
+
+  const saved = buildEditableSaleDraft({
+    id: 'sale_saved_1',
+    seq: 30,
+    invoiceNumber: '0030',
+    date: '2027-01-01',
+    paymentType: 'cash',
+    items: [{ name: 'ماء', unit: 'كرتون', qty: 2, unitPrice: 1200 }],
+  });
+  assert.equal(isSaleSavedAndClean(saved), true);
+
+  saved.items[0].qty = 3;
+  assert.equal(isSaleSavedAndClean(saved), false);
+});
+
+test('regression guard: cashier exposes three separate save, print, and save-print buttons', () => {
+  const cashierSrc = fs.readFileSync(new URL('../src/ui/cashier.js', import.meta.url), 'utf8');
+  assert.ok(cashierSrc.includes('id="btn-cashier-save"'));
+  assert.ok(cashierSrc.includes('id="btn-cashier-print"'));
+  assert.ok(cashierSrc.includes('id="btn-cashier-save-print"'));
+  assert.ok(cashierSrc.includes('id="btn-cashier-preview"'));
+  assert.ok(cashierSrc.includes('id="btn-cashier-share-wa"'));
 });
 
 test('regression guard: openSaleDetailModal uses onMount (not onBind) and main.js imports snapshotSale', () => {
